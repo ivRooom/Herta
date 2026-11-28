@@ -114,7 +114,7 @@ function makeHarness(
       events.push('resolve');
       return state.erasureCase;
     },
-    linkCaseTicket: async (caseId, ticketId) => {
+    linkCaseTicket: async (_caseId, ticketId) => {
       events.push('link');
       const current = state.erasureCase;
       assert.ok(current);
@@ -124,7 +124,7 @@ function makeHarness(
       current.ticketId = ticketId;
       return current;
     },
-    decideCase: async (caseId, decision) => {
+    decideCase: async (_caseId, decision) => {
       events.push(`decide:${decision}`);
       const current = state.erasureCase;
       assert.ok(current);
@@ -147,7 +147,7 @@ function makeHarness(
       events.push('count');
       return options.committedObjects === undefined ? 0 : options.committedObjects;
     },
-    completeCase: async (caseId, verifiedAt) => {
+    completeCase: async (_caseId, verifiedAt) => {
       events.push('completeCase');
       const current = state.erasureCase;
       assert.ok(current);
