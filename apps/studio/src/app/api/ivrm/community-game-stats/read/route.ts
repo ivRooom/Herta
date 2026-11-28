@@ -857,7 +857,7 @@ async function readChannelRanking(
     memberCount: totalsRows[0]?.memberCount ?? 0,
     items: memberRows.map((row) => ({
       discordUserId: row.discordUserId,
-      totalValue: row.totalValue,
+      totalValue: toCommunityGameSeconds(row.totalValue),
     })),
     pagination: {
       limit: input.limit,
