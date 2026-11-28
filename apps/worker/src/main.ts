@@ -1,4 +1,9 @@
-import { getPrismaClient, cleanDailyBonusHistory, anonymizeOldValorantSessions } from '@herta/db';
+import {
+  getPrismaClient,
+  cleanDailyBonusHistory,
+  anonymizeOldValorantSessions,
+  isVcRecapErasureTicketLinkEnabled,
+} from '@herta/db';
 import { createLogger } from '@herta/logger';
 import { HERTA_WORKER_HEARTBEAT_INTERVAL_MS, HERTA_WORKER_HEARTBEAT_KEY } from '@herta/shared';
 import { Redis } from 'ioredis';
@@ -23,6 +28,12 @@ import {
   type TicketDiscordPollerRuntime,
 } from './ticket-discord-outbox.js';
 import {
+  createTicketErasureExecutorDeps,
+  createTicketErasureOutboxStore,
+  startTicketErasurePollerRuntime,
+  type TicketErasurePollerRuntime,
+} from './ticket-erasure-outbox.js';
+import {
   startVcRecapRetentionRuntime,
   type VcRecapRetentionRuntime,
 } from './vc-recap-retention.js';
@@ -41,6 +52,7 @@ let dailyContentRuntime: DailyContentRuntime | undefined;
 let discordRoleOperationRuntime: DiscordRoleOperationRuntime | undefined;
 let achievementNotificationRuntime: AchievementNotificationRuntime | undefined;
 let ticketDiscordPollerRuntime: TicketDiscordPollerRuntime | undefined;
+let ticketErasurePollerRuntime: TicketErasurePollerRuntime | undefined;
 let lfgRuntime: LfgRuntime | undefined;
 let teamSplitRuntime: TeamSplitWorkerRuntime | undefined;
 let shuttingDown = false;
@@ -349,6 +361,35 @@ async function main() {
     }
   }
 
+  // #750 T3: erasure 承認ポーリング (services の erasure_decided 行)。
+  // T2 のフラグ VC_RECAP_ERASURE_TICKET_LINK_ENABLED 配下でのみ起動し、
+  // フラグ OFF の間は erasure 行を一切 claim しない (Discord poller の
+  // claim からも services 0008 で除外済み)。Discord Bot トークンは不要で、
+  // services DB (claim / 結果記録) と Herta DB (ケース) だけを使う。
+  if (!isVcRecapErasureTicketLinkEnabled(process.env)) {
+    logger.info(
+      'VC_RECAP_ERASURE_TICKET_LINK_ENABLEDが有効でないため erasure 承認Pollerを開始しません',
+    );
+  } else if (!ivrmServicesDatabaseUrl || !databaseConfigured) {
+    logger.warn(
+      'IVRM_SERVICES_DATABASE_URL / DATABASE_URL のいずれかが未設定のため erasure 承認Pollerを開始しません',
+    );
+  } else {
+    const configuredErasureScanInterval = Number.parseInt(
+      process.env['TICKET_DISCORD_POLLER_SCAN_INTERVAL_SECONDS'] ?? '',
+      10,
+    );
+    ticketErasurePollerRuntime = startTicketErasurePollerRuntime({
+      logger,
+      store: createTicketErasureOutboxStore(ivrmServicesDatabaseUrl),
+      deps: createTicketErasureExecutorDeps(),
+      scanIntervalSeconds: Number.isFinite(configuredErasureScanInterval)
+        ? configuredErasureScanInterval
+        : 30,
+    });
+    logger.info('erasure 承認Pollerを開始しました');
+  }
+
   logger.info('Herta Worker を起動しました');
 }
 
@@ -417,6 +458,16 @@ async function shutdown(signal: string): Promise<void> {
     logger.error(
       { errorName: resolveErrorName(error) },
       'チケット配送Pollerの終了処理に失敗しました',
+    );
+  }
+
+  try {
+    await ticketErasurePollerRuntime?.close();
+    ticketErasurePollerRuntime = undefined;
+  } catch (error) {
+    logger.error(
+      { errorName: resolveErrorName(error) },
+      'erasure 承認Pollerの終了処理に失敗しました',
     );
   }
 
