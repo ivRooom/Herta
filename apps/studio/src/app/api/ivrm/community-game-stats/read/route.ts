@@ -22,6 +22,7 @@ import {
   findCommunityGameMappingByName,
   formatCommunityGameEarliestDate,
   groupCommunityGameRows,
+  groupCommunityGameRowsWithRemap,
   projectCommunityActivityMessageRankingRow,
   projectCommunityActivityTotals,
   projectCommunityActivityUserTotals,
@@ -619,7 +620,12 @@ async function readOverviewInsightsV5(
         AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
       GROUP BY user_id, activity_name, application_id`;
     const sourceRows = userRows.map((row) => projectCommunityGameUserSourceRow(row));
-    const topGames = groupCommunityGameRows(sourceRows, mappings)
+    // The grouping's same-display-name remap (#1094) is
+    // threaded into the matrix and momentum builders so
+    // their per-row resolutions land on the survivor keys
+    // the top-games list carries.
+    const grouping = groupCommunityGameRowsWithRemap(sourceRows, mappings);
+    const topGames = grouping.groups
       .slice(0, COMMUNITY_GAME_STATS_MATRIX_GAMES_LIMIT)
       .map((group) => communityGameGroupIdentity(group));
     // Leaver exclusion (#1091): the matrix lists members, so
@@ -667,7 +673,7 @@ async function readOverviewInsightsV5(
       ),
       matrix: {
         games: topGames,
-        members: buildCommunityMatrixV5(topGames, matrixRows, mappings),
+        members: buildCommunityMatrixV5(topGames, matrixRows, mappings, grouping.keyRemap),
       },
       weekdaySeconds: buildCommunityWeekdaySeconds(
         weekdayRows.map((row) => projectCommunityWeekdaySecondsRow(row)),
@@ -678,6 +684,7 @@ async function readOverviewInsightsV5(
         firstPlayRows.map((row) => projectCommunityGameFirstPlayRow(row)),
         mappings,
         { from: input.from, to: input.to },
+        grouping.keyRemap,
       ),
     };
   } catch (error) {
@@ -999,15 +1006,84 @@ async function readGameDetailV5(
   let selectorNames: string[] = [];
   let fallbackName: string;
   let fallbackApplicationId: string | null;
+  type DetailRow = {
+    discordUserId: string;
+    name: string;
+    applicationId: string;
+    totalSeconds: bigint;
+    firstPlayDate: Date | string;
+    lastPlayDate: Date | string;
+  };
+  const fetchById = async (id: string) =>
+    prisma.$queryRaw<DetailRow[]>`SELECT user_id AS "discordUserId",
+        activity_name AS name, application_id AS "applicationId",
+        SUM(value)::bigint AS "totalSeconds",
+        MIN(activity_date) AS "firstPlayDate", MAX(activity_date) AS "lastPlayDate"
+      FROM community_game_activity_daily
+      WHERE guild_id = ${input.guildId} AND application_id = ${id}
+        AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+      GROUP BY user_id, activity_name, application_id`;
+  const fetchByName = async (name: string) =>
+    prisma.$queryRaw<DetailRow[]>`SELECT user_id AS "discordUserId",
+        activity_name AS name, application_id AS "applicationId",
+        SUM(value)::bigint AS "totalSeconds",
+        MIN(activity_date) AS "firstPlayDate", MAX(activity_date) AS "lastPlayDate"
+      FROM community_game_activity_daily
+      WHERE guild_id = ${input.guildId} AND application_id = '' AND activity_name = ${name}
+        AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+      GROUP BY user_id, activity_name, application_id`;
+  const fetched: DetailRow[] = [];
   const applicationId =
     input.gameApplicationId ?? (input.gameKey?.startsWith('app:') ? input.gameKey.slice(4) : null);
   if (applicationId !== null) {
     const mapping = findCommunityGameMappingByApplicationId(mappings, applicationId);
-    targetKey = resolveCommunityGame('', applicationId, mappings).key;
-    selectorIds = mapping ? [...mapping.applicationIds] : [applicationId];
-    selectorNames = mapping ? [...mapping.activityNames, mapping.canonicalName] : [];
-    fallbackName = mapping?.canonicalName ?? targetKey;
-    fallbackApplicationId = mapping?.applicationIds[0] ?? applicationId;
+    if (mapping) {
+      targetKey = resolveCommunityGame('', applicationId, mappings).key;
+      selectorIds = [...mapping.applicationIds];
+      selectorNames = [...mapping.activityNames, mapping.canonicalName];
+      fallbackName = mapping.canonicalName;
+      fallbackApplicationId = mapping.applicationIds[0] ?? applicationId;
+    } else {
+      // An unregistered id whose rows carry a mapped name
+      // resolves to that mapping's game since #1094 (the
+      // name claims the row before the id can group it).
+      // Probe the id's own rows first and, when a name
+      // mapping claims them, widen the selector to the
+      // whole mapped game — otherwise the resolution
+      // filter below would empty a detail the id used to
+      // return on its own. The dominant mapping (most
+      // seconds among the probed rows, canonical name as
+      // tie-break) decides, deterministically.
+      const probe = await fetchById(applicationId);
+      fetched.push(...probe);
+      const secondsByCanonical = new Map<string, number>();
+      for (const row of probe) {
+        const nameMapping = findCommunityGameMappingByName(mappings, row.name);
+        if (!nameMapping) continue;
+        secondsByCanonical.set(
+          nameMapping.canonicalName,
+          (secondsByCanonical.get(nameMapping.canonicalName) ?? 0) +
+            toCommunityGameSeconds(row.totalSeconds),
+        );
+      }
+      const dominant = [...secondsByCanonical.entries()].sort(
+        (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
+      )[0];
+      const nameMapping = dominant
+        ? (mappings.find((candidate) => candidate.canonicalName === dominant[0]) ?? null)
+        : null;
+      if (nameMapping) {
+        targetKey = resolveCommunityGame(nameMapping.canonicalName, null, mappings).key;
+        selectorIds = nameMapping.applicationIds.filter((id) => id !== applicationId);
+        selectorNames = [...nameMapping.activityNames, nameMapping.canonicalName];
+        fallbackName = nameMapping.canonicalName;
+        fallbackApplicationId = nameMapping.applicationIds[0] ?? applicationId;
+      } else {
+        targetKey = resolveCommunityGame('', applicationId, mappings).key;
+        fallbackName = targetKey;
+        fallbackApplicationId = applicationId;
+      }
+    }
   } else {
     const name = (input.gameKey as string).slice(5);
     const mapping = findCommunityGameMappingByName(mappings, name);
@@ -1017,39 +1093,8 @@ async function readGameDetailV5(
     fallbackName = mapping?.canonicalName ?? name;
     fallbackApplicationId = mapping?.applicationIds[0] ?? null;
   }
-  type DetailRow = {
-    discordUserId: string;
-    name: string;
-    applicationId: string;
-    totalSeconds: bigint;
-    firstPlayDate: Date | string;
-    lastPlayDate: Date | string;
-  };
-  const fetched: DetailRow[] = [];
-  for (const id of selectorIds) {
-    fetched.push(
-      ...(await prisma.$queryRaw<DetailRow[]>`SELECT user_id AS "discordUserId",
-          activity_name AS name, application_id AS "applicationId",
-          SUM(value)::bigint AS "totalSeconds",
-          MIN(activity_date) AS "firstPlayDate", MAX(activity_date) AS "lastPlayDate"
-        FROM community_game_activity_daily
-        WHERE guild_id = ${input.guildId} AND application_id = ${id}
-          AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
-        GROUP BY user_id, activity_name, application_id`),
-    );
-  }
-  for (const name of selectorNames) {
-    fetched.push(
-      ...(await prisma.$queryRaw<DetailRow[]>`SELECT user_id AS "discordUserId",
-          activity_name AS name, application_id AS "applicationId",
-          SUM(value)::bigint AS "totalSeconds",
-          MIN(activity_date) AS "firstPlayDate", MAX(activity_date) AS "lastPlayDate"
-        FROM community_game_activity_daily
-        WHERE guild_id = ${input.guildId} AND application_id = '' AND activity_name = ${name}
-          AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
-        GROUP BY user_id, activity_name, application_id`),
-    );
-  }
+  for (const id of selectorIds) fetched.push(...(await fetchById(id)));
+  for (const name of selectorNames) fetched.push(...(await fetchByName(name)));
   const rows = fetched
     .map((row) => projectCommunityGameDetailSourceRow(row))
     .filter((row) => resolveCommunityGame(row.name, row.applicationId, mappings).key === targetKey);
