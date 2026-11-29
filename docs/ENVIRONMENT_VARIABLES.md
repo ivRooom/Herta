@@ -116,6 +116,12 @@ Provider失敗・timeout時はlexical searchへfallbackします。
 | `VALORANT_PORTAL_API_HOST`    | -    | ポータル API の待受ホスト                                     | Bot (既定 `127.0.0.1`)                                       |
 | `VALORANT_PORTAL_API_PORT`    | -    | ポータル API の待受ポート                                     | Bot (既定 `3100`)                                            |
 
+本番 (`docker-compose.common.yml`) では Bot へ上記 VALORANT ポータル API の変数を
+パススルーし、`VALORANT_PORTAL_API_HOST` は compose ネットワーク内の nginx から
+到達できるよう `0.0.0.0` 固定で渡す (ホストへのポート公開はしない)。公開経路は
+nginx の `location ^~ /portal/valorant/` が Bot の待受ポートへ URI を書き換えずに
+転送する (HMAC 署名が pathname を対象にするため)。
+
 ## ロギング
 
 | 変数名             | 必須 | 説明              | 開発デフォルト |
