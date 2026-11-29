@@ -633,22 +633,25 @@ describe('score switcher (one character at a time)', () => {
 });
 
 describe('progress support', () => {
-  it('covers only Genshin and Star Rail, matching the API', () => {
+  it('covers Genshin, Star Rail and ZZZ, matching the API', () => {
     expect(isProgressSupported('genshin')).toBe(true);
     expect(isProgressSupported('starrail')).toBe(true);
-    expect(isProgressSupported('zzz')).toBe(false);
+    expect(isProgressSupported('zzz')).toBe(true);
     expect(isProgressSupported('endfield')).toBe(false);
     expect(isProgressSupported('wuthering')).toBe(false);
     expect(isProgressSupported('nte')).toBe(false);
   });
 
   it('explains unsupported games as a neutral embed', () => {
-    const embed = buildUnsupportedProgressEmbed('zzz');
+    const embed = buildUnsupportedProgressEmbed('wuthering');
     expect(embed.color).toBe(EMBED_COLOR_NEUTRAL);
+    expect(embed.description).toContain('鳴潮 は探索度（HoYoLAB戦績）の表示に未対応です');
     expect(embed.description).toContain(
-      'ゼンレスゾーンゼロ は探索度（HoYoLAB戦績）の表示に未対応です',
+      '対応しているのは原神・崩壊：スターレイル・ゼンレスゾーンゼロです',
     );
-    expect(formatGameAccountsError({ status: 'progress-unsupported' })).toContain('未対応です');
+    expect(formatGameAccountsError({ status: 'progress-unsupported' })).toContain(
+      '対応しているのは原神・崩壊：スターレイル・ゼンレスゾーンゼロです',
+    );
   });
 });
 
@@ -791,6 +794,81 @@ describe('buildProgressEmbed', () => {
     expect(endgame?.value).toContain('虚構叙事：★12 ・ スコア 65,432');
     // Modes without a recorded attempt this schedule are not listed.
     expect(endgame?.value).not.toContain('末日の幻影');
+  });
+
+  it('renders ZZZ stats and both endgame modes with their detail metrics', () => {
+    const snapshot: HoyolabProgressSnapshot = {
+      gameCode: 'zzz',
+      uid: '1300123456',
+      player: { nickname: null, level: null },
+      stats: {
+        activeDays: 320,
+        achievements: 210,
+        characters: 18,
+        bangboos: 12,
+        shiyuFrontiers: 7,
+        interKnotReputation: 'インターノットレベル 55',
+      },
+      explorations: [],
+      endgame: [
+        {
+          kind: 'shiyu_defense',
+          scheduleId: 12,
+          maxFloor: null,
+          totalStars: null,
+          totalScore: null,
+          hasData: true,
+          ratings: { S: 6, A: 1 },
+          fastestClearSeconds: 185,
+        },
+        {
+          kind: 'deadly_assault',
+          scheduleId: 34,
+          maxFloor: null,
+          totalStars: 9,
+          totalScore: 52340,
+          hasData: true,
+          rankPercent: '8.2%',
+        },
+      ],
+    };
+    const embed = buildProgressEmbed(progressResult({ uid: '1300123456' }, snapshot));
+    expect(embed.title).toBe('🗺️ ゼンレスゾーンゼロの探索度');
+    // ZZZ has no nickname or numeric level; the reputation string is the player line.
+    expect(embed.description).toBe('インターノットレベル 55');
+    const record = embed.fields?.find((field) => field.name === '記録');
+    expect(record?.value).toContain('活動日数 320');
+    expect(record?.value).toContain('所持エージェント 18');
+    expect(record?.value).toContain('所持ボンプー 12');
+    const endgame = embed.fields?.find((field) => field.name === '高難易度コンテンツ');
+    expect(endgame?.value).toContain(
+      '式輿防衛戦：評価 S×6 ・ A×1 ・ 最速クリア 3:05 ・ フロンティア 7',
+    );
+    expect(endgame?.value).toContain('危局強襲戦：スコア 52,340 ・ ★9 ・ 上位 8.2%');
+    expect(embed.footer?.text).toContain('UID 1300123456');
+  });
+
+  it('notes an empty ZZZ endgame schedule instead of dropping the section', () => {
+    const snapshot: HoyolabProgressSnapshot = {
+      gameCode: 'zzz',
+      uid: '1300123456',
+      player: { nickname: null, level: null },
+      stats: { activeDays: 10 },
+      explorations: [],
+      endgame: [
+        {
+          kind: 'deadly_assault',
+          scheduleId: 34,
+          maxFloor: null,
+          totalStars: null,
+          totalScore: null,
+          hasData: false,
+        },
+      ],
+    };
+    const embed = buildProgressEmbed(progressResult({ uid: '1300123456' }, snapshot));
+    const endgame = embed.fields?.find((field) => field.name === '高難易度コンテンツ');
+    expect(endgame?.value).toBe('今期の記録はまだありません');
   });
 
   it('notes an empty endgame schedule instead of dropping the section', () => {

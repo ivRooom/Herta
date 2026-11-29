@@ -70,10 +70,10 @@ export function isShowcaseSupported(gameCode: string): boolean {
 
 /**
  * HoYoLAB 戦績 (探索度) に対応しているか。API の progress アクションが
- * 受け付けるのは原神と崩壊：スターレイルだけで、他タイトルは 422
- * (progress_not_supported) を返す。表示側も同じ集合で先に案内する。
+ * 受け付けるのは原神・崩壊：スターレイル・ゼンレスゾーンゼロで、他タイトルは
+ * 422 (progress_not_supported) を返す。表示側も同じ集合で先に案内する。
  */
-const PROGRESS_SUPPORTED_GAMES: ReadonlySet<string> = new Set(['genshin', 'starrail']);
+const PROGRESS_SUPPORTED_GAMES: ReadonlySet<string> = new Set(['genshin', 'starrail', 'zzz']);
 
 export function isProgressSupported(gameCode: string): boolean {
   return PROGRESS_SUPPORTED_GAMES.has(gameCode);
@@ -245,7 +245,7 @@ export function formatGameAccountsError(
     case 'ranking-card-unavailable':
       return 'ランキング画像は現在表示できません。';
     case 'progress-unsupported':
-      return 'そのゲームは探索度表示に未対応です。対応しているのは原神と崩壊：スターレイルです。';
+      return 'そのゲームは探索度表示に未対応です。対応しているのは原神・崩壊：スターレイル・ゼンレスゾーンゼロです。';
     case 'ineligible-guild':
       return 'このサーバーはivrm-webの会員情報連携の対象外です。';
     case 'unconfigured':
@@ -765,6 +765,8 @@ const ENDGAME_LABELS: Record<string, string> = {
   memory_of_chaos: '混沌の記憶',
   pure_fiction: '虚構叙事',
   apocalyptic_shadow: '末日の幻影',
+  shiyu_defense: '式輿防衛戦',
+  deadly_assault: '危局強襲戦',
 };
 
 function formatEndgameValue(entry: HoyolabEndgameEntry): string {
@@ -854,6 +856,74 @@ function buildStarRailProgressFields(snapshot: HoyolabProgressSnapshot): GameEmb
   return fields;
 }
 
+/** 秒を M:SS 表記にする (式輿防衛戦の最速クリア)。 */
+function formatClearSeconds(totalSeconds: number): string {
+  const seconds = Math.max(0, Math.floor(totalSeconds));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+/** 式輿防衛戦の評価カウントを Web 表示と同じ `S×6 ・ A×1` 形式にする。 */
+function formatRatings(ratings: Record<string, number>): string {
+  return Object.entries(ratings)
+    .map(([grade, count]) => `${grade}×${count}`)
+    .join(' ・ ');
+}
+
+function formatZzzEndgameValue(
+  snapshot: HoyolabProgressSnapshot,
+  entry: HoyolabEndgameEntry,
+): string {
+  const parts: string[] = [];
+  if (entry.kind === 'shiyu_defense') {
+    // 現行の式輿 (hadal_info_v2) は要約スカラが全て null で、表示源は detail 由来の値。
+    if (entry.ratings) parts.push(`評価 ${formatRatings(entry.ratings)}`);
+    if (entry.fastestClearSeconds != null) {
+      parts.push(`最速クリア ${formatClearSeconds(entry.fastestClearSeconds)}`);
+    }
+    if (entry.maxFloor) parts.push(`到達 ${entry.maxFloor}`);
+    const frontiers = statNumber(snapshot, 'shiyuFrontiers');
+    if (frontiers !== null) parts.push(`フロンティア ${formatCount(frontiers)}`);
+  } else if (entry.kind === 'deadly_assault') {
+    if (entry.totalScore !== null) parts.push(`スコア ${formatCount(entry.totalScore)}`);
+    if (entry.totalStars !== null) parts.push(`★${entry.totalStars}`);
+    if (entry.rankPercent) parts.push(`上位 ${entry.rankPercent}`);
+  }
+  return parts.length > 0 ? parts.join(' ・ ') : '記録あり';
+}
+
+function buildZzzEndgameFields(snapshot: HoyolabProgressSnapshot): GameEmbedField[] {
+  const recorded = snapshot.endgame.filter((entry) => entry.hasData);
+  if (recorded.length === 0) {
+    return snapshot.endgame.length > 0
+      ? [{ name: '高難易度コンテンツ', value: '今期の記録はまだありません' }]
+      : [];
+  }
+  return [
+    {
+      name: '高難易度コンテンツ',
+      value: recorded
+        .map(
+          (entry) =>
+            `${ENDGAME_LABELS[entry.kind] ?? entry.kind}：${formatZzzEndgameValue(snapshot, entry)}`,
+        )
+        .join('\n'),
+    },
+  ];
+}
+
+function buildZzzProgressFields(snapshot: HoyolabProgressSnapshot): GameEmbedField[] {
+  const fields: GameEmbedField[] = [];
+  const recordLines = buildStatLines(snapshot, [
+    ['活動日数', 'activeDays'],
+    ['アチーブメント', 'achievements'],
+    ['所持エージェント', 'characters'],
+    ['所持ボンプー', 'bangboos'],
+  ]);
+  if (recordLines.length > 0) fields.push({ name: '記録', value: recordLines.join('\n') });
+  fields.push(...buildZzzEndgameFields(snapshot));
+  return fields;
+}
+
 /** スコア表示と同じ予算管理: 25 フィールド / 全体 6000 字に収め、溢れた分は省略フィールドで示す。 */
 function capProgressFields(
   title: string,
@@ -925,7 +995,12 @@ export function buildProgressEmbed(result: ProgressResult): GameEmbed {
   const snapshot = result.progress;
   const playerParts: string[] = [];
   if (snapshot.player.nickname) playerParts.push(snapshot.player.nickname);
-  if (snapshot.player.level !== null) {
+  if (result.gameCode === 'zzz') {
+    // ZZZ はニックネーム・数値レベルが snapshot に無く、レベル相当は
+    // 名声の文字列 (例「インターノットレベル 55」) が唯一の情報源。
+    const reputation = snapshot.stats['interKnotReputation'];
+    if (typeof reputation === 'string' && reputation) playerParts.push(reputation);
+  } else if (snapshot.player.level !== null) {
     playerParts.push(
       `${result.gameCode === 'starrail' ? '開拓レベル' : '冒険ランク'} ${snapshot.player.level}`,
     );
@@ -939,7 +1014,9 @@ export function buildProgressEmbed(result: ProgressResult): GameEmbed {
     footerText,
     result.gameCode === 'starrail'
       ? buildStarRailProgressFields(snapshot)
-      : buildGenshinProgressFields(snapshot),
+      : result.gameCode === 'zzz'
+        ? buildZzzProgressFields(snapshot)
+        : buildGenshinProgressFields(snapshot),
   );
   return {
     title,
@@ -954,7 +1031,7 @@ export function buildProgressEmbed(result: ProgressResult): GameEmbed {
 
 export function buildUnsupportedProgressEmbed(gameCode: string): GameEmbed {
   return buildNoticeEmbed(
-    `${gameName(gameCode)} は探索度（HoYoLAB戦績）の表示に未対応です。対応しているのは原神と崩壊：スターレイルです。`,
+    `${gameName(gameCode)} は探索度（HoYoLAB戦績）の表示に未対応です。対応しているのは原神・崩壊：スターレイル・ゼンレスゾーンゼロです。`,
     'neutral',
   );
 }

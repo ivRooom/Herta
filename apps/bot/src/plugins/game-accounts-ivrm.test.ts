@@ -677,6 +677,164 @@ describe('progress action (HoYoLAB exploration)', () => {
     }
   });
 
+  it('parses a ZZZ snapshot, lifting the endgame detail fields the card reads', async () => {
+    // The stored ZZZ snapshot as the API serves it (#2080): no nickname
+    // or numeric level, the reputation as a stats string, and the
+    // endgame metrics inside detail (Shiyu summary scalars stay null).
+    const zzzSnapshot = {
+      provider: 'hoyolab',
+      gameCode: 'zzz',
+      uid: '1300123456',
+      server: 'prod_gf_jp',
+      player: { nickname: null, level: null },
+      stats: {
+        activeDays: 320,
+        achievements: 210,
+        characters: 18,
+        bangboos: 12,
+        shiyuFrontiers: 7,
+        interKnotReputation: 'インターノットレベル 55',
+      },
+      explorations: [],
+      endgame: [
+        {
+          kind: 'shiyu_defense',
+          scheduleId: 12,
+          maxFloor: null,
+          totalStars: null,
+          totalScore: null,
+          hasData: true,
+          detail: {
+            ratings: { S: 6, A: 1 },
+            fastestClearSeconds: 95,
+            floors: [{ id: 107, index: 7, rating: 'S' }],
+          },
+        },
+        {
+          kind: 'deadly_assault',
+          scheduleId: 34,
+          maxFloor: null,
+          totalStars: 8,
+          totalScore: 65432,
+          hasData: true,
+          detail: {
+            rankPercent: '5.25%',
+            challenges: [{ bossName: 'マリオネット', score: 30123 }],
+          },
+        },
+      ],
+      roster: [{ characterId: 1091, level: 60, constellation: 2, rarity: null }],
+    };
+    vi.stubGlobal(
+      'fetch',
+      mockJson(() => ({
+        gameCode: 'zzz',
+        uid: '1300123456',
+        status: 'ok',
+        fetchedAt,
+        succeededAt: fetchedAt,
+        hasProgress: true,
+        progress: zzzSnapshot,
+      })),
+    );
+    const result = await callIvrmGameAccounts(
+      guild,
+      user,
+      { action: 'progress', gameCode: 'zzz' },
+      config,
+    );
+    expect(result).toMatchObject({ status: 'ok', action: 'progress', gameCode: 'zzz' });
+    if (result.status === 'ok' && result.action === 'progress') {
+      expect(result.progress?.player).toEqual({ nickname: null, level: null });
+      expect(result.progress?.stats.interKnotReputation).toBe('インターノットレベル 55');
+      expect(result.progress?.endgame).toEqual([
+        {
+          kind: 'shiyu_defense',
+          scheduleId: 12,
+          maxFloor: null,
+          totalStars: null,
+          totalScore: null,
+          hasData: true,
+          ratings: { S: 6, A: 1 },
+          fastestClearSeconds: 95,
+        },
+        {
+          kind: 'deadly_assault',
+          scheduleId: 34,
+          maxFloor: null,
+          totalStars: 8,
+          totalScore: 65432,
+          hasData: true,
+          rankPercent: '5.25%',
+        },
+      ]);
+      expect(result.progress).not.toHaveProperty('roster');
+    }
+  });
+
+  it('keeps a ZZZ snapshot whose endgame detail is shaped differently', async () => {
+    // The with-data Shiyu payload is not live-verified yet: a detail
+    // that does not match the expected shape is ignored field by
+    // field instead of rejecting the whole snapshot.
+    const oddSnapshot = {
+      gameCode: 'zzz',
+      uid: '1300123456',
+      player: { nickname: null, level: null },
+      stats: { activeDays: 10 },
+      explorations: [],
+      endgame: [
+        {
+          kind: 'shiyu_defense',
+          scheduleId: 12,
+          maxFloor: null,
+          totalStars: null,
+          totalScore: null,
+          hasData: false,
+          detail: { ratings: ['S'], fastestClearSeconds: '95' },
+        },
+        {
+          kind: 'deadly_assault',
+          scheduleId: 34,
+          maxFloor: null,
+          totalStars: null,
+          totalScore: null,
+          hasData: false,
+          detail: 'unavailable',
+        },
+      ],
+    };
+    vi.stubGlobal(
+      'fetch',
+      mockJson(() => ({
+        gameCode: 'zzz',
+        uid: '1300123456',
+        status: 'ok',
+        fetchedAt,
+        succeededAt: fetchedAt,
+        hasProgress: true,
+        progress: oddSnapshot,
+      })),
+    );
+    const result = await callIvrmGameAccounts(
+      guild,
+      user,
+      { action: 'progress', gameCode: 'zzz' },
+      config,
+    );
+    expect(result).toMatchObject({ status: 'ok', action: 'progress', hasProgress: true });
+    if (result.status === 'ok' && result.action === 'progress') {
+      expect(result.progress?.endgame[0]).toEqual({
+        kind: 'shiyu_defense',
+        scheduleId: 12,
+        maxFloor: null,
+        totalStars: null,
+        totalScore: null,
+        hasData: false,
+      });
+      expect(result.progress?.endgame[1]?.rankPercent).toBeUndefined();
+    }
+  });
+
   it('parses the not-yet-fetched result as nulls, not an error', async () => {
     vi.stubGlobal(
       'fetch',

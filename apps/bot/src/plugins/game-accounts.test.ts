@@ -871,7 +871,7 @@ describe('game command reply visibility (#923)', () => {
   });
 
   it('answers progress for an unsupported game without the API', async () => {
-    const calls = await runCommand('progress', 'zzz');
+    const calls = await runCommand('progress', 'endfield');
     expect(deferFlags(calls)).toBeUndefined();
     expect(lastEditEmbedsJson(calls)).toContain('探索度（HoYoLAB戦績）の表示に未対応です');
   });
@@ -1015,6 +1015,77 @@ describe('game command reply visibility (#923)', () => {
     expect(view.files).toBeUndefined();
     expect(view.content).toBeUndefined();
     expect(JSON.stringify(view.embeds)).toContain('記録');
+  });
+
+  it('renders the ZZZ progress image card when a snapshot exists', async () => {
+    const result: IvrmGameAccountsResult = {
+      status: 'ok',
+      action: 'progress',
+      gameCode: 'zzz',
+      uid: '1300123456',
+      progressStatus: 'ok',
+      fetchedAt: '2026-11-16T01:15:00.000Z',
+      succeededAt: '2026-11-16T01:15:00.000Z',
+      hasProgress: true,
+      progress: {
+        gameCode: 'zzz',
+        uid: '1300123456',
+        player: { nickname: null, level: null },
+        stats: { activeDays: 320, interKnotReputation: 'インターノットレベル 55' },
+        explorations: [],
+        endgame: [],
+      },
+    };
+    const renderGenshin = vi.fn(async () => Buffer.from('genshin'));
+    const renderStarRail = vi.fn(async () => Buffer.from('starrail'));
+    const renderZzz = vi.fn(async () => Buffer.from('zzz'));
+    const view = await buildProgressViewReply(
+      result,
+      renderGenshin as never,
+      renderStarRail as never,
+      renderZzz as never,
+    );
+    expect(renderGenshin).not.toHaveBeenCalled();
+    expect(renderStarRail).not.toHaveBeenCalled();
+    expect(renderZzz).toHaveBeenCalledTimes(1);
+    expect(view.files).toHaveLength(1);
+    expect(view.files?.[0]?.name).toBe('zzz-progress-card.png');
+    expect(view.content).toContain('ゼンレスゾーンゼロの戦績');
+    expect(view.embeds).toEqual([]);
+  });
+
+  it('falls back to the ZZZ text embed when the card render fails', async () => {
+    const result: IvrmGameAccountsResult = {
+      status: 'ok',
+      action: 'progress',
+      gameCode: 'zzz',
+      uid: '1300123456',
+      progressStatus: 'ok',
+      fetchedAt: '2026-11-16T01:15:00.000Z',
+      succeededAt: '2026-11-16T01:15:00.000Z',
+      hasProgress: true,
+      progress: {
+        gameCode: 'zzz',
+        uid: '1300123456',
+        player: { nickname: null, level: null },
+        stats: { activeDays: 320, interKnotReputation: 'インターノットレベル 55' },
+        explorations: [],
+        endgame: [],
+      },
+    };
+    const view = await buildProgressViewReply(
+      result,
+      (async () => Buffer.from('genshin')) as never,
+      (async () => Buffer.from('starrail')) as never,
+      (async () => {
+        throw new Error('render failed');
+      }) as never,
+    );
+    expect(view.files).toBeUndefined();
+    expect(view.content).toBeUndefined();
+    const embeds = JSON.stringify(view.embeds);
+    expect(embeds).toContain('記録');
+    expect(embeds).toContain('インターノットレベル 55');
   });
 });
 

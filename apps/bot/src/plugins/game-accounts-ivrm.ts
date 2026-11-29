@@ -122,7 +122,12 @@ export interface HoyolabExploration {
 }
 
 export type HoyolabEndgameKind =
-  'spiral_abyss' | 'memory_of_chaos' | 'pure_fiction' | 'apocalyptic_shadow';
+  | 'spiral_abyss'
+  | 'memory_of_chaos'
+  | 'pure_fiction'
+  | 'apocalyptic_shadow'
+  | 'shiyu_defense'
+  | 'deadly_assault';
 
 export interface HoyolabEndgameEntry {
   kind: HoyolabEndgameKind;
@@ -133,6 +138,15 @@ export interface HoyolabEndgameEntry {
   totalScore: number | null;
   /** Whether the account has any recorded attempt this schedule. */
   hasData: boolean;
+  /**
+   * ZZZ Shiyu Defense only: clear ratings by grade, lifted from the
+   * snapshot detail (e.g. { S: 6, A: 1 }). Other games never carry it.
+   */
+  ratings?: Record<string, number>;
+  /** ZZZ Shiyu Defense only: fastest clear in seconds, from the snapshot detail. */
+  fastestClearSeconds?: number | null;
+  /** ZZZ Deadly Assault only: percentile label verbatim (e.g. "5.25%"), from the snapshot detail. */
+  rankPercent?: string | null;
 }
 
 /**
@@ -420,7 +434,25 @@ const HOYOLAB_ENDGAME_KINDS: readonly string[] = [
   'memory_of_chaos',
   'pure_fiction',
   'apocalyptic_shadow',
+  'shiyu_defense',
+  'deadly_assault',
 ];
+
+/**
+ * Lifts a Shiyu Defense ratings map ({ S: 6, A: 1 }) out of an endgame
+ * detail. Returns undefined when the value is not a non-empty map of
+ * finite counts, so a differently shaped detail is ignored rather
+ * than rejecting the snapshot that carries it.
+ */
+function parseEndgameRatings(value: unknown): Record<string, number> | undefined {
+  if (!isRecord(value)) return undefined;
+  const ratings: Record<string, number> = {};
+  for (const [grade, count] of Object.entries(value)) {
+    if (!isFiniteNumber(count)) return undefined;
+    ratings[grade] = count;
+  }
+  return Object.keys(ratings).length > 0 ? ratings : undefined;
+}
 
 /**
  * Validates a stored HoYoLAB progress snapshot. Returns null for the
@@ -482,14 +514,30 @@ function parseHoyolabProgress(value: unknown): HoyolabProgressSnapshot | null | 
       typeof entry.hasData !== 'boolean'
     )
       return undefined;
-    endgame.push({
+    const parsed: HoyolabEndgameEntry = {
       kind: entry.kind as HoyolabEndgameKind,
       scheduleId: entry.scheduleId,
       maxFloor: entry.maxFloor,
       totalStars: entry.totalStars,
       totalScore: entry.totalScore,
       hasData: entry.hasData,
-    });
+    };
+    // ZZZ endgame entries carry their display metrics in the snapshot
+    // detail (the summary scalars stay null for Shiyu Defense). Lift
+    // only the well-typed fields and ignore the rest of the detail:
+    // the with-data Shiyu payload shape is not live-verified yet, so a
+    // differently shaped detail must not reject the whole snapshot.
+    if (isRecord(entry.detail)) {
+      const ratings = parseEndgameRatings(entry.detail.ratings);
+      if (ratings !== undefined) parsed.ratings = ratings;
+      if (isNumberOrNull(entry.detail.fastestClearSeconds)) {
+        parsed.fastestClearSeconds = entry.detail.fastestClearSeconds;
+      }
+      if (isStringOrNull(entry.detail.rankPercent)) {
+        parsed.rankPercent = entry.detail.rankPercent;
+      }
+    }
+    endgame.push(parsed);
   }
   return {
     gameCode: value.gameCode,
