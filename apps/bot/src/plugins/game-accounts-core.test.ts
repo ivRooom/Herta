@@ -750,6 +750,70 @@ describe('buildProgressEmbed', () => {
     expect(embedCharacterCount(embed)).toBeLessThanOrEqual(MAX_EMBED_TOTAL_CHARS);
   });
 
+  it('renders Genshin Theater and Stygian Onslaught next to the Abyss', () => {
+    const snapshot = genshinSnapshot();
+    snapshot.endgame = [
+      ...snapshot.endgame,
+      {
+        kind: 'imaginarium_theater',
+        scheduleId: 31,
+        maxFloor: null,
+        totalStars: null,
+        totalScore: null,
+        hasData: true,
+        maxRoundId: 10,
+        medalNum: 8,
+        difficultyId: 4,
+        heraldry: 3,
+      },
+      {
+        kind: 'stygian_onslaught',
+        scheduleId: 13,
+        maxFloor: null,
+        totalStars: null,
+        totalScore: null,
+        hasData: true,
+        bestDifficulty: 5,
+        bestSeconds: 185,
+      },
+    ];
+    const embed = buildProgressEmbed(progressResult({}, snapshot));
+    const theater = embed.fields?.find((field) => field.name === '幻想シアター');
+    expect(theater?.value).toBe('第10幕 ・ メダル 8 ・ 難易度 幻想 ・ 紋章 3');
+    const stygian = embed.fields?.find((field) => field.name === '幽境の激戦');
+    expect(stygian?.value).toBe('難易度 5 ・ ベスト 3:05');
+    expect(embedCharacterCount(embed)).toBeLessThanOrEqual(MAX_EMBED_TOTAL_CHARS);
+  });
+
+  it('does not list Genshin Theater or Stygian modes without a recorded attempt', () => {
+    const snapshot = genshinSnapshot();
+    snapshot.endgame = [
+      ...snapshot.endgame,
+      {
+        kind: 'imaginarium_theater',
+        scheduleId: 31,
+        maxFloor: null,
+        totalStars: null,
+        totalScore: null,
+        hasData: false,
+      },
+      {
+        kind: 'stygian_onslaught',
+        scheduleId: 13,
+        maxFloor: null,
+        totalStars: null,
+        totalScore: null,
+        hasData: false,
+      },
+    ];
+    const embed = buildProgressEmbed(progressResult({}, snapshot));
+    expect(embed.fields?.some((field) => field.name === '幻想シアター')).toBe(false);
+    expect(embed.fields?.some((field) => field.name === '幽境の激戦')).toBe(false);
+    expect(embed.fields?.find((field) => field.name === '深境螺旋')?.value).toBe(
+      '到達 12-3 ・ ★36',
+    );
+  });
+
   it('renders Star Rail chests and all three endgame modes in one field', () => {
     const snapshot: HoyolabProgressSnapshot = {
       gameCode: 'starrail',
