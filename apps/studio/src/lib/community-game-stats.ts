@@ -731,12 +731,24 @@ export function formatCommunityGameEarliestDate(value: unknown): string | null {
  *
  *   1. a row whose application_id is listed in a mapping
  *      belongs to that mapping's canonical game;
- *   2. any other row with an application_id groups by id;
- *   3. a row without an id whose name is listed in a
- *      mapping (as an alias or as the canonical name
- *      itself) belongs to that canonical game — this is
- *      what unifies the pre-S7a history;
+ *   2. a row whose name is listed in a mapping (as an
+ *      alias or as the canonical name itself) belongs to
+ *      that canonical game — for id-less rows this is
+ *      what unifies the pre-S7a history, and since #1094
+ *      it also claims rows whose application_id is not
+ *      registered in any mapping (localized clients and
+ *      link-bot presences whose ids were never listed,
+ *      e.g. the 原神 rows carrying the Katheryne app id);
+ *   3. any other row with an application_id groups by id;
  *   4. anything else groups by its recorded name.
+ *
+ * Since #1094 the grouping additionally merges groups
+ * whose display names are exactly equal (see
+ * mergeCommunityGameGroupsByDisplayName): an unmapped
+ * game recorded both before and after S7a, or under two
+ * unregistered app ids, otherwise splits into a name
+ * group and an app group that render as duplicate
+ * columns under the very same name.
  *
  * A group's key is `app:<applicationId>` when the group
  * has an id (for a mapped game, the mapping's first id)
@@ -836,6 +848,19 @@ export function resolveCommunityGame(
         key: communityGameMappingKey(byId),
         canonicalName: byId.canonicalName,
         applicationId: byId.applicationIds[0] ?? applicationId,
+      };
+    // An unregistered id does not end the search (#1094):
+    // when the recorded name itself is a mapped canonical
+    // name or alias, the row belongs to that mapping's
+    // game. Localized clients and link-bot presences
+    // carry ids nobody registered, but their names are
+    // already known to the mapping table.
+    const byName = findCommunityGameMappingByName(mappings, name);
+    if (byName)
+      return {
+        key: communityGameMappingKey(byName),
+        canonicalName: byName.canonicalName,
+        applicationId: byName.applicationIds[0] ?? null,
       };
     return { key: `app:${applicationId}`, canonicalName: null, applicationId };
   }
@@ -937,15 +962,101 @@ function compareCommunityGameGroups(a: CommunityGameGroup, b: CommunityGameGroup
   return byName !== 0 ? byName : a.key.localeCompare(b.key);
 }
 /**
+ * Survivor precedence for the same-display-name merge
+ * (#1094): the group that accumulated the most seconds
+ * survives — its key and representative applicationId
+ * become the merged game's, so the identity consumers
+ * already address stays the busiest one. Ties break to a
+ * canonical (mapped) group first, then to an app group
+ * over a name group (an id is the stronger identity),
+ * then to the smaller key, so the choice is total and
+ * deterministic.
+ */
+function compareCommunityGameGroupSurvivors(a: CommunityGameGroup, b: CommunityGameGroup): number {
+  if (a.totalSeconds !== b.totalSeconds) return b.totalSeconds - a.totalSeconds;
+  const aCanonical = a.canonicalName !== null ? 0 : 1;
+  const bCanonical = b.canonicalName !== null ? 0 : 1;
+  if (aCanonical !== bCanonical) return aCanonical - bCanonical;
+  const aApp = a.key.startsWith('app:') ? 0 : 1;
+  const bApp = b.key.startsWith('app:') ? 0 : 1;
+  if (aApp !== bApp) return aApp - bApp;
+  return a.key.localeCompare(b.key);
+}
+/**
+ * Merges groups whose display names are exactly equal
+ * (#1094). Resolution alone cannot prevent every split:
+ * a game with no mapping at all still lands in a name
+ * group for its pre-S7a rows and in one app group per
+ * unregistered id afterwards, all rendering under the
+ * same name (the Persona 3 Reload / VALORANT splits
+ * measured in production). After this merge a display
+ * name names exactly one group, so duplicate columns
+ * cannot reappear whatever ids show up next.
+ *
+ * The merged group keeps the survivor's key and
+ * representative applicationId (see the precedence
+ * above); when the survivor carries no canonical name
+ * but an absorbed group does, the canonical name is
+ * adopted so the merged game keeps the mapped name.
+ * Seconds and the per-name breakdown are summed, and
+ * keyRemap records every absorbed key → survivor key so
+ * per-row consumers (matrix cells, momentum, per-user
+ * totals) can follow the merge instead of dropping the
+ * absorbed groups' rows.
+ */
+export function mergeCommunityGameGroupsByDisplayName(groups: readonly CommunityGameGroup[]): {
+  groups: CommunityGameGroup[];
+  keyRemap: Map<string, string>;
+} {
+  const buckets = new Map<string, CommunityGameGroup[]>();
+  for (const group of groups) {
+    const displayName = communityGameGroupDisplayName(group);
+    const bucket = buckets.get(displayName);
+    if (bucket) bucket.push(group);
+    else buckets.set(displayName, [group]);
+  }
+  const keyRemap = new Map<string, string>();
+  const merged: CommunityGameGroup[] = [];
+  for (const bucket of buckets.values()) {
+    if (bucket.length === 1) {
+      merged.push(bucket[0] as CommunityGameGroup);
+      continue;
+    }
+    const ordered = [...bucket].sort(compareCommunityGameGroupSurvivors);
+    const survivor = ordered[0] as CommunityGameGroup;
+    const secondsByName = new Map<string, number>();
+    let totalSeconds = 0;
+    for (const group of ordered) {
+      totalSeconds += group.totalSeconds;
+      for (const [name, seconds] of group.secondsByName)
+        secondsByName.set(name, (secondsByName.get(name) ?? 0) + seconds);
+      if (group !== survivor) keyRemap.set(group.key, survivor.key);
+    }
+    merged.push({
+      key: survivor.key,
+      canonicalName:
+        survivor.canonicalName ??
+        ordered.find((group) => group.canonicalName !== null)?.canonicalName ??
+        null,
+      applicationId: survivor.applicationId,
+      totalSeconds,
+      secondsByName,
+    });
+  }
+  return { groups: merged.sort(compareCommunityGameGroups), keyRemap };
+}
+/**
  * Groups (name, applicationId) aggregate rows into unified
- * games, ordered like the v1–v4 games list (total seconds
+ * games — resolution first, then the same-display-name
+ * merge — and reports the merge's key remap alongside.
+ * Ordered like the v1–v4 games list (total seconds
  * descending) with the display name / key as deterministic
  * tie-breaks.
  */
-export function groupCommunityGameRows(
+export function groupCommunityGameRowsWithRemap(
   rows: readonly CommunityGameSourceRow[],
   mappings: readonly CommunityGameIdentityMapping[],
-): CommunityGameGroup[] {
+): { groups: CommunityGameGroup[]; keyRemap: Map<string, string> } {
   const groups = new Map<string, CommunityGameGroup>();
   for (const row of rows) {
     const resolution = resolveCommunityGame(row.name, row.applicationId, mappings);
@@ -963,7 +1074,25 @@ export function groupCommunityGameRows(
     group.totalSeconds += row.totalSeconds;
     group.secondsByName.set(row.name, (group.secondsByName.get(row.name) ?? 0) + row.totalSeconds);
   }
-  return [...groups.values()].sort(compareCommunityGameGroups);
+  return mergeCommunityGameGroupsByDisplayName([...groups.values()]);
+}
+export function groupCommunityGameRows(
+  rows: readonly CommunityGameSourceRow[],
+  mappings: readonly CommunityGameIdentityMapping[],
+): CommunityGameGroup[] {
+  return groupCommunityGameRowsWithRemap(rows, mappings).groups;
+}
+/**
+ * Follows a same-display-name merge: the key a row or a
+ * subset grouping resolved to, rewritten to the survivor
+ * key when its group was absorbed. Keys the merge never
+ * touched pass through unchanged.
+ */
+export function remapCommunityGameKey(
+  keyRemap: ReadonlyMap<string, string> | undefined,
+  key: string,
+): string {
+  return keyRemap?.get(key) ?? key;
 }
 /**
  * The v5 overview aggregation over per-user source rows:
@@ -984,7 +1113,7 @@ export function aggregateCommunityGamesOverviewV5(
     topGame: CommunityGameIdentity;
   }>;
 } {
-  const groups = groupCommunityGameRows(rows, mappings);
+  const { groups, keyRemap } = groupCommunityGameRowsWithRemap(rows, mappings);
   const identityByKey = new Map(
     groups.map((group) => [group.key, communityGameGroupIdentity(group)]),
   );
@@ -992,7 +1121,13 @@ export function aggregateCommunityGamesOverviewV5(
   const totalsByUser = new Map<string, number>();
   const secondsByUserKey = new Map<string, Map<string, number>>();
   for (const row of rows) {
-    const { key } = resolveCommunityGame(row.name, row.applicationId, mappings);
+    // Per-user figures follow the same-display-name merge
+    // (#1094): a row resolving to an absorbed key counts
+    // toward the survivor, never toward a dropped group.
+    const key = remapCommunityGameKey(
+      keyRemap,
+      resolveCommunityGame(row.name, row.applicationId, mappings).key,
+    );
     let players = playersByKey.get(key);
     if (!players) {
       players = new Set();
@@ -1059,8 +1194,16 @@ export function buildCommunityMatrixV5(
   games: readonly CommunityGameIdentity[],
   rows: readonly CommunityGameUserSourceRow[],
   mappings: readonly CommunityGameIdentityMapping[],
+  keyRemap?: ReadonlyMap<string, string>,
 ): CommunityMatrixMember[] {
   const gameIndex = new Map(games.map((game, index) => [game.key, index]));
+  // The games list comes from the period grouping, whose
+  // same-display-name merge (#1094) the cells must follow:
+  // the caller passes that grouping's remap (the matrix
+  // rows may be a filtered subset whose own merge would
+  // pick a different survivor); without one, the remap of
+  // the rows at hand is used.
+  const remap = keyRemap ?? groupCommunityGameRowsWithRemap(rows, mappings).keyRemap;
   const totalsByUser = new Map<string, number>();
   const cellsByUser = new Map<string, number[]>();
   for (const row of rows) {
@@ -1068,7 +1211,10 @@ export function buildCommunityMatrixV5(
       row.discordUserId,
       (totalsByUser.get(row.discordUserId) ?? 0) + row.totalSeconds,
     );
-    const { key } = resolveCommunityGame(row.name, row.applicationId, mappings);
+    const key = remapCommunityGameKey(
+      remap,
+      resolveCommunityGame(row.name, row.applicationId, mappings).key,
+    );
     const index = gameIndex.get(key);
     if (index === undefined) continue;
     let cells = cellsByUser.get(row.discordUserId);
@@ -1120,13 +1266,24 @@ export function buildCommunityMomentumV5(
   firstPlays: readonly CommunityGameFirstPlayRow[],
   mappings: readonly CommunityGameIdentityMapping[],
   range: { from: string; to: string },
+  keyRemap?: ReadonlyMap<string, string>,
 ): CommunityGameMomentumItemV5[] {
+  // Recent seconds and first plays follow the period
+  // grouping's same-display-name merge (#1094) through the
+  // caller's remap, like the matrix cells; the recent
+  // window's own grouping merge runs first, then the
+  // period remap rewrites any key it absorbed.
   const recentByKey = new Map<string, number>();
-  for (const group of groupCommunityGameRows(recentRows, mappings))
-    recentByKey.set(group.key, group.totalSeconds);
+  for (const group of groupCommunityGameRows(recentRows, mappings)) {
+    const key = remapCommunityGameKey(keyRemap, group.key);
+    recentByKey.set(key, (recentByKey.get(key) ?? 0) + group.totalSeconds);
+  }
   const firstByUserKey = new Map<string, Map<string, string>>();
   for (const row of firstPlays) {
-    const { key } = resolveCommunityGame(row.name, row.applicationId, mappings);
+    const key = remapCommunityGameKey(
+      keyRemap,
+      resolveCommunityGame(row.name, row.applicationId, mappings).key,
+    );
     let byKey = firstByUserKey.get(row.discordUserId);
     if (!byKey) {
       byKey = new Map();
@@ -1320,9 +1477,17 @@ export function buildCommunityLeaderboardGameCounts(
   rows: readonly CommunityGameUserSourceRow[],
   mappings: readonly CommunityGameIdentityMapping[],
 ): CommunityLeaderboardGameCountItem[] {
+  // The board's rows are the period's per-user source
+  // rows, so their own grouping remap is the period
+  // remap: a game split by the same-display-name merge
+  // (#1094) counts once, under the survivor key.
+  const { keyRemap } = groupCommunityGameRowsWithRemap(rows, mappings);
   const keysByUser = new Map<string, Set<string>>();
   for (const row of rows) {
-    const { key } = resolveCommunityGame(row.name, row.applicationId, mappings);
+    const key = remapCommunityGameKey(
+      keyRemap,
+      resolveCommunityGame(row.name, row.applicationId, mappings).key,
+    );
     let keys = keysByUser.get(row.discordUserId);
     if (!keys) {
       keys = new Set();
