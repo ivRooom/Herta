@@ -593,6 +593,35 @@ model CommunityGameActivityDaily {
   @@map("community_game_activity_daily")
 }
 
+// guildの現在メンバー(在籍スナップショット)。BotがGuildMemberAdd/Removeの
+// イベント駆動更新と、起動時・日次のフル同期(guild.members.fetchの結果での
+// 全量置換)で維持する。read API(community-game-stats)がランキング系から
+// 脱退者を除外するための在籍の正本で、蓄積データ自体は消さない(再参加で
+// 自動的に再表示される)。guild_membersテーブルは書き手不在で利用できない
+// ため流用せず、単目的の新規テーブルとした(#1091)。
+model CommunityGuildMember {
+  guildId   String    @map("guild_id")
+  userId    String    @map("user_id")
+  joinedAt  DateTime? @map("joined_at") @db.Timestamptz(3)
+  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@id([guildId, userId])
+  @@index([guildId])
+  @@map("community_guild_members")
+}
+
+// guildごとのフル同期の完了記録。フル同期(起動時・日次)でのみ書き、
+// イベント駆動のupsert/deleteでは絶対に書かない。read APIはこの行が
+// ある guild にだけ脱退者除外を適用する(同期が一度も完了していない
+// guild で全員が脱退者扱いになる事故を防ぐfail-soft、#1091)。
+model CommunityGuildMembershipSync {
+  guildId        String   @id @map("guild_id")
+  lastFullSyncAt DateTime @map("last_full_sync_at") @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("community_guild_membership_syncs")
+}
+
 // ============================================================
 // Plugin: Achievements / Badges
 // ============================================================

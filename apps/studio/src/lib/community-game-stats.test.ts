@@ -2375,3 +2375,26 @@ test('read route pins the v7 query shapes (week truncation, channel reads, fail-
   assert.ok(route.includes("if (input.mode === 'channel')"));
   assert.ok(route.includes('readChannelRanking(input)'));
 });
+test('read route pins the leaver exclusion (membership predicate, fail-soft)', () => {
+  const route = readFileSync(
+    new URL('../app/api/ivrm/community-game-stats/read/route.ts', import.meta.url),
+    'utf8',
+  );
+  // Every ranking query (activity voice/messages, char
+  // units, insights matrix, leaderboards, weekly champions,
+  // channel members, game players, v1-4 ranking, and their
+  // count / ahead companions) carries the membership
+  // predicate exactly once: no full-sync row for the guild,
+  // or the user is in the bot's membership snapshot (#1091).
+  assert.equal(
+    (route.match(/NOT EXISTS \(SELECT 1 FROM community_guild_membership_syncs/g) ?? []).length,
+    21,
+  );
+  assert.equal((route.match(/IN \(SELECT user_id FROM community_guild_members/g) ?? []).length, 21);
+  // The JS-aggregated paths (v5 overview ranking, v5 game
+  // players, v5 matrix) filter through the shared helper,
+  // which degrades to no exclusion when the snapshot is
+  // missing or unreadable.
+  assert.equal((route.match(/readCurrentMemberIds/g) ?? []).length, 4);
+  assert.ok(route.includes("console.error('community_membership_read_failed', error)"));
+});
