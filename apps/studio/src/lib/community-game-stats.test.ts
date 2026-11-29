@@ -283,8 +283,10 @@ test('read route casts every SUM(value) aggregate to bigint (PG numeric regressi
   // alias (overview / user / insights unified reads, the
   // momentum window, and the two game-detail selectors);
   // v6 adds the leaderboards unified source read; v7 adds
-  // the weekly champions read.
-  assert.equal((route.match(/SUM\(value\)::bigint AS "totalSeconds"/g) ?? []).length, 22);
+  // the weekly champions read. 22 through v7; the two
+  // overview insights totals reads coalesce instead
+  // (pinned separately below, #1099), leaving 20.
+  assert.equal((route.match(/SUM\(value\)::bigint AS "totalSeconds"/g) ?? []).length, 20);
   // v7 channel mode reads the channel total, the member
   // page and the viewer total through one metric-neutral
   // alias; the branch projects it into the metric's field.
@@ -302,6 +304,15 @@ test('read route casts every SUM(value) aggregate to bigint (PG numeric regressi
   assert.equal(
     (route.match(/COALESCE\(SUM\(daily\.value\), 0\)::bigint AS "recentSeconds"/g) ?? []).length,
     1,
+  );
+  // The two overview insights totals reads (v3 and v5) are
+  // ungrouped aggregates: an empty range still returns one
+  // row, with SUM = NULL, which the totals projection throws
+  // on — so they coalesce to zero before the cast and the
+  // section reports zeroed insights instead of null (#1099).
+  assert.equal(
+    (route.match(/COALESCE\(SUM\(value\), 0\)::bigint AS "totalSeconds"/g) ?? []).length,
+    2,
   );
   assert.equal((route.match(/SUM\(daily\.value\) AS/g) ?? []).length, 0);
 });
@@ -634,6 +645,27 @@ test('insights projections emit exactly the contract fields', () => {
       lastPlayDate: null,
     }),
   );
+});
+test('overview insights assemble zeroed, not null, for an empty range', () => {
+  // Regression (#1099): the overview insights totals reads
+  // are ungrouped aggregates, so an empty range returns one
+  // row whose SUM is NULL; the totals projection threw
+  // InvalidCommunityGameSeconds on it and the section's
+  // fail-soft degraded the whole insights section to null
+  // (observed in production on 2026-11-27). The queries now
+  // coalesce the SUM to zero before the cast — the pin in
+  // the SUM-cast test above fixes that shape — and the row
+  // they hand over for an empty range projects to zeroed
+  // totals. The builders behind the rest of the section
+  // already zero-fill from empty row sets, so the assembled
+  // section is a zeroed object, never null.
+  assert.deepEqual(projectCommunityInsightsTotalsRow({ totalSeconds: 0n, playerCount: 0 }), {
+    totalSeconds: 0,
+    playerCount: 0,
+  });
+  assert.deepEqual(buildCommunityWeekdaySeconds([]), [0, 0, 0, 0, 0, 0, 0]);
+  assert.deepEqual(buildCommunityMatrix([], [], []), []);
+  assert.deepEqual(buildCommunityMomentum([], [], []), []);
 });
 test('matrix assembly aligns cells to the top games and zero-fills', () => {
   const games = ['VALORANT', '原神'];
