@@ -123,6 +123,8 @@ export interface HoyolabExploration {
 
 export type HoyolabEndgameKind =
   | 'spiral_abyss'
+  | 'imaginarium_theater'
+  | 'stygian_onslaught'
   | 'memory_of_chaos'
   | 'pure_fiction'
   | 'apocalyptic_shadow'
@@ -147,6 +149,24 @@ export interface HoyolabEndgameEntry {
   fastestClearSeconds?: number | null;
   /** ZZZ Deadly Assault only: percentile label verbatim (e.g. "5.25%"), from the snapshot detail. */
   rankPercent?: string | null;
+  /**
+   * Genshin Imaginarium Theater only: deepest act reached, lifted from
+   * the snapshot detail (the summary scalars stay null for this mode).
+   */
+  maxRoundId?: number | null;
+  /** Genshin Imaginarium Theater only: medals earned, from the snapshot detail. */
+  medalNum?: number | null;
+  /** Genshin Imaginarium Theater only: difficulty id (1-5), from the snapshot detail. */
+  difficultyId?: number | null;
+  /** Genshin Imaginarium Theater only: heraldry count, from the snapshot detail. */
+  heraldry?: number | null;
+  /**
+   * Genshin Stygian Onslaught only: highest difficulty cleared on the
+   * single-player record, lifted from the snapshot detail.
+   */
+  bestDifficulty?: number | null;
+  /** Genshin Stygian Onslaught only: best clear time in seconds, from the snapshot detail. */
+  bestSeconds?: number | null;
 }
 
 /**
@@ -431,6 +451,8 @@ function isNumberOrNull(value: unknown): value is number | null {
 
 const HOYOLAB_ENDGAME_KINDS: readonly string[] = [
   'spiral_abyss',
+  'imaginarium_theater',
+  'stygian_onslaught',
   'memory_of_chaos',
   'pure_fiction',
   'apocalyptic_shadow',
@@ -522,11 +544,12 @@ function parseHoyolabProgress(value: unknown): HoyolabProgressSnapshot | null | 
       totalScore: entry.totalScore,
       hasData: entry.hasData,
     };
-    // ZZZ endgame entries carry their display metrics in the snapshot
-    // detail (the summary scalars stay null for Shiyu Defense). Lift
-    // only the well-typed fields and ignore the rest of the detail:
-    // the with-data Shiyu payload shape is not live-verified yet, so a
-    // differently shaped detail must not reject the whole snapshot.
+    // ZZZ and the newer Genshin endgame entries carry their display
+    // metrics in the snapshot detail (the summary scalars stay null
+    // for those modes). Lift only the well-typed fields and ignore the
+    // rest of the detail: the with-data payload shapes are not
+    // live-verified yet, so a differently shaped detail must not
+    // reject the whole snapshot.
     if (isRecord(entry.detail)) {
       const ratings = parseEndgameRatings(entry.detail.ratings);
       if (ratings !== undefined) parsed.ratings = ratings;
@@ -535,6 +558,24 @@ function parseHoyolabProgress(value: unknown): HoyolabProgressSnapshot | null | 
       }
       if (isStringOrNull(entry.detail.rankPercent)) {
         parsed.rankPercent = entry.detail.rankPercent;
+      }
+      if (isNumberOrNull(entry.detail.maxRoundId)) {
+        parsed.maxRoundId = entry.detail.maxRoundId;
+      }
+      if (isNumberOrNull(entry.detail.medalNum)) {
+        parsed.medalNum = entry.detail.medalNum;
+      }
+      if (isNumberOrNull(entry.detail.difficultyId)) {
+        parsed.difficultyId = entry.detail.difficultyId;
+      }
+      if (isNumberOrNull(entry.detail.heraldry)) {
+        parsed.heraldry = entry.detail.heraldry;
+      }
+      if (isNumberOrNull(entry.detail.bestDifficulty)) {
+        parsed.bestDifficulty = entry.detail.bestDifficulty;
+      }
+      if (isNumberOrNull(entry.detail.bestSeconds)) {
+        parsed.bestSeconds = entry.detail.bestSeconds;
       }
     }
     endgame.push(parsed);

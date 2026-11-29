@@ -762,6 +762,8 @@ const GENSHIN_CHEST_LABELS: ReadonlyArray<readonly [string, string]> = [
 
 const ENDGAME_LABELS: Record<string, string> = {
   spiral_abyss: '深境螺旋',
+  imaginarium_theater: '幻想シアター',
+  stygian_onslaught: '幽境の激戦',
   memory_of_chaos: '混沌の記憶',
   pure_fiction: '虚構叙事',
   apocalyptic_shadow: '末日の幻影',
@@ -777,6 +779,36 @@ function formatEndgameValue(entry: HoyolabEndgameEntry): string {
   return parts.length > 0 ? parts.join(' ・ ') : '記録あり';
 }
 
+/** 幻想シアターの難易度名 (HoYoLAB の difficulty_id 1-5)。 */
+const THEATER_DIFFICULTY_LABELS: Record<number, string> = {
+  1: '簡単',
+  2: '普通',
+  3: 'ハード',
+  4: '幻想',
+  5: 'アルカナ',
+};
+
+function formatGenshinEndgameValue(entry: HoyolabEndgameEntry): string {
+  if (entry.kind === 'imaginarium_theater') {
+    // 要約スカラは null で、表示源は detail 由来の値 (ZZZ 式輿と同じ事情)。
+    const parts: string[] = [];
+    if (entry.maxRoundId != null) parts.push(`第${entry.maxRoundId}幕`);
+    if (entry.medalNum != null) parts.push(`メダル ${formatCount(entry.medalNum)}`);
+    if (entry.difficultyId != null) {
+      parts.push(`難易度 ${THEATER_DIFFICULTY_LABELS[entry.difficultyId] ?? entry.difficultyId}`);
+    }
+    if (entry.heraldry != null) parts.push(`紋章 ${formatCount(entry.heraldry)}`);
+    return parts.length > 0 ? parts.join(' ・ ') : '記録あり';
+  }
+  if (entry.kind === 'stygian_onslaught') {
+    const parts: string[] = [];
+    if (entry.bestDifficulty != null) parts.push(`難易度 ${entry.bestDifficulty}`);
+    if (entry.bestSeconds != null) parts.push(`ベスト ${formatClearSeconds(entry.bestSeconds)}`);
+    return parts.length > 0 ? parts.join(' ・ ') : '記録あり';
+  }
+  return formatEndgameValue(entry);
+}
+
 function buildEndgameFields(snapshot: HoyolabProgressSnapshot): GameEmbedField[] {
   const recorded = snapshot.endgame.filter((entry) => entry.hasData);
   if (recorded.length === 0) {
@@ -784,11 +816,11 @@ function buildEndgameFields(snapshot: HoyolabProgressSnapshot): GameEmbedField[]
       ? [{ name: '高難易度コンテンツ', value: '今期の記録はまだありません' }]
       : [];
   }
-  // 原神は深境螺旋だけなので専用フィールド、スタレは3モードを1つにまとめる。
+  // 原神はモードごとに専用フィールド、スタレは3モードを1つにまとめる。
   if (snapshot.gameCode === 'genshin') {
     return recorded.map((entry) => ({
       name: ENDGAME_LABELS[entry.kind] ?? entry.kind,
-      value: formatEndgameValue(entry),
+      value: formatGenshinEndgameValue(entry),
     }));
   }
   return [

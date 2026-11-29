@@ -108,6 +108,40 @@ describe('Genshin progress card model (#1010)', () => {
     expect(model.playerLine).toBe('いゔる。 ・ 冒険ランク 56 ・ UID 812468719');
   });
 
+  it('resolves the Abyss tile by kind when Theater and Stygian entries join the endgame list', () => {
+    // The parser now accepts the newer Genshin modes (#1092); the card
+    // must keep reading the Spiral Abyss entry by kind, not by position.
+    const snapshot: HoyolabProgressSnapshot = {
+      ...screenshotSnapshot,
+      endgame: [
+        {
+          kind: 'imaginarium_theater',
+          scheduleId: 31,
+          maxFloor: null,
+          totalStars: null,
+          totalScore: null,
+          hasData: true,
+          maxRoundId: 10,
+          medalNum: 8,
+          difficultyId: 4,
+          heraldry: 3,
+        },
+        ...screenshotSnapshot.endgame,
+        {
+          kind: 'stygian_onslaught',
+          scheduleId: 13,
+          maxFloor: null,
+          totalStars: null,
+          totalScore: null,
+          hasData: false,
+        },
+      ],
+    };
+    const model = buildGenshinProgressCardModel({ ...screenshotInput, snapshot });
+    expect(model.tiles.at(-1)).toEqual({ label: '深境螺旋', value: '到達 0-0 ・ ★0' });
+    expect(model.tiles).toHaveLength(6);
+  });
+
   it('keeps the chest total and the five-way breakdown for the stacked bar', () => {
     const model = buildGenshinProgressCardModel(screenshotInput);
     expect(model.chestTotal).toBe(1421);

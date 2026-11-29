@@ -772,6 +772,167 @@ describe('progress action (HoYoLAB exploration)', () => {
     }
   });
 
+  it('parses a Genshin snapshot with Theater and Stygian entries, lifting the detail fields', async () => {
+    // The API-side fetch for these modes is a later slice; this is the
+    // normalized shape it will store (#1092): the summary scalars stay
+    // null and the display metrics ride in the detail, like ZZZ.
+    const extendedSnapshot = {
+      ...snapshot,
+      endgame: [
+        ...snapshot.endgame,
+        {
+          kind: 'imaginarium_theater',
+          scheduleId: 31,
+          maxFloor: null,
+          totalStars: null,
+          totalScore: null,
+          hasData: true,
+          detail: {
+            maxRoundId: 10,
+            medalNum: 8,
+            difficultyId: 4,
+            heraldry: 3,
+            roundsData: [{ roundId: 10, medalObtained: true }],
+          },
+        },
+        {
+          kind: 'stygian_onslaught',
+          scheduleId: 13,
+          maxFloor: null,
+          totalStars: null,
+          totalScore: null,
+          hasData: true,
+          detail: {
+            bestDifficulty: 5,
+            bestSeconds: 185,
+            challenges: [{ bossName: 'テストボス', second: 185 }],
+          },
+        },
+      ],
+    };
+    vi.stubGlobal(
+      'fetch',
+      mockJson(() => ({
+        gameCode: 'genshin',
+        uid: '812468719',
+        status: 'ok',
+        fetchedAt,
+        succeededAt: fetchedAt,
+        hasProgress: true,
+        progress: extendedSnapshot,
+      })),
+    );
+    const result = await callIvrmGameAccounts(
+      guild,
+      user,
+      { action: 'progress', gameCode: 'genshin' },
+      config,
+    );
+    expect(result).toMatchObject({ status: 'ok', action: 'progress', gameCode: 'genshin' });
+    if (result.status === 'ok' && result.action === 'progress') {
+      expect(result.progress?.endgame).toEqual([
+        {
+          kind: 'spiral_abyss',
+          scheduleId: 42,
+          maxFloor: '12-3',
+          totalStars: 36,
+          totalScore: null,
+          hasData: true,
+        },
+        {
+          kind: 'imaginarium_theater',
+          scheduleId: 31,
+          maxFloor: null,
+          totalStars: null,
+          totalScore: null,
+          hasData: true,
+          maxRoundId: 10,
+          medalNum: 8,
+          difficultyId: 4,
+          heraldry: 3,
+        },
+        {
+          kind: 'stygian_onslaught',
+          scheduleId: 13,
+          maxFloor: null,
+          totalStars: null,
+          totalScore: null,
+          hasData: true,
+          bestDifficulty: 5,
+          bestSeconds: 185,
+        },
+      ]);
+    }
+  });
+
+  it('keeps a Genshin snapshot whose Theater or Stygian detail is shaped differently', async () => {
+    // The with-data payloads for both modes are not live-verified yet:
+    // a detail that does not match the expected shape is ignored field
+    // by field instead of rejecting the whole snapshot.
+    const oddSnapshot = {
+      ...snapshot,
+      endgame: [
+        ...snapshot.endgame,
+        {
+          kind: 'imaginarium_theater',
+          scheduleId: 31,
+          maxFloor: null,
+          totalStars: null,
+          totalScore: null,
+          hasData: false,
+          detail: { maxRoundId: '10', medalNum: [8], difficultyId: 4 },
+        },
+        {
+          kind: 'stygian_onslaught',
+          scheduleId: 13,
+          maxFloor: null,
+          totalStars: null,
+          totalScore: null,
+          hasData: false,
+          detail: 'unavailable',
+        },
+      ],
+    };
+    vi.stubGlobal(
+      'fetch',
+      mockJson(() => ({
+        gameCode: 'genshin',
+        uid: '812468719',
+        status: 'ok',
+        fetchedAt,
+        succeededAt: fetchedAt,
+        hasProgress: true,
+        progress: oddSnapshot,
+      })),
+    );
+    const result = await callIvrmGameAccounts(
+      guild,
+      user,
+      { action: 'progress', gameCode: 'genshin' },
+      config,
+    );
+    expect(result).toMatchObject({ status: 'ok', action: 'progress', hasProgress: true });
+    if (result.status === 'ok' && result.action === 'progress') {
+      expect(result.progress?.endgame[1]).toEqual({
+        kind: 'imaginarium_theater',
+        scheduleId: 31,
+        maxFloor: null,
+        totalStars: null,
+        totalScore: null,
+        hasData: false,
+        difficultyId: 4,
+      });
+      expect(result.progress?.endgame[2]).toEqual({
+        kind: 'stygian_onslaught',
+        scheduleId: 13,
+        maxFloor: null,
+        totalStars: null,
+        totalScore: null,
+        hasData: false,
+      });
+    }
+  });
+
   it('keeps a ZZZ snapshot whose endgame detail is shaped differently', async () => {
     // The with-data Shiyu payload is not live-verified yet: a detail
     // that does not match the expected shape is ignored field by
