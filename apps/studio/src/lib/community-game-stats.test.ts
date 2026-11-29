@@ -1943,7 +1943,7 @@ test('version 6 negotiates like v5 and keeps the id / key game selectors', async
     },
   );
   for (const value of [
-    { ...input, version: 8 },
+    { ...input, version: 9 },
     {
       ...input,
       mode: 'game',
@@ -2357,8 +2357,8 @@ test('version 7 negotiates like v6 and unlocks the channel mode', async () => {
     },
   );
   for (const value of [
-    { ...input, version: 8 },
-    // The channel mode exists only in v7.
+    { ...input, version: 9 },
+    // The channel mode exists only in v7 and later.
     {
       ...input,
       mode: 'channel',
@@ -2659,4 +2659,143 @@ test('read route pins the leaver exclusion (membership predicate, fail-soft)', (
   // missing or unreadable.
   assert.equal((route.match(/readCurrentMemberIds/g) ?? []).length, 4);
   assert.ok(route.includes("console.error('community_membership_read_failed', error)"));
+});
+test('version 8 negotiates like v7 across every mode', async () => {
+  assert.deepEqual(
+    await authorizeCommunityGameStatsRead(signed({ ...input, version: 8 }), environment),
+    {
+      ...input,
+      mode: 'overview',
+      discordUserId: null,
+      gameName: null,
+      gameApplicationId: null,
+      gameKey: null,
+      channelId: null,
+      channelMetric: null,
+      version: 8,
+    },
+  );
+  assert.deepEqual(
+    await authorizeCommunityGameStatsRead(
+      signed({ ...input, mode: 'game', gameKey: 'app:762434991303950386', version: 8 }),
+      environment,
+    ),
+    {
+      ...input,
+      mode: 'game',
+      discordUserId: null,
+      gameName: null,
+      gameApplicationId: null,
+      gameKey: 'app:762434991303950386',
+      channelId: null,
+      channelMetric: null,
+      version: 8,
+    },
+  );
+  assert.deepEqual(
+    await authorizeCommunityGameStatsRead(
+      signed({
+        ...input,
+        mode: 'channel',
+        channelId: '100000000000000090',
+        channelMetric: 'voice',
+        version: 8,
+      }),
+      environment,
+    ),
+    {
+      ...input,
+      mode: 'channel',
+      discordUserId: null,
+      gameName: null,
+      gameApplicationId: null,
+      gameKey: null,
+      channelId: '100000000000000090',
+      channelMetric: 'voice',
+      version: 8,
+    },
+  );
+  // A version beyond the contract is still rejected.
+  const rejected = await authorizeCommunityGameStatsRead(
+    signed({ ...input, version: 9 }),
+    environment,
+  );
+  assert.ok(rejected instanceof Response);
+  assert.equal(rejected.status, 422);
+});
+test('v8 contract JSON extends v7 without changing the v1–v7 shapes', () => {
+  const read = (name: string) =>
+    JSON.parse(
+      readFileSync(new URL(`../../../../contracts/ivrm/${name}`, import.meta.url), 'utf8'),
+    ) as {
+      $id: string;
+      description: string;
+      oneOf: Array<{ $ref: string }>;
+      $defs: Record<string, { required?: string[]; properties?: Record<string, unknown> }>;
+    };
+  const v7 = read('herta-community-game-stats-read.v7.json');
+  const v8 = read('herta-community-game-stats-read.v8.json');
+  assert.equal(v8.$id, 'https://ivrm.jp/contracts/herta-community-game-stats-read/v8');
+  assert.ok(v8.description.includes(COMMUNITY_GAME_STATS_PATH));
+  assert.ok(v8.description.includes(COMMUNITY_GAME_STATS_PURPOSE));
+  // Every v7 definition except the request is carried over
+  // unchanged in structure.
+  for (const name of Object.keys(v7.$defs).filter((key) => key !== 'request'))
+    assert.deepEqual(v8.$defs[name], v7.$defs[name]);
+  // The request only widens: the version enum gains 8.
+  assert.deepEqual(Object.keys(v8.$defs.request.properties ?? {}).sort(), [
+    ...Object.keys(v7.$defs.request.properties ?? {}),
+  ]);
+  assert.deepEqual(v8.$defs.request.required, v7.$defs.request.required);
+  assert.deepEqual(
+    (v8.$defs.request.properties?.version as { enum: number[] }).enum,
+    [1, 2, 3, 4, 5, 6, 7, 8],
+  );
+  // The V8 identity shapes are the v5 ones plus a required
+  // iconUrl; nothing else moves.
+  for (const [v8Name, v5Name] of [
+    ['gameIdentityV8', 'gameIdentity'],
+    ['gameItemV8', 'gameItemV5'],
+    ['userGameItemV8', 'userGameItemV5'],
+    ['gameMomentumV8', 'gameMomentumV5'],
+    ['gameDetailV8', 'gameDetailV5'],
+  ] as const) {
+    assert.deepEqual(
+      Object.keys(v8.$defs[v8Name]?.properties ?? {}).sort(),
+      [...Object.keys(v7.$defs[v5Name]?.properties ?? {}), 'iconUrl'].sort(),
+    );
+    assert.deepEqual(
+      [...(v8.$defs[v8Name]?.required ?? [])].sort(),
+      [...(v7.$defs[v5Name]?.required ?? []), 'iconUrl'].sort(),
+    );
+  }
+  // The v8 overview is the v7 overview shape; its games
+  // and insights point at the V8 definitions.
+  assert.deepEqual(
+    Object.keys(v8.$defs.overviewResponseV8.properties ?? {}).sort(),
+    Object.keys(v7.$defs.overviewResponseV7.properties ?? {}).sort(),
+  );
+  assert.deepEqual(
+    Object.keys(v8.$defs.userResponseV8.properties ?? {}).sort(),
+    Object.keys(v7.$defs.userResponseV5.properties ?? {}).sort(),
+  );
+  assert.deepEqual(
+    v8.oneOf.map((entry) => entry.$ref),
+    [
+      ...v7.oneOf.map((entry) => entry.$ref),
+      '#/$defs/overviewResponseV8',
+      '#/$defs/userResponseV8',
+      '#/$defs/gameResponseV8',
+    ],
+  );
+});
+test('read route pins the v8 icon wiring (supply-side, fail-soft)', () => {
+  const route = readFileSync(
+    new URL('../app/api/ivrm/community-game-stats/read/route.ts', import.meta.url),
+    'utf8',
+  );
+  assert.ok(route.includes("from '@/lib/community-game-icons'"));
+  assert.ok(route.includes('attachCommunityGameIcons'));
+  // Only version 8 responses are enriched.
+  assert.ok(route.includes('input.version >= 8'));
 });

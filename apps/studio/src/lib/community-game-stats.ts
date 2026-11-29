@@ -34,11 +34,16 @@ export type CommunityGameStatsMode = 'overview' | 'user' | 'game' | 'channel';
  * `channel` mode: one channel's member ranking from
  * community_activity_channel_daily, selected by
  * `channelId` / `channelMetric` exactly like the game mode
- * selects one game. Signing is unchanged across versions
+ * selects one game; 8 returns the v7 responses with
+ * `iconUrl` added to every game identity (games, matrix
+ * games, momentum, user games, game detail): the Discord
+ * CDN icon of the game's representative application,
+ * resolved on the supply side and null whenever it cannot
+ * be resolved (#1095). Signing is unchanged across versions
  * (the v1 purpose string stays the key-derivation domain
  * separator).
  */
-export type CommunityGameStatsVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7;
+export type CommunityGameStatsVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
 export interface CommunityGameStatsInput {
   guildId: string;
   from: string;
@@ -795,6 +800,42 @@ export interface CommunityInsightsOverviewV5 {
   momentum: CommunityGameMomentumItemV5[];
 }
 export interface CommunityGameDetailV5 extends CommunityGameIdentity {
+  totalSeconds: number;
+  playerCount: number;
+  firstPlayDate: string | null;
+  lastPlayDate: string | null;
+}
+/**
+ * v8 game identity (#1095): the v5 identity plus the
+ * Discord CDN icon URL of the representative application
+ * (`iconUrl: null` when the game has no application id or
+ * the icon cannot be resolved — see
+ * community-game-icons.ts). Only version 8 responses
+ * carry the field; v5–v7 identities stay exactly as they
+ * were, which is why this is a new contract version and
+ * not an in-place widening.
+ */
+export interface CommunityGameIdentityV8 extends CommunityGameIdentity {
+  iconUrl: string | null;
+}
+export interface CommunityGameStatItemV8 extends CommunityGameIdentityV8 {
+  totalSeconds: number;
+  playerCount: number;
+}
+export interface CommunityUserGameItemV8 extends CommunityGameIdentityV8 {
+  totalSeconds: number;
+}
+export interface CommunityGameMomentumItemV8 extends CommunityGameIdentityV8 {
+  recentSeconds: number;
+  newPlayerCount: number;
+}
+export interface CommunityInsightsOverviewV8 {
+  totals: CommunityInsightsOverviewTotals;
+  matrix: { games: CommunityGameIdentityV8[]; members: CommunityMatrixMember[] };
+  weekdaySeconds: number[];
+  momentum: CommunityGameMomentumItemV8[];
+}
+export interface CommunityGameDetailV8 extends CommunityGameIdentityV8 {
   totalSeconds: number;
   playerCount: number;
   firstPlayDate: string | null;
@@ -1750,7 +1791,8 @@ export async function authorizeCommunityGameStatsRead(
     version !== 4 &&
     version !== 5 &&
     version !== 6 &&
-    version !== 7
+    version !== 7 &&
+    version !== 8
   )
     return fail(422, 'invalid_request');
   const mode = value.mode === undefined ? 'overview' : value.mode;
@@ -1773,8 +1815,16 @@ export async function authorizeCommunityGameStatsRead(
     // adds the gameApplicationId / gameKey selectors for the
     // unified identity (S7b), and exactly one of the three
     // selectors must be present. v6 and v7 keep the v5
-    // selectors and game shape unchanged.
-    if (version !== 3 && version !== 4 && version !== 5 && version !== 6 && version !== 7)
+    // selectors and game shape unchanged; v8 adds only
+    // the detail's iconUrl (#1095).
+    if (
+      version !== 3 &&
+      version !== 4 &&
+      version !== 5 &&
+      version !== 6 &&
+      version !== 7 &&
+      version !== 8
+    )
       return fail(422, 'invalid_request');
     if (channelId !== null || channelMetric !== null) return fail(422, 'invalid_request');
     if (
@@ -1791,14 +1841,14 @@ export async function authorizeCommunityGameStatsRead(
       return fail(422, 'invalid_request');
     if (
       gameApplicationId !== null &&
-      ((version !== 5 && version !== 6 && version !== 7) ||
+      ((version !== 5 && version !== 6 && version !== 7 && version !== 8) ||
         typeof gameApplicationId !== 'string' ||
         !/^\d{17,20}$/.test(gameApplicationId))
     )
       return fail(422, 'invalid_request');
     if (
       gameKey !== null &&
-      ((version !== 5 && version !== 6 && version !== 7) ||
+      ((version !== 5 && version !== 6 && version !== 7 && version !== 8) ||
         typeof gameKey !== 'string' ||
         !isCommunityGameKey(gameKey))
     )
@@ -1808,8 +1858,9 @@ export async function authorizeCommunityGameStatsRead(
     // names the one channel and metric to rank, and takes
     // discordUserId as an optional viewer like the game
     // mode. Both selectors must be present; the game
-    // selectors belong to the game mode only.
-    if (version !== 7) return fail(422, 'invalid_request');
+    // selectors belong to the game mode only. v8 keeps the
+    // mode unchanged (it carries no game identity).
+    if (version !== 7 && version !== 8) return fail(422, 'invalid_request');
     if (typeof channelId !== 'string' || !/^\d{17,20}$/.test(channelId))
       return fail(422, 'invalid_request');
     if (
