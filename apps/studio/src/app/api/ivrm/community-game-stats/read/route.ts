@@ -385,9 +385,14 @@ async function readOverviewInsights(
   input: CommunityGameStatsInput,
 ): Promise<CommunityInsightsOverview | null> {
   try {
+    // The totals aggregate has no GROUP BY, so an empty
+    // range still returns one row — with SUM = NULL, which
+    // the totals projection throws on, degrading the whole
+    // insights section to null. Coalesce to zero so an
+    // empty range reports zeroed insights instead (#1099).
     const totalsRows = await prisma.$queryRaw<
       Array<{ totalSeconds: bigint; playerCount: number }>
-    >`SELECT SUM(value)::bigint AS "totalSeconds",
+    >`SELECT COALESCE(SUM(value), 0)::bigint AS "totalSeconds",
         COUNT(DISTINCT user_id)::int AS "playerCount"
       FROM community_game_activity_daily
       WHERE guild_id = ${input.guildId}
@@ -601,9 +606,14 @@ async function readOverviewInsightsV5(
   mappings: CommunityGameIdentityMapping[],
 ): Promise<CommunityInsightsOverviewV5 | null> {
   try {
+    // The totals aggregate has no GROUP BY, so an empty
+    // range still returns one row — with SUM = NULL, which
+    // the totals projection throws on, degrading the whole
+    // insights section to null. Coalesce to zero so an
+    // empty range reports zeroed insights instead (#1099).
     const totalsRows = await prisma.$queryRaw<
       Array<{ totalSeconds: bigint; playerCount: number }>
-    >`SELECT SUM(value)::bigint AS "totalSeconds",
+    >`SELECT COALESCE(SUM(value), 0)::bigint AS "totalSeconds",
         COUNT(DISTINCT user_id)::int AS "playerCount"
       FROM community_game_activity_daily
       WHERE guild_id = ${input.guildId}
