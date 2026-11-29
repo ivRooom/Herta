@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/db';
 import { getGuildConfigurationOptionsCached } from '@/lib/bot-guild-options';
+import { attachCommunityGameIcons } from '@/lib/community-game-icons';
 import { normalizeActivityRulesConfig } from '@herta/shared';
 import {
   aggregateCommunityGamesOverviewV5,
@@ -22,6 +23,7 @@ import {
   findCommunityGameMappingByName,
   formatCommunityGameEarliestDate,
   groupCommunityGameRows,
+  groupCommunityGameRowsWithRemap,
   projectCommunityActivityMessageRankingRow,
   projectCommunityActivityTotals,
   projectCommunityActivityUserTotals,
@@ -76,6 +78,7 @@ import {
   type CommunityLeaderboardsOverview,
   type CommunityUserGameItem,
   type CommunityUserGameItemV5,
+  type CommunityUserGameItemV8,
   type CommunityWeeklyChampionsOverview,
 } from '@/lib/community-game-stats';
 export const dynamic = 'force-dynamic';
@@ -619,7 +622,12 @@ async function readOverviewInsightsV5(
         AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
       GROUP BY user_id, activity_name, application_id`;
     const sourceRows = userRows.map((row) => projectCommunityGameUserSourceRow(row));
-    const topGames = groupCommunityGameRows(sourceRows, mappings)
+    // The grouping's same-display-name remap (#1094) is
+    // threaded into the matrix and momentum builders so
+    // their per-row resolutions land on the survivor keys
+    // the top-games list carries.
+    const grouping = groupCommunityGameRowsWithRemap(sourceRows, mappings);
+    const topGames = grouping.groups
       .slice(0, COMMUNITY_GAME_STATS_MATRIX_GAMES_LIMIT)
       .map((group) => communityGameGroupIdentity(group));
     // Leaver exclusion (#1091): the matrix lists members, so
@@ -667,7 +675,7 @@ async function readOverviewInsightsV5(
       ),
       matrix: {
         games: topGames,
-        members: buildCommunityMatrixV5(topGames, matrixRows, mappings),
+        members: buildCommunityMatrixV5(topGames, matrixRows, mappings, grouping.keyRemap),
       },
       weekdaySeconds: buildCommunityWeekdaySeconds(
         weekdayRows.map((row) => projectCommunityWeekdaySecondsRow(row)),
@@ -678,6 +686,7 @@ async function readOverviewInsightsV5(
         firstPlayRows.map((row) => projectCommunityGameFirstPlayRow(row)),
         mappings,
         { from: input.from, to: input.to },
+        grouping.keyRemap,
       ),
     };
   } catch (error) {
@@ -999,15 +1008,84 @@ async function readGameDetailV5(
   let selectorNames: string[] = [];
   let fallbackName: string;
   let fallbackApplicationId: string | null;
+  type DetailRow = {
+    discordUserId: string;
+    name: string;
+    applicationId: string;
+    totalSeconds: bigint;
+    firstPlayDate: Date | string;
+    lastPlayDate: Date | string;
+  };
+  const fetchById = async (id: string) =>
+    prisma.$queryRaw<DetailRow[]>`SELECT user_id AS "discordUserId",
+        activity_name AS name, application_id AS "applicationId",
+        SUM(value)::bigint AS "totalSeconds",
+        MIN(activity_date) AS "firstPlayDate", MAX(activity_date) AS "lastPlayDate"
+      FROM community_game_activity_daily
+      WHERE guild_id = ${input.guildId} AND application_id = ${id}
+        AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+      GROUP BY user_id, activity_name, application_id`;
+  const fetchByName = async (name: string) =>
+    prisma.$queryRaw<DetailRow[]>`SELECT user_id AS "discordUserId",
+        activity_name AS name, application_id AS "applicationId",
+        SUM(value)::bigint AS "totalSeconds",
+        MIN(activity_date) AS "firstPlayDate", MAX(activity_date) AS "lastPlayDate"
+      FROM community_game_activity_daily
+      WHERE guild_id = ${input.guildId} AND application_id = '' AND activity_name = ${name}
+        AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+      GROUP BY user_id, activity_name, application_id`;
+  const fetched: DetailRow[] = [];
   const applicationId =
     input.gameApplicationId ?? (input.gameKey?.startsWith('app:') ? input.gameKey.slice(4) : null);
   if (applicationId !== null) {
     const mapping = findCommunityGameMappingByApplicationId(mappings, applicationId);
-    targetKey = resolveCommunityGame('', applicationId, mappings).key;
-    selectorIds = mapping ? [...mapping.applicationIds] : [applicationId];
-    selectorNames = mapping ? [...mapping.activityNames, mapping.canonicalName] : [];
-    fallbackName = mapping?.canonicalName ?? targetKey;
-    fallbackApplicationId = mapping?.applicationIds[0] ?? applicationId;
+    if (mapping) {
+      targetKey = resolveCommunityGame('', applicationId, mappings).key;
+      selectorIds = [...mapping.applicationIds];
+      selectorNames = [...mapping.activityNames, mapping.canonicalName];
+      fallbackName = mapping.canonicalName;
+      fallbackApplicationId = mapping.applicationIds[0] ?? applicationId;
+    } else {
+      // An unregistered id whose rows carry a mapped name
+      // resolves to that mapping's game since #1094 (the
+      // name claims the row before the id can group it).
+      // Probe the id's own rows first and, when a name
+      // mapping claims them, widen the selector to the
+      // whole mapped game — otherwise the resolution
+      // filter below would empty a detail the id used to
+      // return on its own. The dominant mapping (most
+      // seconds among the probed rows, canonical name as
+      // tie-break) decides, deterministically.
+      const probe = await fetchById(applicationId);
+      fetched.push(...probe);
+      const secondsByCanonical = new Map<string, number>();
+      for (const row of probe) {
+        const nameMapping = findCommunityGameMappingByName(mappings, row.name);
+        if (!nameMapping) continue;
+        secondsByCanonical.set(
+          nameMapping.canonicalName,
+          (secondsByCanonical.get(nameMapping.canonicalName) ?? 0) +
+            toCommunityGameSeconds(row.totalSeconds),
+        );
+      }
+      const dominant = [...secondsByCanonical.entries()].sort(
+        (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
+      )[0];
+      const nameMapping = dominant
+        ? (mappings.find((candidate) => candidate.canonicalName === dominant[0]) ?? null)
+        : null;
+      if (nameMapping) {
+        targetKey = resolveCommunityGame(nameMapping.canonicalName, null, mappings).key;
+        selectorIds = nameMapping.applicationIds.filter((id) => id !== applicationId);
+        selectorNames = [...nameMapping.activityNames, nameMapping.canonicalName];
+        fallbackName = nameMapping.canonicalName;
+        fallbackApplicationId = nameMapping.applicationIds[0] ?? applicationId;
+      } else {
+        targetKey = resolveCommunityGame('', applicationId, mappings).key;
+        fallbackName = targetKey;
+        fallbackApplicationId = applicationId;
+      }
+    }
   } else {
     const name = (input.gameKey as string).slice(5);
     const mapping = findCommunityGameMappingByName(mappings, name);
@@ -1017,39 +1095,8 @@ async function readGameDetailV5(
     fallbackName = mapping?.canonicalName ?? name;
     fallbackApplicationId = mapping?.applicationIds[0] ?? null;
   }
-  type DetailRow = {
-    discordUserId: string;
-    name: string;
-    applicationId: string;
-    totalSeconds: bigint;
-    firstPlayDate: Date | string;
-    lastPlayDate: Date | string;
-  };
-  const fetched: DetailRow[] = [];
-  for (const id of selectorIds) {
-    fetched.push(
-      ...(await prisma.$queryRaw<DetailRow[]>`SELECT user_id AS "discordUserId",
-          activity_name AS name, application_id AS "applicationId",
-          SUM(value)::bigint AS "totalSeconds",
-          MIN(activity_date) AS "firstPlayDate", MAX(activity_date) AS "lastPlayDate"
-        FROM community_game_activity_daily
-        WHERE guild_id = ${input.guildId} AND application_id = ${id}
-          AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
-        GROUP BY user_id, activity_name, application_id`),
-    );
-  }
-  for (const name of selectorNames) {
-    fetched.push(
-      ...(await prisma.$queryRaw<DetailRow[]>`SELECT user_id AS "discordUserId",
-          activity_name AS name, application_id AS "applicationId",
-          SUM(value)::bigint AS "totalSeconds",
-          MIN(activity_date) AS "firstPlayDate", MAX(activity_date) AS "lastPlayDate"
-        FROM community_game_activity_daily
-        WHERE guild_id = ${input.guildId} AND application_id = '' AND activity_name = ${name}
-          AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
-        GROUP BY user_id, activity_name, application_id`),
-    );
-  }
+  for (const id of selectorIds) fetched.push(...(await fetchById(id)));
+  for (const name of selectorNames) fetched.push(...(await fetchByName(name)));
   const rows = fetched
     .map((row) => projectCommunityGameDetailSourceRow(row))
     .filter((row) => resolveCommunityGame(row.name, row.applicationId, mappings).key === targetKey);
@@ -1141,7 +1188,12 @@ export async function POST(request: Request) {
         mode: 'game',
         range,
         meta,
-        game: detail.game,
+        // v8 adds the game's iconUrl (#1095); the resolver
+        // is fail-soft, so the detail never fails over it.
+        game:
+          input.version >= 8
+            ? ((await attachCommunityGameIcons([detail.game]))[0] ?? detail.game)
+            : detail.game,
         players: detail.players,
         viewer: detail.viewer,
       });
@@ -1250,7 +1302,14 @@ export async function POST(request: Request) {
         mode: 'game',
         range,
         meta,
-        game: gameDetail,
+        // v8 adds iconUrl to the unified identity the name
+        // resolves to (#1095); exact-name (pre-v5) details
+        // carry no identity and stay unchanged.
+        game:
+          input.version >= 8 && resolution
+            ? ((await attachCommunityGameIcons([gameDetail as CommunityGameDetailV5]))[0] ??
+              gameDetail)
+            : gameDetail,
         players: {
           items: playerRows.map((row) => projectCommunityGamePlayerRow(row)),
           pagination: {
@@ -1319,7 +1378,7 @@ export async function POST(request: Request) {
         SELECT SUM(value)::bigint AS "totalSeconds" FROM community_game_activity_daily
         WHERE guild_id = ${input.guildId} AND user_id = ${userId}
           AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date`;
-      let games: CommunityUserGameItem[] | CommunityUserGameItemV5[];
+      let games: CommunityUserGameItem[] | CommunityUserGameItemV5[] | CommunityUserGameItemV8[];
       if (input.version >= 5) {
         // v5 user games (S7b): the member's rows unified
         // like the overview games. The SQL cap moves into
@@ -1337,6 +1396,9 @@ export async function POST(request: Request) {
           rows.map((row) => projectCommunityGameSourceRow(row)),
           mappings,
         ).slice(0, COMMUNITY_GAME_STATS_GAMES_LIMIT);
+        // v8 adds iconUrl to each unified game (#1095).
+        if (input.version >= 8)
+          games = await attachCommunityGameIcons(games as CommunityUserGameItemV5[]);
       } else {
         const rows = await prisma.$queryRaw<
           Array<{ name: string; totalSeconds: bigint }>
@@ -1408,17 +1470,36 @@ export async function POST(request: Request) {
           ).users
         : aggregated.users;
       const rankingItems = rankingUsers.slice(input.offset, input.offset + input.limit);
+      // v8 enrichment (#1095): iconUrl on the games list
+      // and on the insights matrix games / momentum. The
+      // resolver is fail-soft and cached, and only v8
+      // responses carry the field at all.
+      const overviewGames = aggregated.games
+        .slice(0, COMMUNITY_GAME_STATS_GAMES_LIMIT)
+        .map((game) => ({
+          ...game.identity,
+          totalSeconds: game.totalSeconds,
+          playerCount: game.playerCount,
+        }));
+      const insightsV5 = await readOverviewInsightsV5(input, mappings);
+      const insights =
+        input.version >= 8 && insightsV5
+          ? {
+              ...insightsV5,
+              matrix: {
+                games: await attachCommunityGameIcons(insightsV5.matrix.games),
+                members: insightsV5.matrix.members,
+              },
+              momentum: await attachCommunityGameIcons(insightsV5.momentum),
+            }
+          : insightsV5;
       return reply({
         status: 'ok',
         guildId: input.guildId,
         mode: 'overview',
         range,
         meta,
-        games: aggregated.games.slice(0, COMMUNITY_GAME_STATS_GAMES_LIMIT).map((game) => ({
-          ...game.identity,
-          totalSeconds: game.totalSeconds,
-          playerCount: game.playerCount,
-        })),
+        games: input.version >= 8 ? await attachCommunityGameIcons(overviewGames) : overviewGames,
         ranking: {
           items: rankingItems.map((user) => ({
             discordUserId: user.discordUserId,
@@ -1434,12 +1515,12 @@ export async function POST(request: Request) {
           },
         },
         activity: await readOverviewActivity(input),
-        insights: await readOverviewInsightsV5(input, mappings),
+        insights,
         channels: await readOverviewChannels(input),
         ...(input.version >= 6
           ? { leaderboards: await readOverviewLeaderboards(input, mappings) }
           : {}),
-        ...(input.version === 7
+        ...(input.version >= 7
           ? { weeklyChampions: await readOverviewWeeklyChampions(input) }
           : {}),
       });
