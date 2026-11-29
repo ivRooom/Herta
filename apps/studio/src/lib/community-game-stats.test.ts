@@ -22,6 +22,7 @@ import {
   COMMUNITY_WEEKLY_CHAMPION_LEADERS_LIMIT,
   formatCommunityGameEarliestDate,
   groupCommunityGameRows,
+  groupCommunityGameRowsWithRemap,
   communityGameGroupIdentity,
   isCommunityGameKey,
   projectCommunityActivityMessageRankingRow,
@@ -1177,8 +1178,29 @@ test('identity resolution follows the mapping decision order', () => {
     canonicalName: 'Genshin Impact',
     applicationId: '762434991303950386',
   });
-  // 2. An unmapped id groups by id — even when its name is a mapped alias.
+  // 2. An unmapped id whose name is a mapped alias or the
+  // canonical name itself is claimed by that mapping
+  // (#1094): localized clients and link-bot presences
+  // carry ids nobody registered. The registered id still
+  // wins when both could claim the row — here the name is
+  // a Genshin alias but the id is Star Rail's.
   assert.deepEqual(resolveCommunityGame('原神', '999999999999999999', identityMappings), {
+    key: 'app:762434991303950386',
+    canonicalName: 'Genshin Impact',
+    applicationId: '762434991303950386',
+  });
+  assert.deepEqual(resolveCommunityGame('Genshin Impact', '999999999999999999', identityMappings), {
+    key: 'app:762434991303950386',
+    canonicalName: 'Genshin Impact',
+    applicationId: '762434991303950386',
+  });
+  assert.deepEqual(resolveCommunityGame('原神', '1121201675240210523', identityMappings), {
+    key: 'app:1121201675240210523',
+    canonicalName: 'Honkai: Star Rail',
+    applicationId: '1121201675240210523',
+  });
+  // An unmapped id with an unmapped name still groups by id.
+  assert.deepEqual(resolveCommunityGame('VALORANT', '999999999999999999', identityMappings), {
     key: 'app:999999999999999999',
     canonicalName: null,
     applicationId: '999999999999999999',
@@ -1291,9 +1313,10 @@ test('grouping unifies localized names and picks the display name by accumulated
     identityMappings,
   );
   // The mapped group merges past (id-less) and current rows;
-  // its display name is the canonical name. The id-less
-  // VALORANT rows stay a separate name group from the
-  // id-carrying ones — the id is the stronger identity.
+  // its display name is the canonical name. The VALORANT
+  // rows land in a name group and an app group at first,
+  // but the same-display-name merge (#1094) folds them
+  // into one group under the busier app key.
   assert.deepEqual(
     groups.map((group) => ({
       ...communityGameGroupIdentity(group),
@@ -1310,9 +1333,8 @@ test('grouping unifies localized names and picks the display name by accumulated
         key: 'app:100000000000000001',
         name: 'VALORANT',
         applicationId: '100000000000000001',
-        totalSeconds: 900,
+        totalSeconds: 1000,
       },
-      { key: 'name:VALORANT', name: 'VALORANT', applicationId: null, totalSeconds: 100 },
     ],
   );
   // Without a mapping, an id group's display name is the
@@ -1329,6 +1351,246 @@ test('grouping unifies localized names and picks the display name by accumulated
     communityGameGroupIdentity(unmapped[0] as (typeof unmapped)[number]).name,
     'Honkai: Star Rail',
   );
+});
+test('name mapping claims rows whose ids were never registered (production fixtures)', () => {
+  // The pre-D1 production shape: the mapping table holds
+  // only the two HoYoverse titles with their first ids.
+  // The 原神 rows carrying the Katheryne link-bot id
+  // (1261185993000747150) and the Star Rail rows carrying
+  // the JP client id (1294264067803971604, under both its
+  // Japanese and English names) resolve through the name
+  // since #1094, not into separate app groups.
+  const groups = groupCommunityGameRows(
+    [
+      { name: 'Genshin Impact', applicationId: '762434991303950386', totalSeconds: 7200 },
+      { name: '原神', applicationId: '1261185993000747150', totalSeconds: 3600 },
+      { name: '原神', applicationId: null, totalSeconds: 1800 },
+      { name: '崩壊：スターレイル', applicationId: '1294264067803971604', totalSeconds: 900 },
+      { name: 'Honkai: Star Rail', applicationId: '1294264067803971604', totalSeconds: 600 },
+      { name: 'Honkai: Star Rail', applicationId: '1121201675240210523', totalSeconds: 300 },
+    ],
+    identityMappings,
+  );
+  assert.deepEqual(
+    groups.map((group) => ({
+      ...communityGameGroupIdentity(group),
+      totalSeconds: group.totalSeconds,
+    })),
+    [
+      {
+        key: 'app:762434991303950386',
+        name: 'Genshin Impact',
+        applicationId: '762434991303950386',
+        totalSeconds: 12600,
+      },
+      {
+        key: 'app:1121201675240210523',
+        name: 'Honkai: Star Rail',
+        applicationId: '1121201675240210523',
+        totalSeconds: 1800,
+      },
+    ],
+  );
+});
+test('same-display-name merge folds name and app groups into the busier survivor', () => {
+  // Persona 3 Reload, the production leftover of D1: no
+  // mapping at all, split between its pre-id name group
+  // and one app group.
+  const nameHeavier = groupCommunityGameRowsWithRemap(
+    [
+      { name: 'Persona 3 Reload', applicationId: null, totalSeconds: 3600 },
+      { name: 'Persona 3 Reload', applicationId: '1202855949451399178', totalSeconds: 1800 },
+    ],
+    [],
+  );
+  assert.equal(nameHeavier.groups.length, 1);
+  assert.deepEqual(
+    communityGameGroupIdentity(nameHeavier.groups[0] as (typeof nameHeavier.groups)[number]),
+    {
+      key: 'name:Persona 3 Reload',
+      name: 'Persona 3 Reload',
+      applicationId: null,
+    },
+  );
+  assert.equal(nameHeavier.groups[0]?.totalSeconds, 5400);
+  assert.deepEqual(
+    [...nameHeavier.keyRemap.entries()],
+    [['app:1202855949451399178', 'name:Persona 3 Reload']],
+  );
+  // When the app group is the busier one it survives
+  // instead, with its id as the representative.
+  const appHeavier = groupCommunityGameRowsWithRemap(
+    [
+      { name: 'Persona 3 Reload', applicationId: null, totalSeconds: 600 },
+      { name: 'Persona 3 Reload', applicationId: '1202855949451399178', totalSeconds: 5400 },
+    ],
+    [],
+  );
+  assert.equal(appHeavier.groups.length, 1);
+  assert.deepEqual(
+    communityGameGroupIdentity(appHeavier.groups[0] as (typeof appHeavier.groups)[number]),
+    {
+      key: 'app:1202855949451399178',
+      name: 'Persona 3 Reload',
+      applicationId: '1202855949451399178',
+    },
+  );
+  assert.deepEqual(
+    [...appHeavier.keyRemap.entries()],
+    [['name:Persona 3 Reload', 'app:1202855949451399178']],
+  );
+  // A tie breaks to the app group (an id is the stronger
+  // identity), so the survivor never depends on row order.
+  const tied = groupCommunityGameRowsWithRemap(
+    [
+      { name: 'Persona 3 Reload', applicationId: null, totalSeconds: 1000 },
+      { name: 'Persona 3 Reload', applicationId: '1202855949451399178', totalSeconds: 1000 },
+    ],
+    [],
+  );
+  assert.equal(tied.groups[0]?.key, 'app:1202855949451399178');
+});
+test('overview, matrix, momentum and game counts follow the same-display-name merge', () => {
+  const userRows = [
+    {
+      discordUserId: '100000000000000002',
+      name: 'Persona 3 Reload',
+      applicationId: null,
+      totalSeconds: 3600,
+    },
+    {
+      discordUserId: '100000000000000002',
+      name: 'Persona 3 Reload',
+      applicationId: '1202855949451399178',
+      totalSeconds: 1800,
+    },
+    {
+      discordUserId: '100000000000000002',
+      name: 'Minecraft',
+      applicationId: null,
+      totalSeconds: 60,
+    },
+    {
+      discordUserId: '100000000000000003',
+      name: 'Persona 3 Reload',
+      applicationId: '1202855949451399178',
+      totalSeconds: 900,
+    },
+  ];
+  const survivor = {
+    key: 'name:Persona 3 Reload',
+    name: 'Persona 3 Reload',
+    applicationId: null,
+  };
+  const aggregated = aggregateCommunityGamesOverviewV5(userRows, []);
+  // The two players of the split variants are distinct
+  // players of the one merged game, and each member's top
+  // game is the survivor identity.
+  assert.deepEqual(aggregated.games[0], {
+    identity: survivor,
+    totalSeconds: 6300,
+    playerCount: 2,
+  });
+  assert.deepEqual(aggregated.users[0]?.topGame, survivor);
+  assert.equal(aggregated.users[0]?.totalSeconds, 5460);
+  // Matrix cells sum across the absorbed app group.
+  const { keyRemap } = groupCommunityGameRowsWithRemap(userRows, []);
+  const personaOnly = [survivor];
+  assert.deepEqual(buildCommunityMatrixV5(personaOnly, userRows, [], keyRemap), [
+    { discordUserId: '100000000000000002', secondsByGame: [5400] },
+    { discordUserId: '100000000000000003', secondsByGame: [900] },
+  ]);
+  // The game-count board counts the merged game once.
+  assert.deepEqual(buildCommunityLeaderboardGameCounts(userRows, []), [
+    { discordUserId: '100000000000000002', gameCount: 2 },
+    { discordUserId: '100000000000000003', gameCount: 1 },
+  ]);
+  // Momentum: recent seconds sum across the variants and
+  // a member first playing under both variants is one new
+  // player, through the period remap the route passes.
+  assert.deepEqual(
+    buildCommunityMomentumV5(
+      personaOnly,
+      [
+        { name: 'Persona 3 Reload', applicationId: null, totalSeconds: 300 },
+        { name: 'Persona 3 Reload', applicationId: '1202855949451399178', totalSeconds: 200 },
+      ],
+      [
+        {
+          discordUserId: '100000000000000002',
+          name: 'Persona 3 Reload',
+          applicationId: null,
+          firstDate: '2026-11-25',
+        },
+        {
+          discordUserId: '100000000000000002',
+          name: 'Persona 3 Reload',
+          applicationId: '1202855949451399178',
+          firstDate: '2026-11-24',
+        },
+      ],
+      [],
+      { from: '2026-11-20', to: '2026-11-26' },
+      keyRemap,
+    ),
+    [{ ...survivor, recentSeconds: 500, newPlayerCount: 1 }],
+  );
+});
+test('production regression: the D1 totals hold even with the pre-D1 mapping set', () => {
+  // Fixture shaped on the 2026-11-24..29 production read
+  // behind D1, with the mapping table as it was before
+  // the D1 expansion (the two HoYoverse titles, first ids
+  // only). The structural fixes of #1094 alone reproduce
+  // the unified totals D1 measured after registration.
+  const groups = groupCommunityGameRows(
+    [
+      { name: 'Genshin Impact', applicationId: '762434991303950386', totalSeconds: 36000 },
+      { name: 'Genshin Impact', applicationId: '1124137436650426509', totalSeconds: 6120 },
+      { name: '原神', applicationId: '1261185993000747150', totalSeconds: 3600 },
+      { name: '原神', applicationId: null, totalSeconds: 18000 },
+      { name: 'VALORANT', applicationId: null, totalSeconds: 10800 },
+      { name: 'VALORANT', applicationId: '700136079562375258', totalSeconds: 3600 },
+      { name: 'VALORANT', applicationId: '1443350165678198935', totalSeconds: 1800 },
+    ],
+    identityMappings,
+  );
+  assert.deepEqual(
+    groups.map((group) => ({
+      ...communityGameGroupIdentity(group),
+      totalSeconds: group.totalSeconds,
+    })),
+    [
+      {
+        key: 'app:762434991303950386',
+        name: 'Genshin Impact',
+        applicationId: '762434991303950386',
+        totalSeconds: 63720,
+      },
+      {
+        key: 'name:VALORANT',
+        name: 'VALORANT',
+        applicationId: null,
+        totalSeconds: 16200,
+      },
+    ],
+  );
+  // No display name ever names two groups.
+  const names = groups.map((group) => communityGameGroupIdentity(group).name);
+  assert.equal(new Set(names).size, names.length);
+});
+test('read route pins the #1094 wiring (grouping remap, detail widening)', () => {
+  const route = readFileSync(
+    new URL('../app/api/ivrm/community-game-stats/read/route.ts', import.meta.url),
+    'utf8',
+  );
+  // The insights read threads the period grouping's remap
+  // into the matrix and momentum builders.
+  assert.ok(route.includes('groupCommunityGameRowsWithRemap(sourceRows, mappings)'));
+  assert.ok(route.includes('grouping.keyRemap'));
+  // The game detail widens an unregistered id selector
+  // through the name mapping that claims its rows.
+  assert.ok(route.includes('secondsByCanonical'));
+  assert.ok(route.includes('findCommunityGameMappingByName(mappings, row.name)'));
 });
 test('overview aggregation counts distinct players across names and unifies top games', () => {
   const aggregated = aggregateCommunityGamesOverviewV5(
@@ -1681,7 +1943,7 @@ test('version 6 negotiates like v5 and keeps the id / key game selectors', async
     },
   );
   for (const value of [
-    { ...input, version: 8 },
+    { ...input, version: 9 },
     {
       ...input,
       mode: 'game',
@@ -2095,8 +2357,8 @@ test('version 7 negotiates like v6 and unlocks the channel mode', async () => {
     },
   );
   for (const value of [
-    { ...input, version: 8 },
-    // The channel mode exists only in v7.
+    { ...input, version: 9 },
+    // The channel mode exists only in v7 and later.
     {
       ...input,
       mode: 'channel',
@@ -2374,4 +2636,166 @@ test('read route pins the v7 query shapes (week truncation, channel reads, fail-
   assert.ok(route.includes("messages: 'messages'"));
   assert.ok(route.includes("if (input.mode === 'channel')"));
   assert.ok(route.includes('readChannelRanking(input)'));
+});
+test('read route pins the leaver exclusion (membership predicate, fail-soft)', () => {
+  const route = readFileSync(
+    new URL('../app/api/ivrm/community-game-stats/read/route.ts', import.meta.url),
+    'utf8',
+  );
+  // Every ranking query (activity voice/messages, char
+  // units, insights matrix, leaderboards, weekly champions,
+  // channel members, game players, v1-4 ranking, and their
+  // count / ahead companions) carries the membership
+  // predicate exactly once: no full-sync row for the guild,
+  // or the user is in the bot's membership snapshot (#1091).
+  assert.equal(
+    (route.match(/NOT EXISTS \(SELECT 1 FROM community_guild_membership_syncs/g) ?? []).length,
+    21,
+  );
+  assert.equal((route.match(/IN \(SELECT user_id FROM community_guild_members/g) ?? []).length, 21);
+  // The JS-aggregated paths (v5 overview ranking, v5 game
+  // players, v5 matrix) filter through the shared helper,
+  // which degrades to no exclusion when the snapshot is
+  // missing or unreadable.
+  assert.equal((route.match(/readCurrentMemberIds/g) ?? []).length, 4);
+  assert.ok(route.includes("console.error('community_membership_read_failed', error)"));
+});
+test('version 8 negotiates like v7 across every mode', async () => {
+  assert.deepEqual(
+    await authorizeCommunityGameStatsRead(signed({ ...input, version: 8 }), environment),
+    {
+      ...input,
+      mode: 'overview',
+      discordUserId: null,
+      gameName: null,
+      gameApplicationId: null,
+      gameKey: null,
+      channelId: null,
+      channelMetric: null,
+      version: 8,
+    },
+  );
+  assert.deepEqual(
+    await authorizeCommunityGameStatsRead(
+      signed({ ...input, mode: 'game', gameKey: 'app:762434991303950386', version: 8 }),
+      environment,
+    ),
+    {
+      ...input,
+      mode: 'game',
+      discordUserId: null,
+      gameName: null,
+      gameApplicationId: null,
+      gameKey: 'app:762434991303950386',
+      channelId: null,
+      channelMetric: null,
+      version: 8,
+    },
+  );
+  assert.deepEqual(
+    await authorizeCommunityGameStatsRead(
+      signed({
+        ...input,
+        mode: 'channel',
+        channelId: '100000000000000090',
+        channelMetric: 'voice',
+        version: 8,
+      }),
+      environment,
+    ),
+    {
+      ...input,
+      mode: 'channel',
+      discordUserId: null,
+      gameName: null,
+      gameApplicationId: null,
+      gameKey: null,
+      channelId: '100000000000000090',
+      channelMetric: 'voice',
+      version: 8,
+    },
+  );
+  // A version beyond the contract is still rejected.
+  const rejected = await authorizeCommunityGameStatsRead(
+    signed({ ...input, version: 9 }),
+    environment,
+  );
+  assert.ok(rejected instanceof Response);
+  assert.equal(rejected.status, 422);
+});
+test('v8 contract JSON extends v7 without changing the v1–v7 shapes', () => {
+  const read = (name: string) =>
+    JSON.parse(
+      readFileSync(new URL(`../../../../contracts/ivrm/${name}`, import.meta.url), 'utf8'),
+    ) as {
+      $id: string;
+      description: string;
+      oneOf: Array<{ $ref: string }>;
+      $defs: Record<string, { required?: string[]; properties?: Record<string, unknown> }>;
+    };
+  const v7 = read('herta-community-game-stats-read.v7.json');
+  const v8 = read('herta-community-game-stats-read.v8.json');
+  assert.equal(v8.$id, 'https://ivrm.jp/contracts/herta-community-game-stats-read/v8');
+  assert.ok(v8.description.includes(COMMUNITY_GAME_STATS_PATH));
+  assert.ok(v8.description.includes(COMMUNITY_GAME_STATS_PURPOSE));
+  // Every v7 definition except the request is carried over
+  // unchanged in structure.
+  for (const name of Object.keys(v7.$defs).filter((key) => key !== 'request'))
+    assert.deepEqual(v8.$defs[name], v7.$defs[name]);
+  // The request only widens: the version enum gains 8.
+  assert.deepEqual(Object.keys(v8.$defs.request.properties ?? {}).sort(), [
+    ...Object.keys(v7.$defs.request.properties ?? {}),
+  ]);
+  assert.deepEqual(v8.$defs.request.required, v7.$defs.request.required);
+  assert.deepEqual(
+    (v8.$defs.request.properties?.version as { enum: number[] }).enum,
+    [1, 2, 3, 4, 5, 6, 7, 8],
+  );
+  // The V8 identity shapes are the v5 ones plus a required
+  // iconUrl; nothing else moves.
+  for (const [v8Name, v5Name] of [
+    ['gameIdentityV8', 'gameIdentity'],
+    ['gameItemV8', 'gameItemV5'],
+    ['userGameItemV8', 'userGameItemV5'],
+    ['gameMomentumV8', 'gameMomentumV5'],
+    ['gameDetailV8', 'gameDetailV5'],
+  ] as const) {
+    assert.deepEqual(
+      Object.keys(v8.$defs[v8Name]?.properties ?? {}).sort(),
+      [...Object.keys(v7.$defs[v5Name]?.properties ?? {}), 'iconUrl'].sort(),
+    );
+    assert.deepEqual(
+      [...(v8.$defs[v8Name]?.required ?? [])].sort(),
+      [...(v7.$defs[v5Name]?.required ?? []), 'iconUrl'].sort(),
+    );
+  }
+  // The v8 overview is the v7 overview shape; its games
+  // and insights point at the V8 definitions.
+  assert.deepEqual(
+    Object.keys(v8.$defs.overviewResponseV8.properties ?? {}).sort(),
+    Object.keys(v7.$defs.overviewResponseV7.properties ?? {}).sort(),
+  );
+  assert.deepEqual(
+    Object.keys(v8.$defs.userResponseV8.properties ?? {}).sort(),
+    Object.keys(v7.$defs.userResponseV5.properties ?? {}).sort(),
+  );
+  assert.deepEqual(
+    v8.oneOf.map((entry) => entry.$ref),
+    [
+      ...v7.oneOf.map((entry) => entry.$ref),
+      '#/$defs/overviewResponseV8',
+      '#/$defs/userResponseV8',
+      '#/$defs/gameResponseV8',
+    ],
+  );
+});
+test('read route pins the v8 icon wiring (supply-side, fail-soft)', () => {
+  const route = readFileSync(
+    new URL('../app/api/ivrm/community-game-stats/read/route.ts', import.meta.url),
+    'utf8',
+  );
+  assert.ok(route.includes("from '@/lib/community-game-icons'"));
+  assert.ok(route.includes('attachCommunityGameIcons'));
+  // Only version 8 responses are enriched.
+  assert.ok(route.includes('input.version >= 8'));
 });

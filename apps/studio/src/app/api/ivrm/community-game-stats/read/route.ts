@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/db';
 import { getGuildConfigurationOptionsCached } from '@/lib/bot-guild-options';
+import { attachCommunityGameIcons } from '@/lib/community-game-icons';
 import { normalizeActivityRulesConfig } from '@herta/shared';
 import {
   aggregateCommunityGamesOverviewV5,
@@ -22,6 +23,7 @@ import {
   findCommunityGameMappingByName,
   formatCommunityGameEarliestDate,
   groupCommunityGameRows,
+  groupCommunityGameRowsWithRemap,
   projectCommunityActivityMessageRankingRow,
   projectCommunityActivityTotals,
   projectCommunityActivityUserTotals,
@@ -76,6 +78,7 @@ import {
   type CommunityLeaderboardsOverview,
   type CommunityUserGameItem,
   type CommunityUserGameItemV5,
+  type CommunityUserGameItemV8,
   type CommunityWeeklyChampionsOverview,
 } from '@/lib/community-game-stats';
 export const dynamic = 'force-dynamic';
@@ -89,6 +92,36 @@ interface CommunityActivityOverview {
   totals: CommunityActivityTotals;
   voiceRanking: { items: CommunityActivityVoiceRankingItem[]; pagination: ActivityPagination };
   messageRanking: { items: CommunityActivityMessageRankingItem[]; pagination: ActivityPagination };
+}
+/**
+ * Leaver exclusion (#1091, 案B): the bot keeps a current
+ * membership snapshot (community_guild_members) plus a
+ * per-guild full-sync marker (community_guild_membership_syncs,
+ * written only by full syncs). Ranking queries carry a
+ * membership predicate — no sync row for the guild, or the
+ * user is in the snapshot — so a guild whose snapshot was
+ * never built applies no exclusion at all: nobody can be
+ * misclassified as a leaver (fail-soft). Aggregates
+ * (totals, player/member counts) keep leavers per U-L2,
+ * and the user mode is unchanged per U-L3. The paths
+ * aggregated in JS (v5 overview ranking, v5 game players,
+ * v5 matrix) filter through this helper, which mirrors
+ * the same rule and returns null — no exclusion — when
+ * no full sync has completed or the snapshot read fails.
+ */
+async function readCurrentMemberIds(guildId: string): Promise<ReadonlySet<string> | null> {
+  try {
+    const sync = await prisma.communityGuildMembershipSync.findUnique({ where: { guildId } });
+    if (!sync) return null;
+    const rows = await prisma.communityGuildMember.findMany({
+      where: { guildId },
+      select: { userId: true },
+    });
+    return new Set(rows.map((row) => row.userId));
+  } catch (error) {
+    console.error('community_membership_read_failed', error);
+    return null;
+  }
 }
 /**
  * v2 activity section (S4b, #998): read from
@@ -120,6 +153,10 @@ async function readOverviewActivity(
       FROM community_activity_daily
       WHERE guild_id = ${input.guildId} AND metric = 'voice_seconds'
         AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+        AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+              WHERE guild_id = ${input.guildId})
+          OR user_id IN (SELECT user_id FROM community_guild_members
+              WHERE guild_id = ${input.guildId}))
       GROUP BY user_id
       ORDER BY SUM(value) DESC, user_id ASC
       LIMIT ${input.limit} OFFSET ${input.offset}`;
@@ -128,6 +165,10 @@ async function readOverviewActivity(
         SELECT user_id FROM community_activity_daily
         WHERE guild_id = ${input.guildId} AND metric = 'voice_seconds'
           AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+          AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+                WHERE guild_id = ${input.guildId})
+            OR user_id IN (SELECT user_id FROM community_guild_members
+                WHERE guild_id = ${input.guildId}))
         GROUP BY user_id) ranked_users`;
     const messageRows = await prisma.$queryRaw<
       Array<{ discordUserId: string; totalCount: bigint }>
@@ -135,6 +176,10 @@ async function readOverviewActivity(
       FROM community_activity_daily
       WHERE guild_id = ${input.guildId} AND metric = 'messages'
         AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+        AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+              WHERE guild_id = ${input.guildId})
+          OR user_id IN (SELECT user_id FROM community_guild_members
+              WHERE guild_id = ${input.guildId}))
       GROUP BY user_id
       ORDER BY SUM(value) DESC, user_id ASC
       LIMIT ${input.limit} OFFSET ${input.offset}`;
@@ -143,6 +188,10 @@ async function readOverviewActivity(
         SELECT user_id FROM community_activity_daily
         WHERE guild_id = ${input.guildId} AND metric = 'messages'
           AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+          AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+                WHERE guild_id = ${input.guildId})
+            OR user_id IN (SELECT user_id FROM community_guild_members
+                WHERE guild_id = ${input.guildId}))
         GROUP BY user_id) ranked_users`;
     const voiceTotal = voiceCounts[0]?.total ?? 0;
     const messageTotal = messageCounts[0]?.total ?? 0;
@@ -264,6 +313,10 @@ async function readOverviewChannels(
       FROM community_activity_daily
       WHERE guild_id = ${input.guildId} AND metric = 'message_char_units'
         AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+        AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+              WHERE guild_id = ${input.guildId})
+          OR user_id IN (SELECT user_id FROM community_guild_members
+              WHERE guild_id = ${input.guildId}))
       GROUP BY user_id
       ORDER BY SUM(value) DESC, user_id ASC
       LIMIT ${input.limit} OFFSET ${input.offset}`;
@@ -272,6 +325,10 @@ async function readOverviewChannels(
         SELECT user_id FROM community_activity_daily
         WHERE guild_id = ${input.guildId} AND metric = 'message_char_units'
           AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+          AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+                WHERE guild_id = ${input.guildId})
+            OR user_id IN (SELECT user_id FROM community_guild_members
+                WHERE guild_id = ${input.guildId}))
         GROUP BY user_id) ranked_users`;
     const voice = voiceRows.map((row) => projectCommunityChannelVoiceRow(row));
     const messages = messageRows.map((row) => projectCommunityChannelMessageRow(row));
@@ -349,6 +406,10 @@ async function readOverviewInsights(
       FROM community_game_activity_daily
       WHERE guild_id = ${input.guildId}
         AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+        AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+              WHERE guild_id = ${input.guildId})
+          OR user_id IN (SELECT user_id FROM community_guild_members
+              WHERE guild_id = ${input.guildId}))
       GROUP BY user_id
       ORDER BY SUM(value) DESC, user_id ASC`;
     const cellRows = await prisma.$queryRaw<
@@ -367,6 +428,10 @@ async function readOverviewInsights(
       WHERE daily.guild_id = ${input.guildId}
         AND daily.activity_date >= ${input.from}::date
         AND daily.activity_date <= ${input.to}::date
+        AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+              WHERE guild_id = ${input.guildId})
+          OR daily.user_id IN (SELECT user_id FROM community_guild_members
+              WHERE guild_id = ${input.guildId}))
       GROUP BY daily.user_id, daily.activity_name`;
     const weekdayRows = await prisma.$queryRaw<
       Array<{ isoDow: number; totalSeconds: bigint }>
@@ -557,9 +622,22 @@ async function readOverviewInsightsV5(
         AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
       GROUP BY user_id, activity_name, application_id`;
     const sourceRows = userRows.map((row) => projectCommunityGameUserSourceRow(row));
-    const topGames = groupCommunityGameRows(sourceRows, mappings)
+    // The grouping's same-display-name remap (#1094) is
+    // threaded into the matrix and momentum builders so
+    // their per-row resolutions land on the survivor keys
+    // the top-games list carries.
+    const grouping = groupCommunityGameRowsWithRemap(sourceRows, mappings);
+    const topGames = grouping.groups
       .slice(0, COMMUNITY_GAME_STATS_MATRIX_GAMES_LIMIT)
       .map((group) => communityGameGroupIdentity(group));
+    // Leaver exclusion (#1091): the matrix lists members, so
+    // its rows are filtered to current members; the top-game
+    // selection above and the momentum inputs below stay on
+    // the full rows (per-game aggregates, U-L2).
+    const memberIds = await readCurrentMemberIds(input.guildId);
+    const matrixRows = memberIds
+      ? sourceRows.filter((row) => memberIds.has(row.discordUserId))
+      : sourceRows;
     const weekdayRows = await prisma.$queryRaw<
       Array<{ isoDow: number; totalSeconds: bigint }>
     >`SELECT EXTRACT(ISODOW FROM activity_date)::int AS "isoDow",
@@ -597,7 +675,7 @@ async function readOverviewInsightsV5(
       ),
       matrix: {
         games: topGames,
-        members: buildCommunityMatrixV5(topGames, sourceRows, mappings),
+        members: buildCommunityMatrixV5(topGames, matrixRows, mappings, grouping.keyRemap),
       },
       weekdaySeconds: buildCommunityWeekdaySeconds(
         weekdayRows.map((row) => projectCommunityWeekdaySecondsRow(row)),
@@ -608,6 +686,7 @@ async function readOverviewInsightsV5(
         firstPlayRows.map((row) => projectCommunityGameFirstPlayRow(row)),
         mappings,
         { from: input.from, to: input.to },
+        grouping.keyRemap,
       ),
     };
   } catch (error) {
@@ -649,6 +728,10 @@ async function readOverviewLeaderboards(
       FROM community_game_activity_daily
       WHERE guild_id = ${input.guildId}
         AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+        AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+              WHERE guild_id = ${input.guildId})
+          OR user_id IN (SELECT user_id FROM community_guild_members
+              WHERE guild_id = ${input.guildId}))
       GROUP BY user_id, activity_name, application_id`;
     const gameCounts = buildCommunityLeaderboardGameCounts(
       userRows.map((row) => projectCommunityGameUserSourceRow(row)),
@@ -661,6 +744,10 @@ async function readOverviewLeaderboards(
       FROM community_game_activity_daily
       WHERE guild_id = ${input.guildId}
         AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+        AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+              WHERE guild_id = ${input.guildId})
+          OR user_id IN (SELECT user_id FROM community_guild_members
+              WHERE guild_id = ${input.guildId}))
       GROUP BY user_id
       ORDER BY COUNT(DISTINCT activity_date) DESC, user_id ASC
       LIMIT ${input.limit} OFFSET ${input.offset}`;
@@ -669,6 +756,10 @@ async function readOverviewLeaderboards(
         SELECT user_id FROM community_game_activity_daily
         WHERE guild_id = ${input.guildId}
           AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+          AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+                WHERE guild_id = ${input.guildId})
+            OR user_id IN (SELECT user_id FROM community_guild_members
+                WHERE guild_id = ${input.guildId}))
         GROUP BY user_id) ranked_users`;
     const playDayTotal = playDayCounts[0]?.total ?? 0;
     const growthRows = await prisma.$queryRaw<
@@ -679,6 +770,10 @@ async function readOverviewLeaderboards(
       FROM community_game_activity_daily
       WHERE guild_id = ${input.guildId}
         AND activity_date >= ${previousRange.from}::date AND activity_date <= ${input.to}::date
+        AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+              WHERE guild_id = ${input.guildId})
+          OR user_id IN (SELECT user_id FROM community_guild_members
+              WHERE guild_id = ${input.guildId}))
       GROUP BY user_id`;
     const growth = buildCommunityLeaderboardGrowth(
       growthRows.map((row) => projectCommunityLeaderboardGrowthRow(row)),
@@ -725,7 +820,9 @@ async function readOverviewLeaderboards(
  * candidates by total play seconds — the raw list the
  * relay counts weekly titles from (promoting the next
  * candidate when a leader is opted out), so the supply
- * applies no opt-out and fixes no champion here. One
+ * applies no opt-out and fixes no champion here. Leavers
+ * are excluded by the membership predicate (#1091), like
+ * every other ranking in this route. One
  * grouped read over community_game_activity_daily; the
  * lib builder orders the weeks, sorts and caps the
  * candidates. Same fail-soft and casting rules as the
@@ -742,6 +839,10 @@ async function readOverviewWeeklyChampions(
       FROM community_game_activity_daily
       WHERE guild_id = ${input.guildId}
         AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+        AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+              WHERE guild_id = ${input.guildId})
+          OR user_id IN (SELECT user_id FROM community_guild_members
+              WHERE guild_id = ${input.guildId}))
       GROUP BY date_trunc('week', activity_date), user_id`;
     return {
       weeks: buildCommunityWeeklyChampions(
@@ -809,6 +910,10 @@ async function readChannelRanking(
     FROM community_activity_channel_daily
     WHERE guild_id = ${input.guildId} AND channel_id = ${channelId} AND metric = ${dbMetric}
       AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+      AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+            WHERE guild_id = ${input.guildId})
+        OR user_id IN (SELECT user_id FROM community_guild_members
+            WHERE guild_id = ${input.guildId}))
     GROUP BY user_id
     ORDER BY SUM(value) DESC, user_id ASC
     LIMIT ${input.limit} OFFSET ${input.offset}`;
@@ -817,6 +922,10 @@ async function readChannelRanking(
       SELECT user_id FROM community_activity_channel_daily
       WHERE guild_id = ${input.guildId} AND channel_id = ${channelId} AND metric = ${dbMetric}
         AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+        AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+              WHERE guild_id = ${input.guildId})
+          OR user_id IN (SELECT user_id FROM community_guild_members
+              WHERE guild_id = ${input.guildId}))
       GROUP BY user_id) ranked_members`;
   const total = countRows[0]?.total ?? 0;
   let viewer: CommunityChannelRankingDetail['viewer'] = null;
@@ -835,6 +944,10 @@ async function readChannelRanking(
           WHERE guild_id = ${input.guildId} AND channel_id = ${channelId}
             AND metric = ${dbMetric}
             AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+            AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+                  WHERE guild_id = ${input.guildId})
+              OR user_id IN (SELECT user_id FROM community_guild_members
+                  WHERE guild_id = ${input.guildId}))
           GROUP BY user_id
           HAVING SUM(value) > ${BigInt(viewerValue)}) ahead_members`;
       rank = (aheadRows[0]?.ahead ?? 0) + 1;
@@ -895,15 +1008,84 @@ async function readGameDetailV5(
   let selectorNames: string[] = [];
   let fallbackName: string;
   let fallbackApplicationId: string | null;
+  type DetailRow = {
+    discordUserId: string;
+    name: string;
+    applicationId: string;
+    totalSeconds: bigint;
+    firstPlayDate: Date | string;
+    lastPlayDate: Date | string;
+  };
+  const fetchById = async (id: string) =>
+    prisma.$queryRaw<DetailRow[]>`SELECT user_id AS "discordUserId",
+        activity_name AS name, application_id AS "applicationId",
+        SUM(value)::bigint AS "totalSeconds",
+        MIN(activity_date) AS "firstPlayDate", MAX(activity_date) AS "lastPlayDate"
+      FROM community_game_activity_daily
+      WHERE guild_id = ${input.guildId} AND application_id = ${id}
+        AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+      GROUP BY user_id, activity_name, application_id`;
+  const fetchByName = async (name: string) =>
+    prisma.$queryRaw<DetailRow[]>`SELECT user_id AS "discordUserId",
+        activity_name AS name, application_id AS "applicationId",
+        SUM(value)::bigint AS "totalSeconds",
+        MIN(activity_date) AS "firstPlayDate", MAX(activity_date) AS "lastPlayDate"
+      FROM community_game_activity_daily
+      WHERE guild_id = ${input.guildId} AND application_id = '' AND activity_name = ${name}
+        AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+      GROUP BY user_id, activity_name, application_id`;
+  const fetched: DetailRow[] = [];
   const applicationId =
     input.gameApplicationId ?? (input.gameKey?.startsWith('app:') ? input.gameKey.slice(4) : null);
   if (applicationId !== null) {
     const mapping = findCommunityGameMappingByApplicationId(mappings, applicationId);
-    targetKey = resolveCommunityGame('', applicationId, mappings).key;
-    selectorIds = mapping ? [...mapping.applicationIds] : [applicationId];
-    selectorNames = mapping ? [...mapping.activityNames, mapping.canonicalName] : [];
-    fallbackName = mapping?.canonicalName ?? targetKey;
-    fallbackApplicationId = mapping?.applicationIds[0] ?? applicationId;
+    if (mapping) {
+      targetKey = resolveCommunityGame('', applicationId, mappings).key;
+      selectorIds = [...mapping.applicationIds];
+      selectorNames = [...mapping.activityNames, mapping.canonicalName];
+      fallbackName = mapping.canonicalName;
+      fallbackApplicationId = mapping.applicationIds[0] ?? applicationId;
+    } else {
+      // An unregistered id whose rows carry a mapped name
+      // resolves to that mapping's game since #1094 (the
+      // name claims the row before the id can group it).
+      // Probe the id's own rows first and, when a name
+      // mapping claims them, widen the selector to the
+      // whole mapped game — otherwise the resolution
+      // filter below would empty a detail the id used to
+      // return on its own. The dominant mapping (most
+      // seconds among the probed rows, canonical name as
+      // tie-break) decides, deterministically.
+      const probe = await fetchById(applicationId);
+      fetched.push(...probe);
+      const secondsByCanonical = new Map<string, number>();
+      for (const row of probe) {
+        const nameMapping = findCommunityGameMappingByName(mappings, row.name);
+        if (!nameMapping) continue;
+        secondsByCanonical.set(
+          nameMapping.canonicalName,
+          (secondsByCanonical.get(nameMapping.canonicalName) ?? 0) +
+            toCommunityGameSeconds(row.totalSeconds),
+        );
+      }
+      const dominant = [...secondsByCanonical.entries()].sort(
+        (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
+      )[0];
+      const nameMapping = dominant
+        ? (mappings.find((candidate) => candidate.canonicalName === dominant[0]) ?? null)
+        : null;
+      if (nameMapping) {
+        targetKey = resolveCommunityGame(nameMapping.canonicalName, null, mappings).key;
+        selectorIds = nameMapping.applicationIds.filter((id) => id !== applicationId);
+        selectorNames = [...nameMapping.activityNames, nameMapping.canonicalName];
+        fallbackName = nameMapping.canonicalName;
+        fallbackApplicationId = nameMapping.applicationIds[0] ?? applicationId;
+      } else {
+        targetKey = resolveCommunityGame('', applicationId, mappings).key;
+        fallbackName = targetKey;
+        fallbackApplicationId = applicationId;
+      }
+    }
   } else {
     const name = (input.gameKey as string).slice(5);
     const mapping = findCommunityGameMappingByName(mappings, name);
@@ -913,39 +1095,8 @@ async function readGameDetailV5(
     fallbackName = mapping?.canonicalName ?? name;
     fallbackApplicationId = mapping?.applicationIds[0] ?? null;
   }
-  type DetailRow = {
-    discordUserId: string;
-    name: string;
-    applicationId: string;
-    totalSeconds: bigint;
-    firstPlayDate: Date | string;
-    lastPlayDate: Date | string;
-  };
-  const fetched: DetailRow[] = [];
-  for (const id of selectorIds) {
-    fetched.push(
-      ...(await prisma.$queryRaw<DetailRow[]>`SELECT user_id AS "discordUserId",
-          activity_name AS name, application_id AS "applicationId",
-          SUM(value)::bigint AS "totalSeconds",
-          MIN(activity_date) AS "firstPlayDate", MAX(activity_date) AS "lastPlayDate"
-        FROM community_game_activity_daily
-        WHERE guild_id = ${input.guildId} AND application_id = ${id}
-          AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
-        GROUP BY user_id, activity_name, application_id`),
-    );
-  }
-  for (const name of selectorNames) {
-    fetched.push(
-      ...(await prisma.$queryRaw<DetailRow[]>`SELECT user_id AS "discordUserId",
-          activity_name AS name, application_id AS "applicationId",
-          SUM(value)::bigint AS "totalSeconds",
-          MIN(activity_date) AS "firstPlayDate", MAX(activity_date) AS "lastPlayDate"
-        FROM community_game_activity_daily
-        WHERE guild_id = ${input.guildId} AND application_id = '' AND activity_name = ${name}
-          AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
-        GROUP BY user_id, activity_name, application_id`),
-    );
-  }
+  for (const id of selectorIds) fetched.push(...(await fetchById(id)));
+  for (const name of selectorNames) fetched.push(...(await fetchByName(name)));
   const rows = fetched
     .map((row) => projectCommunityGameDetailSourceRow(row))
     .filter((row) => resolveCommunityGame(row.name, row.applicationId, mappings).key === targetKey);
@@ -967,11 +1118,19 @@ async function readGameDetailV5(
       firstPlayDate = row.firstPlayDate;
     if (lastPlayDate === null || row.lastPlayDate > lastPlayDate) lastPlayDate = row.lastPlayDate;
   }
-  const players = [...secondsByUser.entries()]
+  const allPlayers = [...secondsByUser.entries()]
     .map(([discordUserId, seconds]) => ({ discordUserId, totalSeconds: seconds }))
     .sort(
       (a, b) => b.totalSeconds - a.totalSeconds || a.discordUserId.localeCompare(b.discordUserId),
     );
+  // Leaver exclusion (#1091): the players list and the
+  // viewer rank cover current members only; the game totals
+  // and playerCount below stay on allPlayers (aggregates,
+  // U-L2), matching the v3 game mode's unfiltered detail.
+  const memberIds = await readCurrentMemberIds(input.guildId);
+  const players = memberIds
+    ? allPlayers.filter((player) => memberIds.has(player.discordUserId))
+    : allPlayers;
   let viewer: CommunityGameViewer | null = null;
   if (input.discordUserId !== null) {
     const viewerSeconds = secondsByUser.get(input.discordUserId) ?? 0;
@@ -989,7 +1148,7 @@ async function readGameDetailV5(
     game: {
       ...identity,
       totalSeconds,
-      playerCount: players.length,
+      playerCount: allPlayers.length,
       firstPlayDate,
       lastPlayDate,
     },
@@ -1029,7 +1188,12 @@ export async function POST(request: Request) {
         mode: 'game',
         range,
         meta,
-        game: detail.game,
+        // v8 adds the game's iconUrl (#1095); the resolver
+        // is fail-soft, so the detail never fails over it.
+        game:
+          input.version >= 8
+            ? ((await attachCommunityGameIcons([detail.game]))[0] ?? detail.game)
+            : detail.game,
         players: detail.players,
         viewer: detail.viewer,
       });
@@ -1073,6 +1237,10 @@ export async function POST(request: Request) {
         FROM community_game_activity_daily
         WHERE guild_id = ${input.guildId} AND activity_name = ${gameName}
           AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+          AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+                WHERE guild_id = ${input.guildId})
+            OR user_id IN (SELECT user_id FROM community_guild_members
+                WHERE guild_id = ${input.guildId}))
         GROUP BY user_id
         ORDER BY SUM(value) DESC, user_id ASC
         LIMIT ${input.limit} OFFSET ${input.offset}`;
@@ -1081,6 +1249,10 @@ export async function POST(request: Request) {
           SELECT user_id FROM community_game_activity_daily
           WHERE guild_id = ${input.guildId} AND activity_name = ${gameName}
             AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+            AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+                  WHERE guild_id = ${input.guildId})
+              OR user_id IN (SELECT user_id FROM community_guild_members
+                  WHERE guild_id = ${input.guildId}))
           GROUP BY user_id) ranked_users`;
       const playerTotal = playerCounts[0]?.total ?? 0;
       let viewer: CommunityGameViewer | null = null;
@@ -1098,6 +1270,10 @@ export async function POST(request: Request) {
               SELECT user_id FROM community_game_activity_daily
               WHERE guild_id = ${input.guildId} AND activity_name = ${gameName}
                 AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+                AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+                      WHERE guild_id = ${input.guildId})
+                  OR user_id IN (SELECT user_id FROM community_guild_members
+                      WHERE guild_id = ${input.guildId}))
               GROUP BY user_id
               HAVING SUM(value) > ${BigInt(viewerSeconds)}) ahead_players`;
           rank = (aheadRows[0]?.ahead ?? 0) + 1;
@@ -1126,7 +1302,14 @@ export async function POST(request: Request) {
         mode: 'game',
         range,
         meta,
-        game: gameDetail,
+        // v8 adds iconUrl to the unified identity the name
+        // resolves to (#1095); exact-name (pre-v5) details
+        // carry no identity and stay unchanged.
+        game:
+          input.version >= 8 && resolution
+            ? ((await attachCommunityGameIcons([gameDetail as CommunityGameDetailV5]))[0] ??
+              gameDetail)
+            : gameDetail,
         players: {
           items: playerRows.map((row) => projectCommunityGamePlayerRow(row)),
           pagination: {
@@ -1195,7 +1378,7 @@ export async function POST(request: Request) {
         SELECT SUM(value)::bigint AS "totalSeconds" FROM community_game_activity_daily
         WHERE guild_id = ${input.guildId} AND user_id = ${userId}
           AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date`;
-      let games: CommunityUserGameItem[] | CommunityUserGameItemV5[];
+      let games: CommunityUserGameItem[] | CommunityUserGameItemV5[] | CommunityUserGameItemV8[];
       if (input.version >= 5) {
         // v5 user games (S7b): the member's rows unified
         // like the overview games. The SQL cap moves into
@@ -1213,6 +1396,9 @@ export async function POST(request: Request) {
           rows.map((row) => projectCommunityGameSourceRow(row)),
           mappings,
         ).slice(0, COMMUNITY_GAME_STATS_GAMES_LIMIT);
+        // v8 adds iconUrl to each unified game (#1095).
+        if (input.version >= 8)
+          games = await attachCommunityGameIcons(games as CommunityUserGameItemV5[]);
       } else {
         const rows = await prisma.$queryRaw<
           Array<{ name: string; totalSeconds: bigint }>
@@ -1270,22 +1456,50 @@ export async function POST(request: Request) {
         WHERE guild_id = ${input.guildId}
           AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
         GROUP BY user_id, activity_name, application_id`;
-      const aggregated = aggregateCommunityGamesOverviewV5(
-        userRows.map((row) => projectCommunityGameUserSourceRow(row)),
-        mappings,
-      );
-      const rankingItems = aggregated.users.slice(input.offset, input.offset + input.limit);
+      const sourceRows = userRows.map((row) => projectCommunityGameUserSourceRow(row));
+      const aggregated = aggregateCommunityGamesOverviewV5(sourceRows, mappings);
+      // Leaver exclusion (#1091): the ranking covers current
+      // members only, re-aggregated from the filtered source
+      // rows; the games section above keeps the full
+      // aggregation (totals and player counts, U-L2).
+      const memberIds = await readCurrentMemberIds(input.guildId);
+      const rankingUsers = memberIds
+        ? aggregateCommunityGamesOverviewV5(
+            sourceRows.filter((row) => memberIds.has(row.discordUserId)),
+            mappings,
+          ).users
+        : aggregated.users;
+      const rankingItems = rankingUsers.slice(input.offset, input.offset + input.limit);
+      // v8 enrichment (#1095): iconUrl on the games list
+      // and on the insights matrix games / momentum. The
+      // resolver is fail-soft and cached, and only v8
+      // responses carry the field at all.
+      const overviewGames = aggregated.games
+        .slice(0, COMMUNITY_GAME_STATS_GAMES_LIMIT)
+        .map((game) => ({
+          ...game.identity,
+          totalSeconds: game.totalSeconds,
+          playerCount: game.playerCount,
+        }));
+      const insightsV5 = await readOverviewInsightsV5(input, mappings);
+      const insights =
+        input.version >= 8 && insightsV5
+          ? {
+              ...insightsV5,
+              matrix: {
+                games: await attachCommunityGameIcons(insightsV5.matrix.games),
+                members: insightsV5.matrix.members,
+              },
+              momentum: await attachCommunityGameIcons(insightsV5.momentum),
+            }
+          : insightsV5;
       return reply({
         status: 'ok',
         guildId: input.guildId,
         mode: 'overview',
         range,
         meta,
-        games: aggregated.games.slice(0, COMMUNITY_GAME_STATS_GAMES_LIMIT).map((game) => ({
-          ...game.identity,
-          totalSeconds: game.totalSeconds,
-          playerCount: game.playerCount,
-        })),
+        games: input.version >= 8 ? await attachCommunityGameIcons(overviewGames) : overviewGames,
         ranking: {
           items: rankingItems.map((user) => ({
             discordUserId: user.discordUserId,
@@ -1296,17 +1510,17 @@ export async function POST(request: Request) {
           pagination: {
             limit: input.limit,
             offset: input.offset,
-            total: aggregated.users.length,
-            hasNext: input.offset + rankingItems.length < aggregated.users.length,
+            total: rankingUsers.length,
+            hasNext: input.offset + rankingItems.length < rankingUsers.length,
           },
         },
         activity: await readOverviewActivity(input),
-        insights: await readOverviewInsightsV5(input, mappings),
+        insights,
         channels: await readOverviewChannels(input),
         ...(input.version >= 6
           ? { leaderboards: await readOverviewLeaderboards(input, mappings) }
           : {}),
-        ...(input.version === 7
+        ...(input.version >= 7
           ? { weeklyChampions: await readOverviewWeeklyChampions(input) }
           : {}),
       });
@@ -1335,6 +1549,10 @@ export async function POST(request: Request) {
       FROM (SELECT user_id, SUM(value)::bigint AS total FROM community_game_activity_daily
         WHERE guild_id = ${input.guildId}
           AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+          AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+                WHERE guild_id = ${input.guildId})
+            OR user_id IN (SELECT user_id FROM community_guild_members
+                WHERE guild_id = ${input.guildId}))
         GROUP BY user_id) totals
       ORDER BY totals.total DESC, totals.user_id ASC
       LIMIT ${input.limit} OFFSET ${input.offset}`;
@@ -1343,6 +1561,10 @@ export async function POST(request: Request) {
         SELECT user_id FROM community_game_activity_daily
         WHERE guild_id = ${input.guildId}
           AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+          AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+                WHERE guild_id = ${input.guildId})
+            OR user_id IN (SELECT user_id FROM community_guild_members
+                WHERE guild_id = ${input.guildId}))
         GROUP BY user_id) ranked_users`;
     const total = counts[0]?.total ?? 0;
     return reply({

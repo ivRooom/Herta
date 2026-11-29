@@ -82,6 +82,12 @@ import {
   startVoiceSession,
   type CommunityActivityMetric,
 } from './activity/community-activity.js';
+import {
+  COMMUNITY_MEMBERSHIP_SYNC_INTERVAL_MS,
+  recordCommunityGuildMemberJoined,
+  recordCommunityGuildMemberLeft,
+  replaceCommunityGuildMembershipSnapshot,
+} from './activity/community-membership.js';
 import { computeCharScoreUnits } from './activity/char-score.js';
 import {
   communityPointsRatesFromConfig,
@@ -303,6 +309,8 @@ export class HertaBot {
   private activityDailySyncInFlight = false;
   private activityXpEmitterTimer?: NodeJS.Timeout;
   private activityXpEmitterInFlight = false;
+  private membershipSyncTimer?: NodeJS.Timeout;
+  private membershipSyncInFlight = false;
   /** 401/403 を受けたらプロセス再起動まで送信を止める (設定異常のため再送しても直らない)。 */
   private activityXpEmitterAuthHalted = false;
   /** 最後に集計済みの窓の開始時刻 (ISO)。起動直後は未設定で、その場合は集計せずに現在地だけ記録する。 */
@@ -433,6 +441,14 @@ export class HertaBot {
         } catch (error) {
           this.logger.warn({ err: error, guildId }, 'プレゼンスセッション初期化に失敗しました');
         }
+
+        // 在籍スナップショットの起動時フル同期(#1091、U-L4)。Bot停止中に
+        // 起きた参加・脱退もここで回復する。
+        try {
+          await this.syncGuildMembershipSnapshot(guildId);
+        } catch (error) {
+          this.logger.warn({ err: error, guildId }, '在籍スナップショットの初期同期に失敗しました');
+        }
       }
     });
 
@@ -466,6 +482,24 @@ export class HertaBot {
 
     this.client.on(Events.GuildMemberAdd, async (member) => {
       await this.dispatchGuildPluginEvent(member.guild.id, Events.GuildMemberAdd, member);
+      // 在籍スナップショット(community_guild_members)のイベント駆動更新
+      // (#1091)。失敗してもプラグイン処理は止めない。フル同期の完了記録
+      // には触れない(recordCommunityGuildMemberJoinedの前提)。
+      if (!member.user.bot) {
+        try {
+          await recordCommunityGuildMemberJoined(
+            this.prisma,
+            member.guild.id,
+            member.id,
+            member.joinedAt,
+          );
+        } catch (error) {
+          this.logger.error(
+            { err: error, guildId: member.guild.id, userId: member.id },
+            '在籍スナップショットへの参加記録に失敗しました',
+          );
+        }
+      }
       if (member.user.bot || !this.ruleRuntimeEvents) return;
       if (member.joinedTimestamp === null) {
         this.logger.warn(
@@ -490,6 +524,16 @@ export class HertaBot {
 
     this.client.on(Events.GuildMemberRemove, async (member) => {
       await this.dispatchGuildPluginEvent(member.guild.id, Events.GuildMemberRemove, member);
+      // 在籍スナップショットからの除外(#1091)。蓄積データは消さず、
+      // ランキング表示からだけ外す。再参加で自動的に戻る。
+      try {
+        await recordCommunityGuildMemberLeft(this.prisma, member.guild.id, member.id);
+      } catch (error) {
+        this.logger.error(
+          { err: error, guildId: member.guild.id, userId: member.id },
+          '在籍スナップショットからの脱退記録に失敗しました',
+        );
+      }
     });
 
     this.client.on(Events.GuildEmojiCreate, async (emoji) => {
@@ -1231,6 +1275,7 @@ export class HertaBot {
     this.startActivityIvrmSync();
     this.startActivityDailySync();
     this.startActivityXpEmitter();
+    this.startMembershipSync();
 
     const redisUrl = process.env['REDIS_URL'];
     if (!redisUrl) {
@@ -1840,6 +1885,59 @@ export class HertaBot {
       );
     } finally {
       this.activityDailySyncInFlight = false;
+    }
+  }
+
+  /**
+   * guildの現在メンバーで在籍スナップショットをフル同期する(#1091)。
+   * Botアカウントは活動収集の対象外のためスナップショットにも含めない。
+   * 取得はdaily-bonusの人口取得と同じくタイムアウト付きのfetchを使う。
+   */
+  private async syncGuildMembershipSnapshot(guildId: string): Promise<void> {
+    const guild = this.client.guilds.cache.get(guildId);
+    if (!guild) return;
+    const members = await guild.members.fetch({ time: 30_000 });
+    const snapshot = [...members.values()]
+      .filter((member) => !member.user.bot)
+      .map((member) => ({ userId: member.id, joinedAt: member.joinedAt }));
+    await replaceCommunityGuildMembershipSnapshot(this.prisma, guildId, snapshot);
+  }
+
+  /**
+   * 在籍スナップショットの日次フル同期を開始する(#1091、U-L4)。
+   * 外部送信を伴わない内部同期のためenvゲートは無く常時動く。起動時
+   * フル同期(ClientReady)とイベント駆動更新の取りこぼしを日次で回復
+   * する。開始直後にも1回実行し、起動時同期と競合しても全量置換の
+   * 冪等性とsingle-flightガードで安全。
+   */
+  private startMembershipSync(): void {
+    void this.runMembershipSync();
+    this.membershipSyncTimer = setInterval(() => {
+      void this.runMembershipSync();
+    }, COMMUNITY_MEMBERSHIP_SYNC_INTERVAL_MS);
+    this.membershipSyncTimer.unref();
+  }
+
+  private async runMembershipSync(): Promise<void> {
+    // setInterval は前回の完了を待たないため、single-flight ガードで多重実行を防ぐ。
+    if (this.membershipSyncInFlight) {
+      this.logger.warn('前回の在籍スナップショット同期がまだ完了していないためスキップします');
+      return;
+    }
+    this.membershipSyncInFlight = true;
+    try {
+      for (const guildId of this.client.guilds.cache.keys()) {
+        try {
+          await this.syncGuildMembershipSnapshot(guildId);
+        } catch (error) {
+          this.logger.warn(
+            { err: error, guildId },
+            '在籍スナップショットの日次フル同期に失敗しました',
+          );
+        }
+      }
+    } finally {
+      this.membershipSyncInFlight = false;
     }
   }
 
