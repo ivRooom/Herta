@@ -27,6 +27,7 @@ import {
   communityGameGroupIdentity,
   isCommunityGameKey,
   projectCommunityActivityMessageRankingRow,
+  projectCommunityActivityOnlineRankingRow,
   projectCommunityActivityTotals,
   projectCommunityActivityUserTotals,
   projectCommunityActivityUserTotalsV4,
@@ -262,8 +263,9 @@ test('read route casts every range bound to date (PG 42883 regression)', () => {
   // the play-days read and count, and the growth window
   // split, which names the range start twice more); v7 adds
   // the weekly champions read and the channel-mode reads
-  // (totals, members, count, and the two viewer reads).
-  assert.equal(placeholders.length, 112);
+  // (totals, members, count, and the two viewer reads);
+  // v9 adds the online ranking reads (rows and count).
+  assert.equal(placeholders.length, 116);
   assert.equal(casted.length, placeholders.length);
 });
 test('read route casts every SUM(value) aggregate to bigint (PG numeric regression)', () => {
@@ -287,8 +289,9 @@ test('read route casts every SUM(value) aggregate to bigint (PG numeric regressi
   // v6 adds the leaderboards unified source read; v7 adds
   // the weekly champions read. 22 through v7; the two
   // overview insights totals reads coalesce instead
-  // (pinned separately below, #1099), leaving 20.
-  assert.equal((route.match(/SUM\(value\)::bigint AS "totalSeconds"/g) ?? []).length, 20);
+  // (pinned separately below, #1099), leaving 20; v9 adds
+  // the online ranking read, for 21.
+  assert.equal((route.match(/SUM\(value\)::bigint AS "totalSeconds"/g) ?? []).length, 21);
   // v7 channel mode reads the channel total, the member
   // page and the viewer total through one metric-neutral
   // alias; the branch projects it into the metric's field.
@@ -392,6 +395,23 @@ test('activity row projections emit exactly the contract fields', () => {
     projectCommunityActivityVoiceRankingRow({
       discordUserId: '100000000000000002',
       totalSeconds: { toString: () => '7200' },
+    }),
+  );
+  // v9: the online ranking projection carries exactly the
+  // voice ranking's fields (#1107).
+  const online = projectCommunityActivityOnlineRankingRow({
+    discordUserId: '100000000000000002',
+    totalSeconds: 86400n,
+  });
+  assert.deepEqual(online, { discordUserId: '100000000000000002', totalSeconds: 86400 });
+  assert.deepEqual(Object.keys(online).sort(), ['discordUserId', 'totalSeconds']);
+  assert.throws(() =>
+    projectCommunityActivityOnlineRankingRow({ discordUserId: '123', totalSeconds: 1 }),
+  );
+  assert.throws(() =>
+    projectCommunityActivityOnlineRankingRow({
+      discordUserId: '100000000000000002',
+      totalSeconds: { toString: () => '86400' },
     }),
   );
 });
@@ -2027,7 +2047,7 @@ test('version 6 negotiates like v5 and keeps the id / key game selectors', async
     },
   );
   for (const value of [
-    { ...input, version: 9 },
+    { ...input, version: 10 },
     {
       ...input,
       mode: 'game',
@@ -2441,7 +2461,7 @@ test('version 7 negotiates like v6 and unlocks the channel mode', async () => {
     },
   );
   for (const value of [
-    { ...input, version: 9 },
+    { ...input, version: 10 },
     // The channel mode exists only in v7 and later.
     {
       ...input,
@@ -2726,17 +2746,18 @@ test('read route pins the leaver exclusion (membership predicate, fail-soft)', (
     new URL('../app/api/ivrm/community-game-stats/read/route.ts', import.meta.url),
     'utf8',
   );
-  // Every ranking query (activity voice/messages, char
-  // units, insights matrix, leaderboards, weekly champions,
-  // channel members, game players, v1-4 ranking, and their
-  // count / ahead companions) carries the membership
-  // predicate exactly once: no full-sync row for the guild,
-  // or the user is in the bot's membership snapshot (#1091).
+  // Every ranking query (activity voice/messages, the v9
+  // activity online ranking, char units, insights matrix,
+  // leaderboards, weekly champions, channel members, game
+  // players, v1-4 ranking, and their count / ahead
+  // companions) carries the membership predicate exactly
+  // once: no full-sync row for the guild, or the user is
+  // in the bot's membership snapshot (#1091).
   assert.equal(
     (route.match(/NOT EXISTS \(SELECT 1 FROM community_guild_membership_syncs/g) ?? []).length,
-    21,
+    23,
   );
-  assert.equal((route.match(/IN \(SELECT user_id FROM community_guild_members/g) ?? []).length, 21);
+  assert.equal((route.match(/IN \(SELECT user_id FROM community_guild_members/g) ?? []).length, 23);
   // The JS-aggregated paths (v5 overview ranking, v5 game
   // players, v5 matrix) filter through the shared helper,
   // which degrades to no exclusion when the snapshot is
@@ -2801,7 +2822,7 @@ test('version 8 negotiates like v7 across every mode', async () => {
   );
   // A version beyond the contract is still rejected.
   const rejected = await authorizeCommunityGameStatsRead(
-    signed({ ...input, version: 9 }),
+    signed({ ...input, version: 10 }),
     environment,
   );
   assert.ok(rejected instanceof Response);
@@ -2882,4 +2903,138 @@ test('read route pins the v8 icon wiring (supply-side, fail-soft)', () => {
   assert.ok(route.includes('attachCommunityGameIcons'));
   // Only version 8 responses are enriched.
   assert.ok(route.includes('input.version >= 8'));
+});
+test('version 9 negotiates like v8 across every mode', async () => {
+  assert.deepEqual(
+    await authorizeCommunityGameStatsRead(signed({ ...input, version: 9 }), environment),
+    {
+      ...input,
+      mode: 'overview',
+      discordUserId: null,
+      gameName: null,
+      gameApplicationId: null,
+      gameKey: null,
+      channelId: null,
+      channelMetric: null,
+      version: 9,
+    },
+  );
+  assert.deepEqual(
+    await authorizeCommunityGameStatsRead(
+      signed({ ...input, mode: 'game', gameKey: 'app:762434991303950386', version: 9 }),
+      environment,
+    ),
+    {
+      ...input,
+      mode: 'game',
+      discordUserId: null,
+      gameName: null,
+      gameApplicationId: null,
+      gameKey: 'app:762434991303950386',
+      channelId: null,
+      channelMetric: null,
+      version: 9,
+    },
+  );
+  assert.deepEqual(
+    await authorizeCommunityGameStatsRead(
+      signed({
+        ...input,
+        mode: 'channel',
+        channelId: '100000000000000090',
+        channelMetric: 'voice',
+        version: 9,
+      }),
+      environment,
+    ),
+    {
+      ...input,
+      mode: 'channel',
+      discordUserId: null,
+      gameName: null,
+      gameApplicationId: null,
+      gameKey: null,
+      channelId: '100000000000000090',
+      channelMetric: 'voice',
+      version: 9,
+    },
+  );
+});
+test('v9 contract JSON extends v8 without changing the v1–v8 shapes', () => {
+  const read = (name: string) =>
+    JSON.parse(
+      readFileSync(new URL(`../../../../contracts/ivrm/${name}`, import.meta.url), 'utf8'),
+    ) as {
+      $id: string;
+      description: string;
+      oneOf: Array<{ $ref: string }>;
+      $defs: Record<string, { required?: string[]; properties?: Record<string, unknown> }>;
+    };
+  const v8 = read('herta-community-game-stats-read.v8.json');
+  const v9 = read('herta-community-game-stats-read.v9.json');
+  assert.equal(v9.$id, 'https://ivrm.jp/contracts/herta-community-game-stats-read/v9');
+  assert.ok(v9.description.includes(COMMUNITY_GAME_STATS_PATH));
+  assert.ok(v9.description.includes(COMMUNITY_GAME_STATS_PURPOSE));
+  // Every v8 definition except the request is carried over
+  // unchanged in structure.
+  for (const name of Object.keys(v8.$defs).filter((key) => key !== 'request'))
+    assert.deepEqual(v9.$defs[name], v8.$defs[name]);
+  // The request only widens: the version enum gains 9.
+  assert.deepEqual(Object.keys(v9.$defs.request.properties ?? {}).sort(), [
+    ...Object.keys(v8.$defs.request.properties ?? {}),
+  ]);
+  assert.deepEqual(v9.$defs.request.required, v8.$defs.request.required);
+  assert.deepEqual(
+    (v9.$defs.request.properties?.version as { enum: number[] }).enum,
+    [1, 2, 3, 4, 5, 6, 7, 8, 9],
+  );
+  // activityOverviewV9 is the v8 activity overview plus a
+  // required onlineRanking shaped exactly like voiceRanking.
+  assert.deepEqual(
+    Object.keys(v9.$defs.activityOverviewV9.properties ?? {}).sort(),
+    [...Object.keys(v8.$defs.activityOverview.properties ?? {}), 'onlineRanking'].sort(),
+  );
+  assert.deepEqual(
+    [...(v9.$defs.activityOverviewV9.required ?? [])].sort(),
+    [...(v8.$defs.activityOverview.required ?? []), 'onlineRanking'].sort(),
+  );
+  assert.deepEqual(
+    v9.$defs.activityOverviewV9.properties?.onlineRanking,
+    v8.$defs.activityOverview.properties?.voiceRanking,
+  );
+  // overviewResponseV9 is the v8 overview shape; only its
+  // activity section points at the V9 definition.
+  assert.deepEqual(
+    Object.keys(v9.$defs.overviewResponseV9.properties ?? {}).sort(),
+    Object.keys(v8.$defs.overviewResponseV8.properties ?? {}).sort(),
+  );
+  assert.deepEqual(v9.$defs.overviewResponseV9.required, v8.$defs.overviewResponseV8.required);
+  assert.equal(
+    (
+      v9.$defs.overviewResponseV9.properties?.activity as {
+        oneOf: Array<{ $ref: string }>;
+      }
+    ).oneOf[0].$ref,
+    '#/$defs/activityOverviewV9',
+  );
+  assert.deepEqual(
+    v9.oneOf.map((entry) => entry.$ref),
+    [...v8.oneOf.map((entry) => entry.$ref), '#/$defs/overviewResponseV9'],
+  );
+});
+test('read route pins the v9 online ranking wiring (#1107)', () => {
+  const route = readFileSync(
+    new URL('../app/api/ivrm/community-game-stats/read/route.ts', import.meta.url),
+    'utf8',
+  );
+  // The online ranking reads community_activity_daily
+  // scoped to online_seconds — the ranked rows and the
+  // grouped count — through the lib projection.
+  assert.equal((route.match(/metric = 'online_seconds'/g) ?? []).length, 2);
+  assert.ok(route.includes('projectCommunityActivityOnlineRankingRow'));
+  // It is read only when the request negotiated version 9
+  // and attached only then, so v8 and below never carry
+  // the onlineRanking key.
+  assert.ok(route.includes('if (input.version >= 9)'));
+  assert.ok(route.includes('...(onlineRanking ? { onlineRanking } : {})'));
 });
