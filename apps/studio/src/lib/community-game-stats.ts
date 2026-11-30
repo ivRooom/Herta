@@ -42,12 +42,18 @@ export type CommunityGameStatsMode = 'overview' | 'user' | 'game' | 'channel';
  * be resolved (#1095); 9 returns the v8 responses with an
  * `onlineRanking` added to the overview activity section:
  * members ranked by `online_seconds` over the range,
- * paginated like the voice and message rankings (#1107).
+ * paginated like the voice and message rankings (#1107);
+ * 10 returns the v9 responses with a top-level
+ * `memberProfiles` section added to every mode: the Discord
+ * profiles (display name / avatar) of the discordUserIds
+ * appearing in the response, read from the
+ * community_member_profiles snapshot the bot maintains
+ * (#1111).
  * Signing is unchanged across versions
  * (the v1 purpose string stays the key-derivation domain
  * separator).
  */
-export type CommunityGameStatsVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+export type CommunityGameStatsVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
 export interface CommunityGameStatsInput {
   guildId: string;
   from: string;
@@ -248,6 +254,100 @@ export function projectCommunityActivityOnlineRankingRow(row: {
     discordUserId: activityUserId(row.discordUserId),
     totalSeconds: toCommunityGameSeconds(row.totalSeconds),
   };
+}
+/**
+ * v10 memberProfiles (#1111): the Discord profile of one
+ * member, projected from the community_member_profiles
+ * snapshot the bot maintains. `displayName` prefers the
+ * guild nickname, then the global name, then the username,
+ * and is null when none of them is known; `avatarUrl` is
+ * the Discord CDN avatar at size 64 and null when the user
+ * has no avatar hash. The snapshot deliberately survives
+ * guild leaves (it is not the membership snapshot), so a
+ * profile can exist for a member who already left.
+ */
+export interface CommunityMemberProfile {
+  discordUserId: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+}
+export interface CommunityMemberProfileSnapshotRow {
+  discordUserId: unknown;
+  username: unknown;
+  globalName: unknown;
+  nickname: unknown;
+  avatarHash: unknown;
+}
+function profileName(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') throw new Error('InvalidCommunityMemberProfileName');
+  const trimmed = value.trim();
+  return trimmed === '' ? null : value;
+}
+export function projectCommunityMemberProfileRow(
+  row: CommunityMemberProfileSnapshotRow,
+): CommunityMemberProfile {
+  const discordUserId = activityUserId(row.discordUserId);
+  const displayName =
+    profileName(row.nickname) ?? profileName(row.globalName) ?? profileName(row.username);
+  let avatarUrl: string | null = null;
+  if (row.avatarHash !== null && row.avatarHash !== undefined) {
+    if (typeof row.avatarHash !== 'string' || row.avatarHash.trim() === '')
+      throw new Error('InvalidCommunityMemberProfileAvatar');
+    avatarUrl = `https://cdn.discordapp.com/avatars/${discordUserId}/${row.avatarHash}.png?size=64`;
+  }
+  return { discordUserId, displayName, avatarUrl };
+}
+/**
+ * Collects every discordUserId appearing anywhere in a
+ * response payload (rankings, viewers, matrix members,
+ * weekly champions, ...), deduplicated in first-seen
+ * order. The v10 route scans the built payload instead of
+ * enumerating each section, so sections added later are
+ * covered automatically.
+ */
+export function collectCommunityDiscordUserIds(payload: unknown): string[] {
+  const seen = new Set<string>();
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const entry of value) visit(entry);
+      return;
+    }
+    if (value !== null && typeof value === 'object') {
+      for (const [key, entry] of Object.entries(value)) {
+        if (key === 'discordUserId' && typeof entry === 'string' && /^\d{17,20}$/.test(entry))
+          seen.add(entry);
+        else visit(entry);
+      }
+    }
+  };
+  visit(payload);
+  return [...seen];
+}
+/**
+ * Builds the v10 `memberProfiles` section: one profile per
+ * discordUserId appearing in the payload, in payload order,
+ * carrying only the ids the snapshot actually has (ids
+ * without a snapshot row are omitted entirely, per the
+ * contract). Rows that fail projection are skipped so one
+ * corrupt snapshot row cannot take the section down.
+ */
+export function buildCommunityMemberProfiles(
+  payload: unknown,
+  rows: readonly CommunityMemberProfileSnapshotRow[],
+): CommunityMemberProfile[] {
+  const byId = new Map<string, CommunityMemberProfile>();
+  for (const row of rows) {
+    try {
+      const profile = projectCommunityMemberProfileRow(row);
+      if (!byId.has(profile.discordUserId)) byId.set(profile.discordUserId, profile);
+    } catch {
+      continue;
+    }
+  }
+  return collectCommunityDiscordUserIds(payload)
+    .map((id) => byId.get(id))
+    .filter((profile): profile is CommunityMemberProfile => profile !== undefined);
 }
 function activityMetricTotals(
   rows: Array<{ metric: unknown; total: unknown }>,
@@ -1849,7 +1949,8 @@ export async function authorizeCommunityGameStatsRead(
     version !== 6 &&
     version !== 7 &&
     version !== 8 &&
-    version !== 9
+    version !== 9 &&
+    version !== 10
   )
     return fail(422, 'invalid_request');
   const mode = value.mode === undefined ? 'overview' : value.mode;
@@ -1873,8 +1974,9 @@ export async function authorizeCommunityGameStatsRead(
     // unified identity (S7b), and exactly one of the three
     // selectors must be present. v6 and v7 keep the v5
     // selectors and game shape unchanged; v8 adds only
-    // the detail's iconUrl (#1095), and v9 keeps the v8
-    // shape.
+    // the detail's iconUrl (#1095), v9 keeps the v8 shape,
+    // and v10 adds only the top-level memberProfiles
+    // section (#1111).
     if (
       version !== 3 &&
       version !== 4 &&
@@ -1882,7 +1984,8 @@ export async function authorizeCommunityGameStatsRead(
       version !== 6 &&
       version !== 7 &&
       version !== 8 &&
-      version !== 9
+      version !== 9 &&
+      version !== 10
     )
       return fail(422, 'invalid_request');
     if (channelId !== null || channelMetric !== null) return fail(422, 'invalid_request');
@@ -1900,14 +2003,24 @@ export async function authorizeCommunityGameStatsRead(
       return fail(422, 'invalid_request');
     if (
       gameApplicationId !== null &&
-      ((version !== 5 && version !== 6 && version !== 7 && version !== 8 && version !== 9) ||
+      ((version !== 5 &&
+        version !== 6 &&
+        version !== 7 &&
+        version !== 8 &&
+        version !== 9 &&
+        version !== 10) ||
         typeof gameApplicationId !== 'string' ||
         !/^\d{17,20}$/.test(gameApplicationId))
     )
       return fail(422, 'invalid_request');
     if (
       gameKey !== null &&
-      ((version !== 5 && version !== 6 && version !== 7 && version !== 8 && version !== 9) ||
+      ((version !== 5 &&
+        version !== 6 &&
+        version !== 7 &&
+        version !== 8 &&
+        version !== 9 &&
+        version !== 10) ||
         typeof gameKey !== 'string' ||
         !isCommunityGameKey(gameKey))
     )
@@ -1918,8 +2031,11 @@ export async function authorizeCommunityGameStatsRead(
     // discordUserId as an optional viewer like the game
     // mode. Both selectors must be present; the game
     // selectors belong to the game mode only. v8 and v9
-    // keep the mode unchanged (it carries no game identity).
-    if (version !== 7 && version !== 8 && version !== 9) return fail(422, 'invalid_request');
+    // keep the mode unchanged (it carries no game identity);
+    // v10 adds only the top-level memberProfiles section
+    // (#1111).
+    if (version !== 7 && version !== 8 && version !== 9 && version !== 10)
+      return fail(422, 'invalid_request');
     if (typeof channelId !== 'string' || !/^\d{17,20}$/.test(channelId))
       return fail(422, 'invalid_request');
     if (

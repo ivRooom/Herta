@@ -6,6 +6,7 @@ import {
   aggregateCommunityGamesOverviewV5,
   authorizeCommunityGameStatsRead,
   buildCommunityChannelNameMap,
+  buildCommunityMemberProfiles,
   buildCommunityLeaderboardGameCounts,
   buildCommunityLeaderboardGrowth,
   buildCommunityMatrix,
@@ -15,6 +16,7 @@ import {
   buildCommunityUserGamesV5,
   buildCommunityWeekdaySeconds,
   buildCommunityWeeklyChampions,
+  collectCommunityDiscordUserIds,
   communityGamePreviousRange,
   COMMUNITY_CHANNEL_BREAKDOWN_LIMIT,
   COMMUNITY_GAME_STATS_MATRIX_GAMES_LIMIT,
@@ -28,6 +30,7 @@ import {
   isCommunityGameKey,
   projectCommunityActivityMessageRankingRow,
   projectCommunityActivityOnlineRankingRow,
+  projectCommunityMemberProfileRow,
   projectCommunityActivityTotals,
   projectCommunityActivityUserTotals,
   projectCommunityActivityUserTotalsV4,
@@ -2047,7 +2050,7 @@ test('version 6 negotiates like v5 and keeps the id / key game selectors', async
     },
   );
   for (const value of [
-    { ...input, version: 10 },
+    { ...input, version: 11 },
     {
       ...input,
       mode: 'game',
@@ -2461,7 +2464,7 @@ test('version 7 negotiates like v6 and unlocks the channel mode', async () => {
     },
   );
   for (const value of [
-    { ...input, version: 10 },
+    { ...input, version: 11 },
     // The channel mode exists only in v7 and later.
     {
       ...input,
@@ -2822,7 +2825,7 @@ test('version 8 negotiates like v7 across every mode', async () => {
   );
   // A version beyond the contract is still rejected.
   const rejected = await authorizeCommunityGameStatsRead(
-    signed({ ...input, version: 10 }),
+    signed({ ...input, version: 11 }),
     environment,
   );
   assert.ok(rejected instanceof Response);
@@ -3037,4 +3040,246 @@ test('read route pins the v9 online ranking wiring (#1107)', () => {
   // the onlineRanking key.
   assert.ok(route.includes('if (input.version >= 9)'));
   assert.ok(route.includes('...(onlineRanking ? { onlineRanking } : {})'));
+});
+
+test('version 10 negotiates like v9 across every mode', async () => {
+  assert.deepEqual(
+    await authorizeCommunityGameStatsRead(signed({ ...input, version: 10 }), environment),
+    {
+      ...input,
+      mode: 'overview',
+      discordUserId: null,
+      gameName: null,
+      gameApplicationId: null,
+      gameKey: null,
+      channelId: null,
+      channelMetric: null,
+      version: 10,
+    },
+  );
+  assert.deepEqual(
+    await authorizeCommunityGameStatsRead(
+      signed({ ...input, mode: 'game', gameKey: 'app:762434991303950386', version: 10 }),
+      environment,
+    ),
+    {
+      ...input,
+      mode: 'game',
+      discordUserId: null,
+      gameName: null,
+      gameApplicationId: null,
+      gameKey: 'app:762434991303950386',
+      channelId: null,
+      channelMetric: null,
+      version: 10,
+    },
+  );
+  assert.deepEqual(
+    await authorizeCommunityGameStatsRead(
+      signed({
+        ...input,
+        mode: 'channel',
+        channelId: '100000000000000090',
+        channelMetric: 'voice',
+        version: 10,
+      }),
+      environment,
+    ),
+    {
+      ...input,
+      mode: 'channel',
+      discordUserId: null,
+      gameName: null,
+      gameApplicationId: null,
+      gameKey: null,
+      channelId: '100000000000000090',
+      channelMetric: 'voice',
+      version: 10,
+    },
+  );
+  // A version beyond the contract is still rejected.
+  const rejected = await authorizeCommunityGameStatsRead(
+    signed({ ...input, version: 11 }),
+    environment,
+  );
+  assert.ok(rejected instanceof Response);
+  assert.equal(rejected.status, 422);
+});
+test('v10 contract JSON extends v9 without changing the v1–v9 shapes', () => {
+  const read = (name: string) =>
+    JSON.parse(
+      readFileSync(new URL(`../../../../contracts/ivrm/${name}`, import.meta.url), 'utf8'),
+    ) as {
+      $id: string;
+      description: string;
+      oneOf: Array<{ $ref: string }>;
+      $defs: Record<string, { required?: string[]; properties?: Record<string, unknown> }>;
+    };
+  const v9 = read('herta-community-game-stats-read.v9.json');
+  const v10 = read('herta-community-game-stats-read.v10.json');
+  assert.equal(v10.$id, 'https://ivrm.jp/contracts/herta-community-game-stats-read/v10');
+  assert.ok(v10.description.includes(COMMUNITY_GAME_STATS_PATH));
+  assert.ok(v10.description.includes(COMMUNITY_GAME_STATS_PURPOSE));
+  // Every v9 definition except the request is carried over
+  // unchanged in structure.
+  for (const name of Object.keys(v9.$defs).filter((key) => key !== 'request'))
+    assert.deepEqual(v10.$defs[name], v9.$defs[name]);
+  // The request only widens: the version enum gains 10.
+  assert.deepEqual(Object.keys(v10.$defs.request.properties ?? {}).sort(), [
+    ...Object.keys(v9.$defs.request.properties ?? {}),
+  ]);
+  assert.deepEqual(v10.$defs.request.required, v9.$defs.request.required);
+  assert.deepEqual(
+    (v10.$defs.request.properties?.version as { enum: number[] }).enum,
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+  );
+  // memberProfile carries exactly the three contract fields.
+  assert.deepEqual(Object.keys(v10.$defs.memberProfile.properties ?? {}).sort(), [
+    'avatarUrl',
+    'discordUserId',
+    'displayName',
+  ]);
+  assert.deepEqual([...(v10.$defs.memberProfile.required ?? [])].sort(), [
+    'avatarUrl',
+    'discordUserId',
+    'displayName',
+  ]);
+  // Each V10 response is its v9-era shape plus the required
+  // memberProfiles array of memberProfile.
+  const pairs: Array<[string, string]> = [
+    ['overviewResponseV10', 'overviewResponseV9'],
+    ['userResponseV10', 'userResponseV8'],
+    ['gameResponseV10', 'gameResponseV8'],
+    ['channelResponseV10', 'channelResponse'],
+  ];
+  for (const [v10Name, baseName] of pairs) {
+    assert.deepEqual(
+      Object.keys(v10.$defs[v10Name].properties ?? {}).sort(),
+      [...Object.keys(v9.$defs[baseName].properties ?? {}), 'memberProfiles'].sort(),
+    );
+    assert.deepEqual(
+      [...(v10.$defs[v10Name].required ?? [])].sort(),
+      [...(v9.$defs[baseName].required ?? []), 'memberProfiles'].sort(),
+    );
+    assert.deepEqual(v10.$defs[v10Name].properties?.memberProfiles, {
+      items: { $ref: '#/$defs/memberProfile' },
+      type: 'array',
+    });
+  }
+  assert.deepEqual(
+    v10.oneOf.map((entry) => entry.$ref),
+    [
+      ...v9.oneOf.map((entry) => entry.$ref),
+      '#/$defs/overviewResponseV10',
+      '#/$defs/userResponseV10',
+      '#/$defs/gameResponseV10',
+      '#/$defs/channelResponseV10',
+    ],
+  );
+});
+test('member profile projection prefers nickname, then global name, then username', () => {
+  const base = {
+    discordUserId: '100000000000000002',
+    username: 'user_name',
+    globalName: 'Global Name',
+    nickname: 'Nick Name',
+    avatarHash: 'abc123',
+  };
+  assert.deepEqual(projectCommunityMemberProfileRow(base), {
+    discordUserId: '100000000000000002',
+    displayName: 'Nick Name',
+    avatarUrl: 'https://cdn.discordapp.com/avatars/100000000000000002/abc123.png?size=64',
+  });
+  assert.equal(
+    projectCommunityMemberProfileRow({ ...base, nickname: null }).displayName,
+    'Global Name',
+  );
+  assert.equal(
+    projectCommunityMemberProfileRow({ ...base, nickname: null, globalName: null }).displayName,
+    'user_name',
+  );
+  // Empty strings degrade to the next candidate, and a fully
+  // unknown profile projects nulls instead of throwing.
+  assert.deepEqual(
+    projectCommunityMemberProfileRow({
+      discordUserId: '100000000000000002',
+      username: null,
+      globalName: '',
+      nickname: null,
+      avatarHash: null,
+    }),
+    { discordUserId: '100000000000000002', displayName: null, avatarUrl: null },
+  );
+  // No avatar hash means no URL is invented.
+  assert.equal(projectCommunityMemberProfileRow({ ...base, avatarHash: null }).avatarUrl, null);
+});
+test('member profiles cover exactly the payload ids the snapshot has', () => {
+  const payload = {
+    ranking: {
+      items: [
+        { discordUserId: '100000000000000002', totalSeconds: 10 },
+        { discordUserId: '100000000000000003', totalSeconds: 5 },
+      ],
+    },
+    viewer: { discordUserId: '100000000000000002', rank: 1 },
+    nested: [{ discordUserId: '100000000000000004' }, { channelId: '100000000000000090' }],
+  };
+  assert.deepEqual(collectCommunityDiscordUserIds(payload), [
+    '100000000000000002',
+    '100000000000000003',
+    '100000000000000004',
+  ]);
+  const rows = [
+    {
+      discordUserId: '100000000000000003',
+      username: 'three',
+      globalName: null,
+      nickname: null,
+      avatarHash: null,
+    },
+    {
+      discordUserId: '100000000000000002',
+      username: 'two',
+      globalName: null,
+      nickname: 'Two',
+      avatarHash: 'h2',
+    },
+    // A snapshot row for an id the payload never mentions is
+    // not emitted.
+    {
+      discordUserId: '100000000000000099',
+      username: 'stray',
+      globalName: null,
+      nickname: null,
+      avatarHash: null,
+    },
+  ];
+  // Payload order wins, duplicates collapse, and ids without
+  // a snapshot row (…004) are omitted entirely.
+  assert.deepEqual(buildCommunityMemberProfiles(payload, rows), [
+    {
+      discordUserId: '100000000000000002',
+      displayName: 'Two',
+      avatarUrl: 'https://cdn.discordapp.com/avatars/100000000000000002/h2.png?size=64',
+    },
+    { discordUserId: '100000000000000003', displayName: 'three', avatarUrl: null },
+  ]);
+  // No snapshot rows at all degrades to an empty section.
+  assert.deepEqual(buildCommunityMemberProfiles(payload, []), []);
+});
+test('read route pins the v10 memberProfiles wiring (#1111)', () => {
+  const route = readFileSync(
+    new URL('../app/api/ivrm/community-game-stats/read/route.ts', import.meta.url),
+    'utf8',
+  );
+  // Profiles are read from the bot-maintained snapshot table
+  // through the lib builders, fail-soft to an empty array.
+  assert.ok(route.includes('prisma.communityMemberProfile.findMany'));
+  assert.ok(route.includes('buildCommunityMemberProfiles'));
+  assert.ok(route.includes('collectCommunityDiscordUserIds'));
+  assert.ok(route.includes("console.error('community_member_profiles_read_failed', error)"));
+  // The section is attached only when the request negotiated
+  // version 10, so v9 and below never carry the key.
+  assert.ok(route.includes('input.version === 10'));
+  assert.ok(route.includes('memberProfiles: await readMemberProfiles(input.guildId, body)'));
 });
