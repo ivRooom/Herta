@@ -151,11 +151,13 @@ describe('Genshin progress card model (#1010)', () => {
     expect(svg).toContain('宝箱 合計 1,421');
   });
 
-  it('keeps the right column inside the card so percentages never clip', () => {
+  it('keeps the bar columns inside the card so percentages never clip', () => {
     const svg = buildGenshinProgressCardSvg(buildGenshinProgressCardModel(screenshotInput), null);
-    // Right column starts at x=808 with 720px-wide bars: the end-anchored
-    // percent labels sit at x=1528, inside the 1600px canvas and its frame.
-    expect(svg).toContain('x="1528"');
+    // The three bar columns end at x=536 / 1040 / 1544: the end-anchored
+    // percent labels stay inside the 1600px canvas and its frame.
+    expect(svg).toContain('x="536"');
+    expect(svg).toContain('x="1040"');
+    expect(svg).toContain('x="1544"');
     expect(GENSHIN_PROGRESS_CARD_WIDTH).toBe(1600);
     expect(GENSHIN_PROGRESS_CARD_HEIGHT).toBe(900);
     expect(GENSHIN_PROGRESS_CARD_FILE_NAME).toBe('genshin-progress-card.png');
@@ -188,16 +190,16 @@ describe('Genshin progress card model (#1010)', () => {
 });
 
 describe('Genshin progress card layout guards (#1011 review fixes)', () => {
-  /** Chip rects live on the bottom row at y=766; the chip column ends at x=792. */
+  /** Chip rects live on the bottom row at y=792; the chip column ends at x=792. */
   function chipRects(svg: string): { x: number; width: number }[] {
-    return [...svg.matchAll(/<rect x="([\d.]+)" y="766" width="([\d.]+)" height="34"/g)].map(
+    return [...svg.matchAll(/<rect x="([\d.]+)" y="792" width="([\d.]+)" height="34"/g)].map(
       (match) => ({ x: Number(match[1]), width: Number(match[2]) }),
     );
   }
 
-  /** Stacked chest segments live at y=776; the chest column spans x=808..1528. */
+  /** Stacked chest segments live at y=800; the chest column spans x=808..1528. */
   function chestSegmentRects(svg: string): { x: number; width: number }[] {
-    return [...svg.matchAll(/<rect x="([\d.]+)" y="776" width="([\d.]+)" height="18"/g)].map(
+    return [...svg.matchAll(/<rect x="([\d.]+)" y="800" width="([\d.]+)" height="18"/g)].map(
       (match) => ({ x: Number(match[1]), width: Number(match[2]) }),
     );
   }
@@ -444,8 +446,225 @@ describe('Genshin progress card area icons (#1043)', () => {
   it('keeps percent labels anchored at the column ends with icons present', () => {
     const svg = buildGenshinProgressCardSvg(buildGenshinProgressCardModel(screenshotInput), null);
     // Icons shift the area names, never the end-anchored percent labels:
-    // the left column ends at x=776, the right column at x=1528.
-    expect(svg).toContain('x="776"');
-    expect(svg).toContain('x="1528"');
+    // the three columns end at x=536, x=1040 and x=1544.
+    expect(svg).toContain('x="536"');
+    expect(svg).toContain('x="1040"');
+    expect(svg).toContain('x="1544"');
+  });
+});
+
+describe('Genshin progress card endgame band (#1104)', () => {
+  function inputWithEndgame(endgame: HoyolabProgressSnapshot['endgame']): GenshinProgressCardInput {
+    return { ...screenshotInput, snapshot: { ...screenshotSnapshot, endgame } };
+  }
+
+  it('renders the Abyss card from the pre-G2 snapshot and grays the two modes without entries', () => {
+    // Snapshots stored before the API emitted the new kinds (G2) carry
+    // only the Spiral Abyss entry; the missing modes must degrade to
+    // 未挑戦 instead of breaking the card.
+    const model = buildGenshinProgressCardModel(screenshotInput);
+    expect(model.endgame).toEqual([
+      {
+        kind: 'spiral_abyss',
+        name: '深境螺旋',
+        englishName: 'Spiral Abyss',
+        kanji: '螺',
+        accent: '#c39bff',
+        value: '到達 0-0',
+        detail: '獲得スター ★ 0 / 36',
+        hasData: true,
+      },
+      {
+        kind: 'imaginarium_theater',
+        name: '幻想シアター',
+        englishName: 'Imaginarium Theater',
+        kanji: '幻',
+        accent: '#5a6274',
+        value: '未挑戦',
+        detail: '今期の記録はまだありません',
+        hasData: false,
+      },
+      {
+        kind: 'stygian_onslaught',
+        name: '幽境の激戦',
+        englishName: 'Stygian Onslaught',
+        kanji: '幽',
+        accent: '#5a6274',
+        value: '未挑戦',
+        detail: '今期の記録はまだありません',
+        hasData: false,
+      },
+    ]);
+    const svg = buildGenshinProgressCardSvg(model, null);
+    expect(svg).toContain('エンドコンテンツ');
+    expect(svg).toContain('幻想シアター');
+    expect(svg).toContain('幽境の激戦');
+    expect(svg).toContain('未挑戦');
+  });
+
+  it('grays both new modes when their entries exist but record no attempt (Kanata shape)', () => {
+    const model = buildGenshinProgressCardModel(
+      inputWithEndgame([
+        ...screenshotSnapshot.endgame,
+        {
+          kind: 'imaginarium_theater',
+          scheduleId: 31,
+          maxFloor: null,
+          totalStars: null,
+          totalScore: null,
+          hasData: false,
+          maxRoundId: null,
+          medalNum: null,
+          difficultyId: null,
+          heraldry: null,
+        },
+        {
+          kind: 'stygian_onslaught',
+          scheduleId: 13,
+          maxFloor: null,
+          totalStars: null,
+          totalScore: null,
+          hasData: false,
+          bestDifficulty: null,
+          bestSeconds: null,
+        },
+      ]),
+    );
+    expect(model.endgame.map((card) => card.hasData)).toEqual([true, false, false]);
+    expect(model.endgame[1]?.value).toBe('未挑戦');
+    expect(model.endgame[2]?.value).toBe('未挑戦');
+  });
+
+  it('splits the G1 embed wording into value and detail lines when all modes are attempted', () => {
+    const model = buildGenshinProgressCardModel(
+      inputWithEndgame([
+        {
+          kind: 'spiral_abyss',
+          scheduleId: 1,
+          maxFloor: '12-3',
+          totalStars: 36,
+          totalScore: null,
+          hasData: true,
+        },
+        {
+          kind: 'imaginarium_theater',
+          scheduleId: 31,
+          maxFloor: null,
+          totalStars: null,
+          totalScore: null,
+          hasData: true,
+          maxRoundId: 10,
+          medalNum: 8,
+          difficultyId: 4,
+          heraldry: 3,
+        },
+        {
+          kind: 'stygian_onslaught',
+          scheduleId: 13,
+          maxFloor: null,
+          totalStars: null,
+          totalScore: null,
+          hasData: true,
+          bestDifficulty: 5,
+          bestSeconds: 187,
+        },
+      ]),
+    );
+    expect(model.endgame[0]).toMatchObject({
+      value: '到達 12-3',
+      detail: '獲得スター ★ 36 / 36',
+      accent: '#c39bff',
+      hasData: true,
+    });
+    expect(model.endgame[1]).toMatchObject({
+      value: '第10幕 ・ メダル 8',
+      detail: '難易度 幻想 ・ 紋章 3',
+      accent: '#ff8fb3',
+      hasData: true,
+    });
+    expect(model.endgame[2]).toMatchObject({
+      value: '難易度 5',
+      detail: 'ベストタイム 3:07',
+      accent: '#5ad8e6',
+      hasData: true,
+    });
+    const svg = buildGenshinProgressCardSvg(model, null);
+    expect(svg).toContain('第10幕 ・ メダル 8');
+    expect(svg).toContain('難易度 幻想 ・ 紋章 3');
+    expect(svg).toContain('ベストタイム 3:07');
+    expect(svg).not.toContain('未挑戦');
+  });
+
+  it('drops missing fields per part and promotes the detail when the value is empty', () => {
+    const model = buildGenshinProgressCardModel(
+      inputWithEndgame([
+        {
+          kind: 'imaginarium_theater',
+          scheduleId: 31,
+          maxFloor: null,
+          totalStars: null,
+          totalScore: null,
+          hasData: true,
+          difficultyId: 4,
+        },
+        {
+          kind: 'stygian_onslaught',
+          scheduleId: 13,
+          maxFloor: null,
+          totalStars: null,
+          totalScore: null,
+          hasData: true,
+          bestSeconds: 187,
+        },
+      ]),
+    );
+    // Only detail parts exist, so they move up into the value line.
+    expect(model.endgame[1]).toMatchObject({ value: '難易度 幻想', detail: '', hasData: true });
+    expect(model.endgame[2]).toMatchObject({
+      value: 'ベストタイム 3:07',
+      detail: '',
+      hasData: true,
+    });
+  });
+
+  it('falls back to 記録あり when an attempted entry carries no display fields at all', () => {
+    const model = buildGenshinProgressCardModel(
+      inputWithEndgame([
+        {
+          kind: 'imaginarium_theater',
+          scheduleId: 31,
+          maxFloor: null,
+          totalStars: null,
+          totalScore: null,
+          hasData: true,
+        },
+      ]),
+    );
+    expect(model.endgame[1]).toMatchObject({ value: '記録あり', detail: '', hasData: true });
+  });
+
+  it('keeps all three modes unattempted and the card intact when the endgame list is empty', () => {
+    const model = buildGenshinProgressCardModel(inputWithEndgame([]));
+    expect(model.endgame).toHaveLength(3);
+    expect(model.endgame.every((card) => card.hasData === false)).toBe(true);
+    const svg = buildGenshinProgressCardSvg(model, null);
+    expect(svg).toContain('エンドコンテンツ');
+    expect(svg).toContain('深境螺旋');
+  });
+
+  it('lays the 15 bars out as three columns of five rows', () => {
+    const svg = buildGenshinProgressCardSvg(buildGenshinProgressCardModel(screenshotInput), null);
+    // Bar tracks sit 21px below each row start (rows start at y=612,
+    // pitch 31) and are 9px high; the first row of each column shares y.
+    const firstRow = [
+      ...svg.matchAll(
+        /<rect x="(56|560|1064)" y="633" width="480" height="9" rx="5" fill="rgba\(255,255,255,0\.10\)"\/>/g,
+      ),
+    ];
+    expect(firstRow).toHaveLength(3);
+    // The fifth row (index 4) starts at y=612 + 4*31 + 21 = 757.
+    expect(svg).toContain('y="757"');
+    // No bar track keeps the old two-column geometry (720 wide, 10 high).
+    expect(svg).not.toContain('width="720" height="10"');
   });
 });
