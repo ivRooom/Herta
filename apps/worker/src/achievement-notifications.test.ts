@@ -491,6 +491,30 @@ test('isDiscordRoutedRank: 未知・未設定は安全側 (未知ランクは送
   assert.equal(isDiscordRoutedRank('master', 'unknown-value'), true);
 });
 
+test('isDiscordRoutedRank: 下限 none では全ランクを送らない (#1110)', () => {
+  // 全部 Web 通知 (ivrm-web #2349): 最上段 legend でも Discord 行きに
+  // ならない。claim SQL の <> 'none' ガードと一致する。
+  for (const rank of [
+    'beginner',
+    'bronze',
+    'silver',
+    'gold',
+    'platinum',
+    'diamond',
+    'master',
+    'legend',
+  ]) {
+    assert.equal(isDiscordRoutedRank(rank, 'none'), false, rank);
+  }
+  // 未知ランク・未指定ランクも none の間は送らない。
+  assert.equal(isDiscordRoutedRank('rainbow', 'none'), false);
+  assert.equal(isDiscordRoutedRank(null, 'none'), false);
+  assert.equal(isDiscordRoutedRank(undefined, 'none'), false);
+  // 'none' 以外の未知の最低ランクは従来どおり platinum フォールバック。
+  assert.equal(isDiscordRoutedRank('legend', 'unknown-value'), true);
+  assert.equal(isDiscordRoutedRank('gold', 'unknown-value'), false);
+});
+
 test('バッジ画像は生成カードより優先して Embed 画像になる (#1854)', () => {
   const payload = {
     code: 'total-xp-100',
