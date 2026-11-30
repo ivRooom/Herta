@@ -10,11 +10,13 @@ import {
   buildCommunityLeaderboardGrowth,
   buildCommunityMatrix,
   buildCommunityMatrixV5,
+  buildCommunityMemberProfiles,
   buildCommunityMomentum,
   buildCommunityMomentumV5,
   buildCommunityUserGamesV5,
   buildCommunityWeekdaySeconds,
   buildCommunityWeeklyChampions,
+  collectCommunityDiscordUserIds,
   communityGameGroupIdentity,
   communityGamePreviousRange,
   COMMUNITY_CHANNEL_BREAKDOWN_LIMIT,
@@ -80,6 +82,7 @@ import {
   type CommunityInsightsOverviewV5,
   type CommunityInsightsUser,
   type CommunityLeaderboardsOverview,
+  type CommunityMemberProfile,
   type CommunityUserGameItem,
   type CommunityUserGameItemV5,
   type CommunityUserGameItemV8,
@@ -128,6 +131,40 @@ async function readCurrentMemberIds(guildId: string): Promise<ReadonlySet<string
   } catch (error) {
     console.error('community_membership_read_failed', error);
     return null;
+  }
+}
+/**
+ * v10 memberProfiles (#1111): the Discord profiles of the
+ * discordUserIds appearing in the response payload, read
+ * from the community_member_profiles snapshot the bot
+ * maintains. Section-level fail-soft like the other additive
+ * sections: a missing table or a failed read degrades to an
+ * empty array and never takes the response down. Ids the
+ * snapshot does not have are omitted entirely (the lib
+ * builder only emits profiles for rows it was given).
+ */
+async function readMemberProfiles(
+  guildId: string,
+  payload: unknown,
+): Promise<CommunityMemberProfile[]> {
+  if (collectCommunityDiscordUserIds(payload).length === 0) return [];
+  try {
+    const rows = await prisma.communityMemberProfile.findMany({
+      where: { guildId, userId: { in: collectCommunityDiscordUserIds(payload) } },
+    });
+    return buildCommunityMemberProfiles(
+      payload,
+      rows.map((row) => ({
+        discordUserId: row.userId,
+        username: row.discordUsername,
+        globalName: row.discordGlobalName,
+        nickname: row.guildNickname,
+        avatarHash: row.discordAvatarHash,
+      })),
+    );
+  } catch (error) {
+    console.error('community_member_profiles_read_failed', error);
+    return [];
   }
 }
 /**
@@ -1228,6 +1265,16 @@ export async function POST(request: Request) {
   if (input instanceof Response) return input;
   const reply = (body: unknown, status = 200) =>
     Response.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } });
+  // v10 only (#1111): attach the top-level memberProfiles
+  // section built from the payload's own discordUserIds.
+  // v9 and below return the body untouched, so the key
+  // itself never appears for them.
+  const respond = async (body: Record<string, unknown>) =>
+    reply(
+      input.version === 10
+        ? { ...body, memberProfiles: await readMemberProfiles(input.guildId, body) }
+        : body,
+    );
   try {
     const earliestRows = await prisma.$queryRaw<Array<{ earliestDate: Date | string | null }>>`
       SELECT MIN(activity_date) AS "earliestDate" FROM community_game_activity_daily
@@ -1241,7 +1288,7 @@ export async function POST(request: Request) {
       // recorded name. Main content, so failures reach the
       // 503 catch like the v3 game mode.
       const detail = await readGameDetailV5(input, mappings);
-      return reply({
+      return respond({
         status: 'ok',
         guildId: input.guildId,
         mode: 'game',
@@ -1355,7 +1402,7 @@ export async function POST(request: Request) {
             lastPlayDate: detail.lastPlayDate,
           }
         : detail;
-      return reply({
+      return respond({
         status: 'ok',
         guildId: input.guildId,
         mode: 'game',
@@ -1391,7 +1438,7 @@ export async function POST(request: Request) {
       // messages).
       const detail = await readChannelRanking(input);
       const voice = input.channelMetric === 'voice';
-      return reply({
+      return respond({
         status: 'ok',
         guildId: input.guildId,
         mode: 'channel',
@@ -1470,7 +1517,7 @@ export async function POST(request: Request) {
           LIMIT ${COMMUNITY_GAME_STATS_GAMES_LIMIT}`;
         games = rows.map((row) => projectCommunityUserGameRow(row));
       }
-      return reply({
+      return respond({
         status: 'ok',
         guildId: input.guildId,
         mode: 'user',
@@ -1552,7 +1599,7 @@ export async function POST(request: Request) {
               momentum: await attachCommunityGameIcons(insightsV5.momentum),
             }
           : insightsV5;
-      return reply({
+      return respond({
         status: 'ok',
         guildId: input.guildId,
         mode: 'overview',
@@ -1626,7 +1673,7 @@ export async function POST(request: Request) {
                 WHERE guild_id = ${input.guildId}))
         GROUP BY user_id) ranked_users`;
     const total = counts[0]?.total ?? 0;
-    return reply({
+    return respond({
       status: 'ok',
       guildId: input.guildId,
       mode: 'overview',

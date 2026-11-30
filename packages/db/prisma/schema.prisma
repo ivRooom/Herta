@@ -614,6 +614,28 @@ model CommunityGuildMember {
 // イベント駆動のupsert/deleteでは絶対に書かない。read APIはこの行が
 // ある guild にだけ脱退者除外を適用する(同期が一度も完了していない
 // guild で全員が脱退者扱いになる事故を防ぐfail-soft、#1091)。
+// Discordプロフィールスナップショット。BotがGuildMemberAdd/Update/
+// Removeのイベント駆動upsertと、起動時・日次のフル同期(在籍同期と
+// 同タイミングの一括upsert)で維持する。read API(community-game-stats
+// 契約v10)が memberProfiles として供給する表示名・アバターの正本で、
+// ポータル未登録メンバーの仮表示を解消するために使う(#1111)。
+// 在籍スナップショット(community_guild_members)と違い脱退では削除
+// しない: 脱退者の過去表示と再参加時の表示に最終既知プロフィールを
+// 使うため、別テーブルとした。
+model CommunityMemberProfile {
+  guildId           String   @map("guild_id")
+  userId            String   @map("user_id")
+  discordUsername   String?  @map("discord_username")
+  discordGlobalName String?  @map("discord_global_name")
+  guildNickname     String?  @map("guild_nickname")
+  discordAvatarHash String?  @map("discord_avatar_hash")
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@id([guildId, userId])
+  @@index([guildId])
+  @@map("community_member_profiles")
+}
+
 model CommunityGuildMembershipSync {
   guildId        String   @id @map("guild_id")
   lastFullSyncAt DateTime @map("last_full_sync_at") @db.Timestamptz(3)
