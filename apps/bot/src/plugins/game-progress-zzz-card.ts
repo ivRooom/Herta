@@ -2,6 +2,11 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import type { HoyolabEndgameEntry, HoyolabProgressSnapshot } from './game-accounts-ivrm.js';
+import {
+  PROGRESS_HEADER_TEXT_X_WITH_AVATAR,
+  loadProgressAvatarDataUri,
+  progressAvatarSvg,
+} from './game-progress-avatar.js';
 
 /**
  * ZZZ progress image card (#1089): the Zenless Zone Zero sibling of
@@ -47,6 +52,12 @@ export interface ZzzProgressCardInput {
   uid: string;
   /** Pre-formatted JST label (see formatJstDateTime in game-accounts-core). */
   fetchedAtLabel: string;
+  /**
+   * Discord avatar URL of the invoking user (#1114). When it loads, the
+   * header shows the circular avatar left of the title block; null,
+   * omitted or unloadable renders the previous header instead.
+   */
+  avatarUrl?: string | null;
 }
 
 export interface ZzzEndgameCardModel {
@@ -250,6 +261,7 @@ function text(
 export function buildZzzProgressCardSvg(
   model: ZzzProgressCardModel,
   backgroundDataUri: string | null,
+  avatarDataUri: string | null = null,
 ): string {
   const W = ZZZ_PROGRESS_CARD_WIDTH;
   const H = ZZZ_PROGRESS_CARD_HEIGHT;
@@ -261,9 +273,12 @@ export function buildZzzProgressCardSvg(
   s += `<rect width="${W}" height="${H}" fill="url(#shade)"/>`;
   s += `<rect x="14" y="14" width="${W - 28}" height="${H - 28}" rx="30" fill="none" stroke="#a8c8ff" stroke-width="2" opacity="0.7"/>`;
 
-  // Header
-  s += text(56, 78, 'ゼンレスゾーンゼロの戦績', 40, FG, 800);
-  s += text(56, 112, model.playerLine, 17, MUTED);
+  // Header (#1114: the invoker's Discord avatar left of the title block
+  // when one was loaded; both header lines shift right to make room)
+  const headerTextX = avatarDataUri ? PROGRESS_HEADER_TEXT_X_WITH_AVATAR : 56;
+  s += progressAvatarSvg(avatarDataUri);
+  s += text(headerTextX, 78, 'ゼンレスゾーンゼロの戦績', 40, FG, 800);
+  s += text(headerTextX, 112, model.playerLine, 17, MUTED);
   s += `<rect x="1212" y="44" width="332" height="42" rx="21" fill="rgba(255,154,61,0.14)"/>`;
   s += text(1378, 72, `取得 ${model.fetchedAtLabel}`, 15, ORANGE, 700, 'middle');
 
@@ -352,7 +367,10 @@ async function loadBackgroundDataUri(): Promise<string | null> {
 
 export async function renderZzzProgressCard(input: ZzzProgressCardInput): Promise<Buffer> {
   const model = buildZzzProgressCardModel(input);
-  const background = await loadBackgroundDataUri();
-  const svg = buildZzzProgressCardSvg(model, background);
+  const [background, avatar] = await Promise.all([
+    loadBackgroundDataUri(),
+    loadProgressAvatarDataUri(input.avatarUrl),
+  ]);
+  const svg = buildZzzProgressCardSvg(model, background, avatar);
   return sharp(Buffer.from(svg)).png().toBuffer();
 }

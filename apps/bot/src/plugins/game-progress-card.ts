@@ -3,6 +3,11 @@ import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { formatPercent } from './game-accounts-core.js';
 import type { HoyolabEndgameEntry, HoyolabProgressSnapshot } from './game-accounts-ivrm.js';
+import {
+  PROGRESS_HEADER_TEXT_X_WITH_AVATAR,
+  loadProgressAvatarDataUri,
+  progressAvatarSvg,
+} from './game-progress-avatar.js';
 
 /**
  * Genshin progress image card (#1010): renders the stored HoYoLAB
@@ -12,7 +17,9 @@ import type { HoyolabEndgameEntry, HoyolabProgressSnapshot } from './game-accoun
  * 「霜月の祠」背景): overall-exploration donut, six summary tiles, an
  * endgame band with the three Genshin modes side by side (G3),
  * exploration bars sorted high to low in three columns, 0% areas
- * folded into chips and a stacked chest bar. The plugin falls back to
+ * folded into chips and a stacked chest bar. The header shows the
+ * invoking user's Discord avatar (#1114, shared with the Star Rail /
+ * ZZZ cards via game-progress-avatar). The plugin falls back to
  * the text embed when rendering throws, so every failure here is safe.
  */
 
@@ -44,6 +51,12 @@ export interface GenshinProgressCardInput {
   uid: string;
   /** Pre-formatted JST label (see formatJstDateTime in game-accounts-core). */
   fetchedAtLabel: string;
+  /**
+   * Discord avatar URL of the invoking user (#1114). When it loads, the
+   * header shows the circular avatar left of the title block; null,
+   * omitted or unloadable renders the previous header instead.
+   */
+  avatarUrl?: string | null;
 }
 
 export interface GenshinProgressAreaBar {
@@ -430,6 +443,7 @@ function chipWidth(name: string): number {
 export function buildGenshinProgressCardSvg(
   model: GenshinProgressCardModel,
   backgroundDataUri: string | null,
+  avatarDataUri: string | null = null,
 ): string {
   const W = GENSHIN_PROGRESS_CARD_WIDTH;
   const H = GENSHIN_PROGRESS_CARD_HEIGHT;
@@ -441,9 +455,12 @@ export function buildGenshinProgressCardSvg(
   s += `<rect width="${W}" height="${H}" fill="url(#shade)"/>`;
   s += `<rect x="14" y="14" width="${W - 28}" height="${H - 28}" rx="30" fill="none" stroke="#a8c8ff" stroke-width="2" opacity="0.7"/>`;
 
-  // Header
-  s += text(56, 78, '原神の探索度', 40, FG, 800);
-  s += text(56, 112, model.playerLine, 17, MUTED);
+  // Header (#1114: the invoker's Discord avatar left of the title block
+  // when one was loaded; both header lines shift right to make room)
+  const headerTextX = avatarDataUri ? PROGRESS_HEADER_TEXT_X_WITH_AVATAR : 56;
+  s += progressAvatarSvg(avatarDataUri);
+  s += text(headerTextX, 78, '原神の探索度', 40, FG, 800);
+  s += text(headerTextX, 112, model.playerLine, 17, MUTED);
   s += `<rect x="1212" y="44" width="332" height="42" rx="21" fill="rgba(90,216,230,0.13)"/>`;
   s += text(1378, 72, `取得 ${model.fetchedAtLabel}`, 15, TEAL, 700, 'middle');
 
@@ -640,7 +657,10 @@ async function loadBackgroundDataUri(): Promise<string | null> {
 
 export async function renderGenshinProgressCard(input: GenshinProgressCardInput): Promise<Buffer> {
   const model = buildGenshinProgressCardModel(input);
-  const background = await loadBackgroundDataUri();
-  const svg = buildGenshinProgressCardSvg(model, background);
+  const [background, avatar] = await Promise.all([
+    loadBackgroundDataUri(),
+    loadProgressAvatarDataUri(input.avatarUrl),
+  ]);
+  const svg = buildGenshinProgressCardSvg(model, background, avatar);
   return sharp(Buffer.from(svg)).png().toBuffer();
 }
