@@ -383,6 +383,38 @@ export function projectCommunityChannelName(value: unknown): string | null {
   if (trimmed === '' || trimmed.length > 100) return null;
   return trimmed;
 }
+/**
+ * The channel-name lookup source (#1106). The bot's guild
+ * options carry two channel lists: `channels` is the legacy
+ * list and only ever holds text / announcement channels, so
+ * the voice, forum and thread channels the channel
+ * breakdowns and the channel mode do report never resolve
+ * through it. `messageTargets` is the full list (text,
+ * announcement, forum, thread, voice). Resolution prefers
+ * messageTargets and falls back to channels alone for bot
+ * responses that predate the field; an id present in both
+ * takes the messageTargets name. Anything unresolved stays
+ * null — fail-soft, exactly like projectCommunityChannelName
+ * — and the read carrying it never fails over a name.
+ */
+export interface CommunityChannelNameOptions {
+  channels?: ReadonlyArray<{ id: string; name: string }> | null;
+  messageTargets?: ReadonlyArray<{ id: string; name: string }> | null;
+}
+export function buildCommunityChannelNameMap(
+  options: CommunityChannelNameOptions | null | undefined,
+): Map<string, string> {
+  const nameById = new Map<string, string>();
+  for (const channel of options?.channels ?? []) nameById.set(channel.id, channel.name);
+  for (const channel of options?.messageTargets ?? []) nameById.set(channel.id, channel.name);
+  return nameById;
+}
+export function resolveCommunityChannelName(
+  options: CommunityChannelNameOptions | null | undefined,
+  channelId: string,
+): string | null {
+  return projectCommunityChannelName(buildCommunityChannelNameMap(options).get(channelId));
+}
 export function projectCommunityCharUnitsRankingRow(row: {
   discordUserId: unknown;
   totalUnits: unknown;

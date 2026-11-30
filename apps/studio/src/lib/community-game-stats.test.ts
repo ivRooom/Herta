@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import {
   aggregateCommunityGamesOverviewV5,
   authorizeCommunityGameStatsRead,
+  buildCommunityChannelNameMap,
   buildCommunityLeaderboardGameCounts,
   buildCommunityLeaderboardGrowth,
   buildCommunityMatrix,
@@ -55,6 +56,7 @@ import {
   projectCommunityUserGameRow,
   projectCommunityWeekdaySecondsRow,
   projectCommunityWeeklyChampionRow,
+  resolveCommunityChannelName,
   resolveCommunityGame,
   summarizeCommunityPlayDates,
   toCommunityGameSeconds,
@@ -968,6 +970,56 @@ test('channel name projection keeps plausible names and degrades the rest to nul
   assert.equal(projectCommunityChannelName('   '), null);
   assert.equal(projectCommunityChannelName('x'.repeat(101)), null);
   assert.equal(projectCommunityChannelName(42), null);
+});
+test('channel names resolve from messageTargets first and fall back to channels (#1106)', () => {
+  // The legacy `channels` list only ever holds text /
+  // announcement channels; voice and thread channels exist
+  // solely in `messageTargets`.
+  const options = {
+    channels: [
+      { id: '100000000000000001', name: 'general' },
+      { id: '100000000000000002', name: 'legacy-name' },
+    ],
+    messageTargets: [
+      { id: '100000000000000002', name: 'current-name' },
+      { id: '100000000000000003', name: 'vc-lounge' },
+      { id: '100000000000000004', name: 'help-thread' },
+    ],
+  };
+  // Voice / thread channels resolve through messageTargets.
+  assert.equal(resolveCommunityChannelName(options, '100000000000000003'), 'vc-lounge');
+  assert.equal(resolveCommunityChannelName(options, '100000000000000004'), 'help-thread');
+  // An id present in both lists takes the messageTargets name.
+  assert.equal(resolveCommunityChannelName(options, '100000000000000002'), 'current-name');
+  // A channels-only id still resolves through the legacy list.
+  assert.equal(resolveCommunityChannelName(options, '100000000000000001'), 'general');
+  // An unresolved id degrades to null, never an invented label.
+  assert.equal(resolveCommunityChannelName(options, '100000000000000099'), null);
+  const nameById = buildCommunityChannelNameMap(options);
+  assert.equal(nameById.size, 4);
+  assert.equal(nameById.get('100000000000000002'), 'current-name');
+  // A bot response without messageTargets (pre-field) falls
+  // back to channels alone: text resolves, voice does not.
+  const legacyOnly = { channels: options.channels };
+  assert.equal(resolveCommunityChannelName(legacyOnly, '100000000000000001'), 'general');
+  assert.equal(resolveCommunityChannelName(legacyOnly, '100000000000000003'), null);
+  // No options at all (bot unreachable) resolves nothing.
+  assert.equal(resolveCommunityChannelName(null, '100000000000000001'), null);
+  assert.equal(resolveCommunityChannelName(undefined, '100000000000000001'), null);
+  assert.equal(buildCommunityChannelNameMap(null).size, 0);
+});
+test('read route resolves channel names through messageTargets (#1106)', () => {
+  const route = readFileSync(
+    new URL('../app/api/ivrm/community-game-stats/read/route.ts', import.meta.url),
+    'utf8',
+  );
+  // The overview breakdowns build their name map through
+  // the shared helper and the channel mode resolves its
+  // one channel through the resolver; neither reads the
+  // legacy channels list directly any more.
+  assert.ok(route.includes('nameById = buildCommunityChannelNameMap(options);'));
+  assert.ok(route.includes('name = resolveCommunityChannelName(options, channelId);'));
+  assert.ok(!route.includes('options?.channels'));
 });
 test('user totals v4 projection adds messageCharUnits and rejects unknown metrics', () => {
   assert.deepEqual(
