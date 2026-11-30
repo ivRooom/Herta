@@ -5,6 +5,7 @@ import { normalizeActivityRulesConfig } from '@herta/shared';
 import {
   aggregateCommunityGamesOverviewV5,
   authorizeCommunityGameStatsRead,
+  buildCommunityChannelNameMap,
   buildCommunityLeaderboardGameCounts,
   buildCommunityLeaderboardGrowth,
   buildCommunityMatrix,
@@ -56,6 +57,7 @@ import {
   projectCommunityUserGameRow,
   projectCommunityWeekdaySecondsRow,
   projectCommunityWeeklyChampionRow,
+  resolveCommunityChannelName,
   resolveCommunityGame,
   summarizeCommunityPlayDates,
   toCommunityGameDateString,
@@ -336,7 +338,7 @@ async function readOverviewChannels(
     if (voice.length + messages.length > 0) {
       try {
         const options = await getGuildConfigurationOptionsCached(input.guildId);
-        nameById = new Map((options?.channels ?? []).map((channel) => [channel.id, channel.name]));
+        nameById = buildCommunityChannelNameMap(options);
       } catch {
         // Names degrade to null; the section itself stands.
       }
@@ -967,9 +969,7 @@ async function readChannelRanking(
   let name: string | null = null;
   try {
     const options = await getGuildConfigurationOptionsCached(input.guildId);
-    name = projectCommunityChannelName(
-      (options?.channels ?? []).find((channel) => channel.id === channelId)?.name,
-    );
+    name = resolveCommunityChannelName(options, channelId);
   } catch {
     // Names degrade to null; the ranking itself stands.
   }
