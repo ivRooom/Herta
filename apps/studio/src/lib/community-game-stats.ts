@@ -39,11 +39,15 @@ export type CommunityGameStatsMode = 'overview' | 'user' | 'game' | 'channel';
  * games, momentum, user games, game detail): the Discord
  * CDN icon of the game's representative application,
  * resolved on the supply side and null whenever it cannot
- * be resolved (#1095). Signing is unchanged across versions
+ * be resolved (#1095); 9 returns the v8 responses with an
+ * `onlineRanking` added to the overview activity section:
+ * members ranked by `online_seconds` over the range,
+ * paginated like the voice and message rankings (#1107).
+ * Signing is unchanged across versions
  * (the v1 purpose string stays the key-derivation domain
  * separator).
  */
-export type CommunityGameStatsVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+export type CommunityGameStatsVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 export interface CommunityGameStatsInput {
   guildId: string;
   from: string;
@@ -108,6 +112,17 @@ export interface CommunityActivityVoiceRankingItem {
 export interface CommunityActivityMessageRankingItem {
   discordUserId: string;
   totalCount: number;
+}
+/**
+ * v9 overview activity addition (#1107): the online_seconds
+ * ranking. `online_seconds` stays a reference total
+ * (presence time inflates while merely online) — v9 ranks
+ * it only because the consumer asked for the breakdown;
+ * the item shape matches the voice ranking exactly.
+ */
+export interface CommunityActivityOnlineRankingItem {
+  discordUserId: string;
+  totalSeconds: number;
 }
 export interface CommunityActivityUserTotals {
   voiceSeconds: number;
@@ -223,6 +238,15 @@ export function projectCommunityActivityMessageRankingRow(row: {
   return {
     discordUserId: activityUserId(row.discordUserId),
     totalCount: toCommunityGameSeconds(row.totalCount),
+  };
+}
+export function projectCommunityActivityOnlineRankingRow(row: {
+  discordUserId: unknown;
+  totalSeconds: unknown;
+}): CommunityActivityOnlineRankingItem {
+  return {
+    discordUserId: activityUserId(row.discordUserId),
+    totalSeconds: toCommunityGameSeconds(row.totalSeconds),
   };
 }
 function activityMetricTotals(
@@ -382,6 +406,38 @@ export function projectCommunityChannelName(value: unknown): string | null {
   const trimmed = value.trim();
   if (trimmed === '' || trimmed.length > 100) return null;
   return trimmed;
+}
+/**
+ * The channel-name lookup source (#1106). The bot's guild
+ * options carry two channel lists: `channels` is the legacy
+ * list and only ever holds text / announcement channels, so
+ * the voice, forum and thread channels the channel
+ * breakdowns and the channel mode do report never resolve
+ * through it. `messageTargets` is the full list (text,
+ * announcement, forum, thread, voice). Resolution prefers
+ * messageTargets and falls back to channels alone for bot
+ * responses that predate the field; an id present in both
+ * takes the messageTargets name. Anything unresolved stays
+ * null — fail-soft, exactly like projectCommunityChannelName
+ * — and the read carrying it never fails over a name.
+ */
+export interface CommunityChannelNameOptions {
+  channels?: ReadonlyArray<{ id: string; name: string }> | null;
+  messageTargets?: ReadonlyArray<{ id: string; name: string }> | null;
+}
+export function buildCommunityChannelNameMap(
+  options: CommunityChannelNameOptions | null | undefined,
+): Map<string, string> {
+  const nameById = new Map<string, string>();
+  for (const channel of options?.channels ?? []) nameById.set(channel.id, channel.name);
+  for (const channel of options?.messageTargets ?? []) nameById.set(channel.id, channel.name);
+  return nameById;
+}
+export function resolveCommunityChannelName(
+  options: CommunityChannelNameOptions | null | undefined,
+  channelId: string,
+): string | null {
+  return projectCommunityChannelName(buildCommunityChannelNameMap(options).get(channelId));
 }
 export function projectCommunityCharUnitsRankingRow(row: {
   discordUserId: unknown;
@@ -1792,7 +1848,8 @@ export async function authorizeCommunityGameStatsRead(
     version !== 5 &&
     version !== 6 &&
     version !== 7 &&
-    version !== 8
+    version !== 8 &&
+    version !== 9
   )
     return fail(422, 'invalid_request');
   const mode = value.mode === undefined ? 'overview' : value.mode;
@@ -1816,14 +1873,16 @@ export async function authorizeCommunityGameStatsRead(
     // unified identity (S7b), and exactly one of the three
     // selectors must be present. v6 and v7 keep the v5
     // selectors and game shape unchanged; v8 adds only
-    // the detail's iconUrl (#1095).
+    // the detail's iconUrl (#1095), and v9 keeps the v8
+    // shape.
     if (
       version !== 3 &&
       version !== 4 &&
       version !== 5 &&
       version !== 6 &&
       version !== 7 &&
-      version !== 8
+      version !== 8 &&
+      version !== 9
     )
       return fail(422, 'invalid_request');
     if (channelId !== null || channelMetric !== null) return fail(422, 'invalid_request');
@@ -1841,14 +1900,14 @@ export async function authorizeCommunityGameStatsRead(
       return fail(422, 'invalid_request');
     if (
       gameApplicationId !== null &&
-      ((version !== 5 && version !== 6 && version !== 7 && version !== 8) ||
+      ((version !== 5 && version !== 6 && version !== 7 && version !== 8 && version !== 9) ||
         typeof gameApplicationId !== 'string' ||
         !/^\d{17,20}$/.test(gameApplicationId))
     )
       return fail(422, 'invalid_request');
     if (
       gameKey !== null &&
-      ((version !== 5 && version !== 6 && version !== 7 && version !== 8) ||
+      ((version !== 5 && version !== 6 && version !== 7 && version !== 8 && version !== 9) ||
         typeof gameKey !== 'string' ||
         !isCommunityGameKey(gameKey))
     )
@@ -1858,9 +1917,9 @@ export async function authorizeCommunityGameStatsRead(
     // names the one channel and metric to rank, and takes
     // discordUserId as an optional viewer like the game
     // mode. Both selectors must be present; the game
-    // selectors belong to the game mode only. v8 keeps the
-    // mode unchanged (it carries no game identity).
-    if (version !== 7 && version !== 8) return fail(422, 'invalid_request');
+    // selectors belong to the game mode only. v8 and v9
+    // keep the mode unchanged (it carries no game identity).
+    if (version !== 7 && version !== 8 && version !== 9) return fail(422, 'invalid_request');
     if (typeof channelId !== 'string' || !/^\d{17,20}$/.test(channelId))
       return fail(422, 'invalid_request');
     if (

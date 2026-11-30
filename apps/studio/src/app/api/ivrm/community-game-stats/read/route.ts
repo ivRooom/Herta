@@ -5,6 +5,7 @@ import { normalizeActivityRulesConfig } from '@herta/shared';
 import {
   aggregateCommunityGamesOverviewV5,
   authorizeCommunityGameStatsRead,
+  buildCommunityChannelNameMap,
   buildCommunityLeaderboardGameCounts,
   buildCommunityLeaderboardGrowth,
   buildCommunityMatrix,
@@ -25,6 +26,7 @@ import {
   groupCommunityGameRows,
   groupCommunityGameRowsWithRemap,
   projectCommunityActivityMessageRankingRow,
+  projectCommunityActivityOnlineRankingRow,
   projectCommunityActivityTotals,
   projectCommunityActivityUserTotals,
   projectCommunityActivityUserTotalsV4,
@@ -56,11 +58,13 @@ import {
   projectCommunityUserGameRow,
   projectCommunityWeekdaySecondsRow,
   projectCommunityWeeklyChampionRow,
+  resolveCommunityChannelName,
   resolveCommunityGame,
   summarizeCommunityPlayDates,
   toCommunityGameDateString,
   toCommunityGameSeconds,
   type CommunityActivityMessageRankingItem,
+  type CommunityActivityOnlineRankingItem,
   type CommunityActivityTotals,
   type CommunityActivityUserTotals,
   type CommunityActivityUserTotalsV4,
@@ -92,6 +96,9 @@ interface CommunityActivityOverview {
   totals: CommunityActivityTotals;
   voiceRanking: { items: CommunityActivityVoiceRankingItem[]; pagination: ActivityPagination };
   messageRanking: { items: CommunityActivityMessageRankingItem[]; pagination: ActivityPagination };
+  // v9 only (#1107): present exactly when the request
+  // negotiated version 9; v8 and below never carry the key.
+  onlineRanking?: { items: CommunityActivityOnlineRankingItem[]; pagination: ActivityPagination };
 }
 /**
  * Leaver exclusion (#1091, 案B): the bot keeps a current
@@ -132,7 +139,9 @@ async function readCurrentMemberIds(guildId: string): Promise<ReadonlySet<string
  * the BigInt value column carries ::bigint — an uncast SUM
  * returns PG numeric, which Prisma hands back as a Decimal
  * the projections reject (#1004) — and every range bound
- * carries ::date (#999).
+ * carries ::date (#999). Version 9 adds the
+ * online_seconds ranking on top, read only for v9
+ * requests so older versions never carry the key (#1107).
  */
 async function readOverviewActivity(
   input: CommunityGameStatsInput,
@@ -193,6 +202,47 @@ async function readOverviewActivity(
             OR user_id IN (SELECT user_id FROM community_guild_members
                 WHERE guild_id = ${input.guildId}))
         GROUP BY user_id) ranked_users`;
+    // v9 (#1107): the online_seconds ranking, read only
+    // when the request negotiated version 9 so v8 and
+    // below pay nothing for it. Same shape as the voice
+    // ranking: membership predicate, value desc / user_id
+    // asc, limit/offset plus the grouped total count.
+    let onlineRanking: CommunityActivityOverview['onlineRanking'];
+    if (input.version >= 9) {
+      const onlineRows = await prisma.$queryRaw<
+        Array<{ discordUserId: string; totalSeconds: bigint }>
+      >`SELECT user_id AS "discordUserId", SUM(value)::bigint AS "totalSeconds"
+        FROM community_activity_daily
+        WHERE guild_id = ${input.guildId} AND metric = 'online_seconds'
+          AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+          AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+                WHERE guild_id = ${input.guildId})
+            OR user_id IN (SELECT user_id FROM community_guild_members
+                WHERE guild_id = ${input.guildId}))
+        GROUP BY user_id
+        ORDER BY SUM(value) DESC, user_id ASC
+        LIMIT ${input.limit} OFFSET ${input.offset}`;
+      const onlineCounts = await prisma.$queryRaw<Array<{ total: number }>>`
+        SELECT COUNT(*)::int AS total FROM (
+          SELECT user_id FROM community_activity_daily
+          WHERE guild_id = ${input.guildId} AND metric = 'online_seconds'
+            AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+            AND (NOT EXISTS (SELECT 1 FROM community_guild_membership_syncs
+                  WHERE guild_id = ${input.guildId})
+              OR user_id IN (SELECT user_id FROM community_guild_members
+                  WHERE guild_id = ${input.guildId}))
+          GROUP BY user_id) ranked_users`;
+      const onlineTotal = onlineCounts[0]?.total ?? 0;
+      onlineRanking = {
+        items: onlineRows.map((row) => projectCommunityActivityOnlineRankingRow(row)),
+        pagination: {
+          limit: input.limit,
+          offset: input.offset,
+          total: onlineTotal,
+          hasNext: input.offset + onlineRows.length < onlineTotal,
+        },
+      };
+    }
     const voiceTotal = voiceCounts[0]?.total ?? 0;
     const messageTotal = messageCounts[0]?.total ?? 0;
     return {
@@ -215,6 +265,7 @@ async function readOverviewActivity(
           hasNext: input.offset + messageRows.length < messageTotal,
         },
       },
+      ...(onlineRanking ? { onlineRanking } : {}),
     };
   } catch (error) {
     console.error('community_activity_read_failed', error);
@@ -336,7 +387,7 @@ async function readOverviewChannels(
     if (voice.length + messages.length > 0) {
       try {
         const options = await getGuildConfigurationOptionsCached(input.guildId);
-        nameById = new Map((options?.channels ?? []).map((channel) => [channel.id, channel.name]));
+        nameById = buildCommunityChannelNameMap(options);
       } catch {
         // Names degrade to null; the section itself stands.
       }
@@ -967,9 +1018,7 @@ async function readChannelRanking(
   let name: string | null = null;
   try {
     const options = await getGuildConfigurationOptionsCached(input.guildId);
-    name = projectCommunityChannelName(
-      (options?.channels ?? []).find((channel) => channel.id === channelId)?.name,
-    );
+    name = resolveCommunityChannelName(options, channelId);
   } catch {
     // Names degrade to null; the ranking itself stands.
   }
