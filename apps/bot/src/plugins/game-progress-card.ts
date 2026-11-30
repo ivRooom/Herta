@@ -2,17 +2,18 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { formatPercent } from './game-accounts-core.js';
-import type { HoyolabProgressSnapshot } from './game-accounts-ivrm.js';
+import type { HoyolabEndgameEntry, HoyolabProgressSnapshot } from './game-accounts-ivrm.js';
 
 /**
  * Genshin progress image card (#1010): renders the stored HoYoLAB
  * progress snapshot as a 1600x900 PNG in the same sharp style as the
  * other bot cards, replacing the text embed for `/game progress`
  * (genshin only). The layout follows the approved mock (ナド・クライ風
- * 「霜月の祠」背景): overall-exploration donut, six summary tiles,
- * exploration bars sorted high to low, 0% areas folded into chips and
- * a stacked chest bar. The plugin falls back to the text embed when
- * rendering throws, so every failure here is safe.
+ * 「霜月の祠」背景): overall-exploration donut, six summary tiles, an
+ * endgame band with the three Genshin modes side by side (G3),
+ * exploration bars sorted high to low in three columns, 0% areas
+ * folded into chips and a stacked chest bar. The plugin falls back to
+ * the text embed when rendering throws, so every failure here is safe.
  */
 
 export const GENSHIN_PROGRESS_CARD_WIDTH = 1600;
@@ -35,7 +36,7 @@ const PINK = '#ff8fb3';
 const SURFACE = 'rgba(13,18,30,0.80)';
 const LINE = 'rgba(255,255,255,0.16)';
 
-/** Bars fit two columns of 8 + 7 rows; lower positives beyond that are counted, not drawn. */
+/** Bars fit three columns of 5 rows; lower positives beyond that are counted, not drawn. */
 const MAX_AREA_BARS = 15;
 
 export interface GenshinProgressCardInput {
@@ -57,9 +58,24 @@ export interface GenshinProgressChestSegment {
   color: string;
 }
 
+export interface GenshinEndgameCardModel {
+  kind: 'spiral_abyss' | 'imaginarium_theater' | 'stygian_onslaught';
+  name: string;
+  englishName: string;
+  kanji: string;
+  /** Accent color, already swapped for the gray no-data tone when hasData is false. */
+  accent: string;
+  /** Primary metric line (G1 embed wording, first parts), or 未挑戦. */
+  value: string;
+  /** Secondary detail line (G1 embed wording, remaining parts). */
+  detail: string;
+  hasData: boolean;
+}
+
 export interface GenshinProgressCardModel {
   playerLine: string;
   fetchedAtLabel: string;
+  endgame: GenshinEndgameCardModel[];
   /** Mean of the measured areas, or null when nothing was measured. */
   overallPercent: number | null;
   measuredAreaCount: number;
@@ -132,6 +148,120 @@ function buildTiles(snapshot: HoyolabProgressSnapshot): GenshinProgressCardModel
   ];
 }
 
+const NO_DATA_ACCENT = '#5a6274';
+
+/** 幻想シアターの難易度名 (HoYoLAB の difficulty_id 1-5)。G1 の Embed 定義と同一。 */
+const THEATER_DIFFICULTY_LABELS: Record<number, string> = {
+  1: '簡単',
+  2: '普通',
+  3: 'ハード',
+  4: '幻想',
+  5: 'アルカナ',
+};
+
+/** G1 の Embed (formatClearSeconds) と同じ m:ss 表記。 */
+function formatClearSeconds(totalSeconds: number): string {
+  const seconds = Math.max(0, Math.floor(totalSeconds));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+const GENSHIN_ENDGAME_DEFS: ReadonlyArray<{
+  kind: GenshinEndgameCardModel['kind'];
+  name: string;
+  englishName: string;
+  kanji: string;
+  accent: string;
+}> = [
+  {
+    kind: 'spiral_abyss',
+    name: '深境螺旋',
+    englishName: 'Spiral Abyss',
+    kanji: '螺',
+    accent: PURPLE,
+  },
+  {
+    kind: 'imaginarium_theater',
+    name: '幻想シアター',
+    englishName: 'Imaginarium Theater',
+    kanji: '幻',
+    accent: PINK,
+  },
+  {
+    kind: 'stygian_onslaught',
+    name: '幽境の激戦',
+    englishName: 'Stygian Onslaught',
+    kanji: '幽',
+    accent: TEAL,
+  },
+];
+
+/**
+ * Endgame band cards (G3). The wording mirrors the G1 text embed
+ * (formatGenshinEndgameValue) split into a primary line and a detail
+ * line; modes without an attempt this schedule (hasData=false, or no
+ * entry at all) render grayed as 未挑戦, the Star Rail / ZZZ convention.
+ */
+function buildEndgameCard(
+  def: (typeof GENSHIN_ENDGAME_DEFS)[number],
+  entry: HoyolabEndgameEntry | undefined,
+): GenshinEndgameCardModel {
+  const base = {
+    kind: def.kind,
+    name: def.name,
+    englishName: def.englishName,
+    kanji: def.kanji,
+  };
+  if (!entry || entry.hasData !== true) {
+    return {
+      ...base,
+      accent: NO_DATA_ACCENT,
+      value: '未挑戦',
+      detail: '今期の記録はまだありません',
+      hasData: false,
+    };
+  }
+  let valueParts: string[] = [];
+  let detailParts: string[] = [];
+  if (def.kind === 'spiral_abyss') {
+    valueParts = [`到達 ${entry.maxFloor ?? '—'}`];
+    detailParts = [`獲得スター ★ ${entry.totalStars ?? 0} / 36`];
+  } else if (def.kind === 'imaginarium_theater') {
+    if (entry.maxRoundId != null) valueParts.push(`第${entry.maxRoundId}幕`);
+    if (entry.medalNum != null) valueParts.push(`メダル ${formatCount(entry.medalNum)}`);
+    if (entry.difficultyId != null) {
+      detailParts.push(
+        `難易度 ${THEATER_DIFFICULTY_LABELS[entry.difficultyId] ?? entry.difficultyId}`,
+      );
+    }
+    if (entry.heraldry != null) detailParts.push(`紋章 ${formatCount(entry.heraldry)}`);
+  } else {
+    if (entry.bestDifficulty != null) valueParts.push(`難易度 ${entry.bestDifficulty}`);
+    if (entry.bestSeconds != null) {
+      detailParts.push(`ベストタイム ${formatClearSeconds(entry.bestSeconds)}`);
+    }
+  }
+  if (valueParts.length === 0) {
+    valueParts = detailParts.length > 0 ? detailParts : ['記録あり'];
+    detailParts = [];
+  }
+  return {
+    ...base,
+    accent: def.accent,
+    value: valueParts.join(' ・ '),
+    detail: detailParts.join(' ・ '),
+    hasData: true,
+  };
+}
+
+function buildEndgameCards(snapshot: HoyolabProgressSnapshot): GenshinEndgameCardModel[] {
+  return GENSHIN_ENDGAME_DEFS.map((def) =>
+    buildEndgameCard(
+      def,
+      snapshot.endgame.find((entry) => entry.kind === def.kind),
+    ),
+  );
+}
+
 export function buildGenshinProgressCardModel(
   input: GenshinProgressCardInput,
 ): GenshinProgressCardModel {
@@ -181,6 +311,7 @@ export function buildGenshinProgressCardModel(
   return {
     playerLine: playerParts.join(' ・ '),
     fetchedAtLabel: input.fetchedAtLabel,
+    endgame: buildEndgameCards(snapshot),
     overallPercent,
     measuredAreaCount: measured.length,
     bars,
@@ -279,13 +410,13 @@ function text(
   return `<text x="${x}" y="${y}" font-family="${FONT_STACK}" font-size="${size}" fill="${fill}" font-weight="${weight}" text-anchor="${anchor}">${escapeXml(value)}</text>`;
 }
 
-function bar(x: number, y: number, width: number, percent: number): string {
+function bar(x: number, y: number, width: number, percent: number, height = 10): string {
   const color = barColor(percent);
   const filled = percent > 0 ? Math.max(10, (width * Math.min(100, percent)) / 100) : 0;
   return (
-    `<rect x="${x}" y="${y}" width="${width}" height="10" rx="5" fill="rgba(255,255,255,0.10)"/>` +
+    `<rect x="${x}" y="${y}" width="${width}" height="${height}" rx="5" fill="rgba(255,255,255,0.10)"/>` +
     (filled > 0
-      ? `<rect x="${x}" y="${y}" width="${filled}" height="10" rx="5" fill="${color}"/>`
+      ? `<rect x="${x}" y="${y}" width="${filled}" height="${height}" rx="5" fill="${color}"/>`
       : '')
   );
 }
@@ -316,12 +447,12 @@ export function buildGenshinProgressCardSvg(
   s += `<rect x="1212" y="44" width="332" height="42" rx="21" fill="rgba(90,216,230,0.13)"/>`;
   s += text(1378, 72, `取得 ${model.fetchedAtLabel}`, 15, TEAL, 700, 'middle');
 
-  // Overall donut
+  // Overall donut (G3: slightly shrunk to make room for the endgame band)
   const cx = 148;
-  const cy = 252;
-  const r = 74;
+  const cy = 238;
+  const r = 80;
   const circ = 2 * Math.PI * r;
-  s += `<circle cx="${cx}" cy="${cy}" r="94" fill="rgba(13,18,30,0.55)"/>`;
+  s += `<circle cx="${cx}" cy="${cy}" r="92" fill="rgba(13,18,30,0.55)"/>`;
   s += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="rgba(255,255,255,0.10)" stroke-width="20"/>`;
   if (model.overallPercent !== null) {
     const ratio = Math.min(1, Math.max(0, model.overallPercent / 100));
@@ -333,7 +464,7 @@ export function buildGenshinProgressCardSvg(
   s += text(cx, cy + 32, '総合探索度', 13, SUBTLE, 400, 'middle');
   s += text(
     cx,
-    366,
+    350,
     model.overallPercent !== null ? `全${model.measuredAreaCount}エリア平均` : '計測データなし',
     13,
     SUBTLE,
@@ -341,54 +472,72 @@ export function buildGenshinProgressCardSvg(
     'middle',
   );
 
-  // Summary tiles (2 rows x 3)
+  // Summary tiles (2 rows x 3; G3: height 96 -> 92, pitch 112 -> 104)
   model.tiles.forEach((tile, i) => {
     const x = 268 + (i % 3) * 428;
-    const y = 140 + Math.floor(i / 3) * 112;
-    s += `<rect x="${x}" y="${y}" width="404" height="96" rx="16" fill="${SURFACE}" stroke="${LINE}"/>`;
-    s += text(x + 22, y + 34, tile.label, 14, SUBTLE);
-    s += text(x + 22, y + 74, tile.value, 26, FG, 800);
+    const y = 140 + Math.floor(i / 3) * 104;
+    s += `<rect x="${x}" y="${y}" width="404" height="92" rx="16" fill="${SURFACE}" stroke="${LINE}"/>`;
+    s += text(x + 22, y + 30, tile.label, 14, SUBTLE);
+    s += text(x + 22, y + 70, tile.value, 25, FG, 800);
   });
 
-  // Exploration bars (two columns, high to low)
-  s += `<rect x="40" y="388" width="1520" height="352" rx="18" fill="rgba(13,18,30,0.55)"/>`;
-  s += text(56, 416, 'エリア別探索度', 22, FG, 800);
+  // Endgame band (three modes side by side) — G3
+  s += `<rect x="40" y="368" width="1520" height="184" rx="18" fill="rgba(13,18,30,0.55)"/>`;
+  s += text(56, 396, 'エンドコンテンツ', 22, FG, 800);
+  s += text(266, 396, '深境螺旋 ・ 幻想シアター ・ 幽境の激戦', 14, SUBTLE);
+  model.endgame.forEach((card, i) => {
+    const x = 56 + i * 502;
+    const y = 414;
+    const w = 482;
+    const h = 122;
+    s += `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="16" fill="${SURFACE}" stroke="${LINE}"/>`;
+    s += text(x + w - 24, y + h - 16, card.kanji, 84, 'rgba(255,255,255,0.05)', 800, 'end');
+    s += `<circle cx="${x + 36}" cy="${y + 34}" r="9" fill="${card.accent}"/>`;
+    s += text(x + 56, y + 42, card.name, 19, card.hasData ? FG : MUTED, 800);
+    s += text(x + w - 24, y + 40, card.englishName, 11, SUBTLE, 400, 'end');
+    s += text(x + 24, y + 92, card.value, 30, card.hasData ? FG : SUBTLE, 800);
+    if (card.detail) s += text(x + 24, y + 114, card.detail, 13, MUTED);
+  });
+
+  // Exploration bars (G3: three columns of 5 rows, high to low)
+  s += `<rect x="40" y="568" width="1520" height="204" rx="18" fill="rgba(13,18,30,0.55)"/>`;
+  s += text(56, 596, 'エリア別探索度', 22, FG, 800);
   s += text(
     266,
-    416,
+    596,
     model.omittedBarCount > 0
       ? `高い順 ・ ほか ${model.omittedBarCount} エリアは省略`
       : '高い順 ・ 0%は下段にまとめて表示',
     14,
     SUBTLE,
   );
-  const colW = 720;
-  const rowH = 38;
+  const colW = 480;
+  const rowH = 31;
   model.bars.forEach((area, i) => {
-    const col = i < 8 ? 0 : 1;
-    const idx = col === 0 ? i : i - 8;
-    const x = 56 + col * (colW + 32);
-    const y = 434 + idx * rowH;
+    const col = Math.floor(i / 5);
+    const idx = i % 5;
+    const x = 56 + col * (colW + 24);
+    const y = 612 + idx * rowH;
     const icon = areaIcon(area.name);
     if (icon) s += areaBadgeSvg(area.name, x + 11, y + 8, 11);
     s += text(
       icon ? x + 30 : x,
-      y + 16,
-      truncateChars(area.name, icon ? 18 : 20),
-      16,
+      y + 15,
+      truncateChars(area.name, icon ? 16 : 18),
+      15,
       MUTED,
       area.percent >= 99 ? 800 : 400,
     );
     s += text(
       x + colW,
-      y + 16,
+      y + 15,
       `${formatPercent(area.percent)}%`,
-      16,
+      15,
       area.percent >= 99 ? GOLD : FG,
       800,
       'end',
     );
-    s += bar(x, y + 24, colW, area.percent);
+    s += bar(x, y + 21, colW, area.percent, 9);
   });
   if (model.bars.length === 0) {
     // Areas measured at 0% are not "not measured yet": they are folded into
@@ -396,7 +545,7 @@ export function buildGenshinProgressCardSvg(
     // nothing was measured at all.
     s += text(
       56,
-      470,
+      648,
       model.measuredAreaCount === 0
         ? '計測済みのエリアはまだありません'
         : '計測済みのエリアはすべて 0% です',
@@ -407,7 +556,7 @@ export function buildGenshinProgressCardSvg(
 
   // Untouched chips (left half of the bottom row)
   if (model.untouched.length > 0) {
-    s += text(56, 788, model.untouchedLabel, 15, SUBTLE, 700);
+    s += text(56, 814, model.untouchedLabel, 15, SUBTLE, 700);
     const labelWidth = Array.from(model.untouchedLabel).reduce(
       (width, char) => width + (char.charCodeAt(0) > 255 ? 16 : 9),
       0,
@@ -420,13 +569,13 @@ export function buildGenshinProgressCardSvg(
       const remaining = model.untouched.length - shown;
       const reserve = remaining > 1 ? chipWidth(`+${remaining - 1}`) + 12 : 0;
       if (chipX + w > chipLimit - reserve) break;
-      s += `<rect x="${chipX}" y="766" width="${w}" height="34" rx="17" fill="rgba(13,18,30,0.80)" stroke="${LINE}"/>`;
+      s += `<rect x="${chipX}" y="792" width="${w}" height="34" rx="17" fill="rgba(13,18,30,0.80)" stroke="${LINE}"/>`;
       const icon = areaIcon(name);
       if (icon) {
-        s += areaBadgeSvg(name, chipX + 16, 783, 9);
-        s += text(chipX + 27 + (w - 27) / 2, 789, name, 14, MUTED, 400, 'middle');
+        s += areaBadgeSvg(name, chipX + 16, 809, 9);
+        s += text(chipX + 27 + (w - 27) / 2, 815, name, 14, MUTED, 400, 'middle');
       } else {
-        s += text(chipX + w / 2, 789, name, 14, MUTED, 400, 'middle');
+        s += text(chipX + w / 2, 815, name, 14, MUTED, 400, 'middle');
       }
       chipX += w + 8;
       shown += 1;
@@ -435,8 +584,8 @@ export function buildGenshinProgressCardSvg(
     if (hidden > 0) {
       const label = `+${hidden}`;
       const w = chipWidth(label);
-      s += `<rect x="${chipX}" y="766" width="${w}" height="34" rx="17" fill="rgba(13,18,30,0.80)" stroke="${LINE}"/>`;
-      s += text(chipX + w / 2, 789, label, 14, MUTED, 400, 'middle');
+      s += `<rect x="${chipX}" y="792" width="${w}" height="34" rx="17" fill="rgba(13,18,30,0.80)" stroke="${LINE}"/>`;
+      s += text(chipX + w / 2, 815, label, 14, MUTED, 400, 'middle');
     }
   }
 
@@ -444,7 +593,7 @@ export function buildGenshinProgressCardSvg(
   const chX = 808;
   const chW = 720;
   if (model.chestTotal !== null) {
-    s += text(chX, 764, `宝箱 合計 ${formatCount(model.chestTotal)}`, 15, FG, 800);
+    s += text(chX, 790, `宝箱 合計 ${formatCount(model.chestTotal)}`, 15, FG, 800);
     if (model.chestSegments.length > 0) {
       // The per-type counts are independent stats and can add up to more
       // than the reported total; normalize against the larger of the two
@@ -455,22 +604,22 @@ export function buildGenshinProgressCardSvg(
       for (const segment of model.chestSegments) {
         const w = (chW * segment.count) / denominator;
         if (w > 0) {
-          s += `<rect x="${segX}" y="776" width="${Math.max(w - 3, 4)}" height="18" rx="6" fill="${segment.color}"/>`;
+          s += `<rect x="${segX}" y="800" width="${Math.max(w - 3, 4)}" height="18" rx="6" fill="${segment.color}"/>`;
         }
         segX += w;
       }
       let legX = chX;
       for (const segment of model.chestSegments) {
-        s += `<circle cx="${legX + 7}" cy="822" r="7" fill="${segment.color}"/>`;
-        s += text(legX + 20, 828, `${segment.shortLabel} ${formatCount(segment.count)}`, 14, MUTED);
+        s += `<circle cx="${legX + 7}" cy="840" r="7" fill="${segment.color}"/>`;
+        s += text(legX + 20, 846, `${segment.shortLabel} ${formatCount(segment.count)}`, 14, MUTED);
         legX += 144;
       }
     }
   } else {
-    s += text(chX, 764, '宝箱 データなし', 15, SUBTLE, 700);
+    s += text(chX, 790, '宝箱 データなし', 15, SUBTLE, 700);
   }
 
-  s += text(56, 852, 'game progress ・ Herta', 13, SUBTLE);
+  s += text(56, 874, 'game progress ・ Herta', 13, SUBTLE);
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${s}</svg>`;
 }
 
