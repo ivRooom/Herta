@@ -19,6 +19,9 @@ import { Pool } from 'pg';
  * 受け皿で、outbox には route='web' / status='delivered' で積まれる
  * ため、この Worker の claim 対象にはならない。route が NULL の行
  * (振り分け導入前の旧行) は claim 時に定義の rank と設定で判定する。
+ * 設定が 'none' (ivrm-web #2349 / Herta #1110、全部 Web 通知) の間は
+ * 全ランクが Web 行きで、route='discord' の既存行も含め claim 対象は
+ * 0件になる。
  * 判定に必要な列・テーブルが無い環境 (migration 0057 未適用) では
  * claim クエリ自体が失敗し、cycle は何も送らずに終わる (fail-closed)。
  *
@@ -167,15 +170,23 @@ export const ACHIEVEMENT_RANK_ORDER: Record<string, number> = {
  * 設定行も platinum へ付け替える)。 */
 export const DEFAULT_DISCORD_MIN_RANK = 'platinum';
 
+/** Discord 通知を無効化する設定値 (ivrm-web #2349 / Herta #1110)。
+ * discord_min_rank がこの値の間は全ランクが Web 通知ボックス行きで、
+ * Discord へは一切送らない。ランク名ではないため
+ * ACHIEVEMENT_RANK_ORDER には含めない。 */
+export const DISCORD_MIN_RANK_NONE = 'none';
+
 /**
  * そのランクの解除を Discord へ送るか。未知のランクは送らない
- * (fail-quiet)。minRank が未知・未設定なら既定の platinum とみなす。
+ * (fail-quiet)。minRank が 'none' なら全ランクを送らない。minRank が
+ * それ以外の未知・未設定なら既定の platinum とみなす。
  * claim クエリ内の CASE 式はこの関数と一致させること。
  */
 export function isDiscordRoutedRank(
   rank: string | null | undefined,
   minRank: string | null | undefined,
 ): boolean {
+  if (minRank === DISCORD_MIN_RANK_NONE) return false;
   const rankOrder = rank != null ? ACHIEVEMENT_RANK_ORDER[rank] : undefined;
   if (rankOrder === undefined) return false;
   const minOrder =
@@ -501,6 +512,10 @@ export function createAchievementNotificationStore(
       // (beginner は -1、未知ランクは beginner より下の -2 = 常に web 行き
       // で isDiscordRoutedRank の fail-quiet と一致、未知の最低ランクは
       // platinum 扱い)。
+      // 設定が 'none' (#1110) の間は isDiscordRoutedRank が全ランクで
+      // false になるのと一致させ、route='discord' の既存行も含め
+      // <> 'none' ガードで全行を弾く。そのため最低ランク CASE の
+      // ELSE (platinum 扱い) は 'none' 以外の未知値だけに効く。
       const result = await pool.query<{
         id: string;
         user_id: string;
@@ -514,6 +529,7 @@ export function createAchievementNotificationStore(
            JOIN ivrm_api.achievement_definitions d ON d.id = o.achievement_id
            LEFT JOIN ivrm_api.achievement_notification_settings s ON s.id = 'default'
           WHERE o.status = 'pending'
+            AND COALESCE(s.discord_min_rank, 'platinum') <> 'none'
             AND COALESCE(
                   o.route,
                   CASE WHEN
