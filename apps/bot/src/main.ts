@@ -32,6 +32,7 @@ import {
 } from './plugins/valorant-portal-server.js';
 import { createValorantPortalDiscordPort } from './plugins/valorant.js';
 import { createValorantPortalOperations } from './plugins/valorant-portal-operations.js';
+import { createValorantPortalWerewolfOperations } from './plugins/valorant-portal-werewolf.js';
 import { HertaHealthService } from './health/service.js';
 import { RuleProductionRuntime } from './rules/runtime.js';
 import { createPrismaRuleRuntimeStore } from './rules/store.js';
@@ -131,6 +132,12 @@ async function startValorantPortalApi(): Promise<void> {
   }
   const guildId = valorantPortalConfig.guildId;
   const portalPrisma = getPrismaClient();
+  // Discord port は通常操作系と人狼操作系 (S6-W-H) で共有する
+  const portalDiscordPort = createValorantPortalDiscordPort(
+    bot.getValorantPortalDiscordClient(),
+    portalPrisma,
+    logger,
+  );
   valorantPortalServer = await startValorantPortalApiServer({
     config: valorantPortalConfig,
     secret: valorantPortalConfig.secret,
@@ -150,11 +157,15 @@ async function startValorantPortalApi(): Promise<void> {
         prisma: portalPrisma,
         guildId,
         logger,
-        discord: createValorantPortalDiscordPort(
-          bot.getValorantPortalDiscordClient(),
-          portalPrisma,
-          logger,
-        ),
+        discord: portalDiscordPort,
+      }),
+      // S6-W-H: 人狼操作系の実体
+      werewolf: createValorantPortalWerewolfOperations({
+        prisma: portalPrisma,
+        guildId,
+        logger,
+        discord: portalDiscordPort,
+        resolveDisplayNames: (userIds) => bot.resolveValorantPortalDisplayNames(guildId, userIds),
       }),
       actions: {
         findSessionIdByIdempotencyKey: async (key) => {

@@ -36,8 +36,10 @@ import type {
  * Embed 投稿だけが失敗時に操作自体を失敗させる (投稿できない募集行を
  * 残さない、S6-PLAN §3.6)。それ以外の反映は fail-soft で、DB が正本。
  *
- * 人狼 (WEREWOLF) セッションは S6-W までポータル操作の対象外とし、
- * 存在を伏せるため `missing` として扱う。
+ * 人狼 (WEREWOLF) セッションのゲーム操作は S6-W-H の専用 operations
+ * (valorant-portal-werewolf.ts) が担う。こちらでは作成 (mode=WEREWOLF)
+ * と募集フェーズの join / leave / manage / cancel のみを人狼部屋にも
+ * 開き、troll-off / draw / reroll は引き続き対象外 (`missing`) とする。
  */
 
 export interface ValorantPortalOperationsDeps {
@@ -69,14 +71,28 @@ export function createValorantPortalOperations(
     return { plugin, config: normalizeValorantConfig(plugin?.config) };
   }
 
-  /** 人狼は対象外。対象外・不存在はどちらも null (呼び出し側は missing) */
-  async function loadPortalSession(sessionId: string): Promise<ValorantSessionSnapshot | null> {
+  /**
+   * 対象外・不存在はどちらも null (呼び出し側は missing)。人狼部屋は
+   * 募集フェーズの操作 (join / leave / manage / cancel) のときだけ
+   * allowWerewolf で開く
+   */
+  async function loadPortalSession(
+    sessionId: string,
+    allowWerewolf = false,
+  ): Promise<ValorantSessionSnapshot | null> {
     const session = await getValorantSession(prisma, guildId, sessionId);
-    if (!session || session.mode === 'WEREWOLF') return null;
+    if (!session) return null;
+    if (session.mode === 'WEREWOLF' && !allowWerewolf) return null;
     return session;
   }
 
   async function syncAfterMutation(session: ValorantSessionSnapshot): Promise<void> {
+    // 人狼部屋は状態連動 sync を使う (通常 sync の殻ビルダーは開始後の
+    // 表示を壊すため。募集フェーズでもこちらで問題ない)
+    if (session.mode === 'WEREWOLF') {
+      await deps.discord.syncWerewolf(session).catch(() => false);
+      return;
+    }
     await deps.discord.syncRecruitment(session).catch(() => false);
   }
 
@@ -84,19 +100,28 @@ export function createValorantPortalOperations(
     async createSession(actor, input: ValorantPortalCreateInput) {
       const { plugin, config } = await loadConfig();
       if (!plugin?.enabled || !config.enabled) return { status: 'unavailable' };
+      const isWerewolf = input.mode === 'WEREWOLF';
+      // 人狼部屋の作成は Guild 設定 `trollWerewolfEnabled` が正本。
+      // OFF の間は fail-closed (専用ルートと同じ werewolf_disabled)
+      if (isWerewolf && !config.werewolfEnabled) return { status: 'werewolf_disabled' };
       const expiresAt = new Date(Date.now() + config.sessionDurationMinutes * 60_000);
       const created = await createValorantSession(prisma, {
         guildId,
         channelId: input.channelId,
         creatorId: actor.userId,
         mode: input.mode,
-        mapId: input.mapId,
+        // 人狼部屋にマップ・縛りオフは無い (Discord 作成と同じ意味論)
+        mapId: isWerewolf ? null : input.mapId,
         voiceChannelId: input.voiceChannelId,
         vcAutoJoin: input.vcAutoJoin,
         maxParticipants: config.maxParticipants,
         expiresAt,
-        rulesVersion: input.mode === 'TACTICAL' ? VALORANT_COMPOSITION_VERSION : 'fisher-yates-v1',
-        trollOffUserIds: input.trollOff ? [actor.userId] : [],
+        rulesVersion: isWerewolf
+          ? 'werewolf-v1'
+          : input.mode === 'TACTICAL'
+            ? VALORANT_COMPOSITION_VERSION
+            : 'fisher-yates-v1',
+        trollOffUserIds: !isWerewolf && input.trollOff ? [actor.userId] : [],
       });
       let session = created as unknown as ValorantSessionSnapshot;
       let messageId: string;
@@ -137,7 +162,7 @@ export function createValorantPortalOperations(
     },
 
     async joinSession(actor, sessionId) {
-      if (!(await loadPortalSession(sessionId))) return { status: 'missing' };
+      if (!(await loadPortalSession(sessionId, true))) return { status: 'missing' };
       const outcome = toOutcome(
         await mutateValorantSession(prisma, {
           guildId,
@@ -152,7 +177,7 @@ export function createValorantPortalOperations(
     },
 
     async leaveSession(actor, sessionId) {
-      if (!(await loadPortalSession(sessionId))) return { status: 'missing' };
+      if (!(await loadPortalSession(sessionId, true))) return { status: 'missing' };
       const outcome = toOutcome(
         await mutateValorantSession(prisma, {
           guildId,
@@ -182,7 +207,7 @@ export function createValorantPortalOperations(
     },
 
     async manageParticipants(actor, sessionId, action, targetUserId) {
-      if (!(await loadPortalSession(sessionId))) return { status: 'missing' };
+      if (!(await loadPortalSession(sessionId, true))) return { status: 'missing' };
       const outcome = toOutcome(
         await manageValorantParticipants(prisma, {
           guildId,
@@ -262,7 +287,7 @@ export function createValorantPortalOperations(
     },
 
     async cancelSession(actor, sessionId) {
-      if (!(await loadPortalSession(sessionId))) return { status: 'missing' };
+      if (!(await loadPortalSession(sessionId, true))) return { status: 'missing' };
       const outcome = toOutcome(
         await mutateValorantSession(prisma, {
           guildId,

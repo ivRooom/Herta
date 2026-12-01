@@ -205,11 +205,10 @@ describe('valorant portal mutations (S6-H2)', () => {
     expect(harness.calls.filter((call) => call === 'create')).toHaveLength(1);
   });
 
-  it('rejects invalid create input (bad map, werewolf mode, bad channel)', async () => {
+  it('rejects invalid create input (bad map, bad channel)', async () => {
     const harness = createHarness([], members);
     for (const body of [
       { channelId: '567890123456789012', mapId: 'NotAMap' },
-      { channelId: '567890123456789012', mode: 'WEREWOLF' },
       { channelId: 'not-a-channel' },
     ]) {
       const response = await handleValorantPortalRequest(
@@ -220,6 +219,28 @@ describe('valorant portal mutations (S6-H2)', () => {
       expect(response.httpStatus).toBe(400);
     }
     expect(harness.calls).toHaveLength(0);
+  });
+
+  it('accepts werewolf creation without a map and rejects it with one (S6-W-H)', async () => {
+    const harness = createHarness([], members);
+    const created = await handleValorantPortalRequest(harness.deps, `${PREFIX}/sessions/create`, {
+      actorDiscordUserId: ACTOR_ID,
+      channelId: '567890123456789012',
+      idempotencyKey: 'create-key-0004',
+      mode: 'WEREWOLF',
+    });
+    expect(created.httpStatus).toBe(200);
+    expect(harness.calls).toEqual(['create']);
+
+    const withMap = await handleValorantPortalRequest(harness.deps, `${PREFIX}/sessions/create`, {
+      actorDiscordUserId: ACTOR_ID,
+      channelId: '567890123456789012',
+      idempotencyKey: 'create-key-0005',
+      mode: 'WEREWOLF',
+      mapId: 'Ascent',
+    });
+    expect(withMap.httpStatus).toBe(400);
+    expect(harness.calls).toEqual(['create']);
   });
 
   it('joins and records the action with source handled by the store wiring', async () => {
@@ -271,9 +292,20 @@ describe('valorant portal mutations (S6-H2)', () => {
     expect(harness.records).toHaveLength(0);
   });
 
-  it('hides werewolf sessions from every mutation route', async () => {
+  it('opens recruiting-phase mutations to werewolf rooms but keeps game actions hidden (S6-W-H)', async () => {
     const harness = createHarness([sessionRow({ mode: 'WEREWOLF' })], members);
-    for (const route of ['join', 'leave', 'troll-off', 'draw', 'cancel']) {
+    // 募集フェーズの join / leave / cancel は人狼部屋にも開く
+    for (const route of ['join', 'leave', 'cancel']) {
+      const response = await handleValorantPortalRequest(
+        harness.deps,
+        `${PREFIX}/sessions/${route}`,
+        { actorDiscordUserId: ACTOR_ID, sessionId: 'session-1' },
+      );
+      expect(response.httpStatus).toBe(200);
+    }
+    expect(harness.calls).toEqual(['join', 'leave', 'cancel']);
+    // troll-off / draw / reroll は人狼部屋では存在を伏せたまま
+    for (const route of ['troll-off', 'draw']) {
       const response = await handleValorantPortalRequest(
         harness.deps,
         `${PREFIX}/sessions/${route}`,
@@ -281,7 +313,13 @@ describe('valorant portal mutations (S6-H2)', () => {
       );
       expect(response.httpStatus).toBe(404);
     }
-    expect(harness.calls).toHaveLength(0);
+    const reroll = await handleValorantPortalRequest(harness.deps, `${PREFIX}/sessions/reroll`, {
+      actorDiscordUserId: ACTOR_ID,
+      sessionId: 'session-1',
+      idempotencyKey: 'reroll-key-werewolf',
+    });
+    expect(reroll.httpStatus).toBe(404);
+    expect(harness.calls).toEqual(['join', 'leave', 'cancel']);
   });
 
   it('rejects actors outside the guild before any mutation', async () => {

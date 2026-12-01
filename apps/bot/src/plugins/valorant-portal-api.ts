@@ -1,6 +1,8 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { aggregateValorantStats, type DrawSample } from './valorant-stats.js';
 import { VALORANT_MAPS } from './valorant-maps.js';
+import type { WerewolfPersonalView } from './valorant-werewolf-api.js';
+import type { WerewolfSecretForUser } from './valorant-werewolf-repository.js';
 
 /**
  * VALORANT ポータル向け Herta 側サービス API (S6-H1、Herta #1050)。
@@ -31,8 +33,10 @@ import { VALORANT_MAPS } from './valorant-maps.js';
  * エラー応答には内部情報 (例外内容・スタック等) を含めない。
  *
  * S6-H1 の範囲は読み取り系のみ。mutation (create / join / draw 等) は
- * S6-H2 で同じ transport へ追加する。人狼 (WEREWOLF) セッションは
- * S6-W までポータルへ出さない (一覧・詳細・履歴・統計すべてで除外)。
+ * S6-H2 で同じ transport へ追加した。人狼 (WEREWOLF) セッションは
+ * 通常セッションの一覧・詳細・履歴・統計からは引き続き除外し、
+ * S6-W-H で追加した人狼専用ルート (`/werewolf/*`) と一覧応答の
+ * 分離フィールド (`werewolfSessions`) でのみポータルへ出す。
  */
 
 export const VALORANT_PORTAL_API_PREFIX = '/portal/valorant';
@@ -220,6 +224,8 @@ export interface ValorantPortalDeps {
   guildId: string;
   /** S6-H2 の操作系。未配線の間は mutation ルートが 503 を返す */
   operations?: ValorantPortalOperations;
+  /** S6-W-H の人狼操作系。未配線の間は人狼ルートが 503 を返す */
+  werewolf?: ValorantPortalWerewolfOperations;
   /** S6-H2 の操作主体の記録 + create/reroll 冪等キーの保存先 */
   actions?: ValorantPortalActionStore;
   logger?: {
@@ -232,7 +238,7 @@ export interface ValorantPortalDeps {
 // ---------------------------------------------------------------------------
 
 export interface ValorantPortalCreateInput {
-  mode: 'RANDOM' | 'TACTICAL';
+  mode: 'RANDOM' | 'TACTICAL' | 'WEREWOLF';
   mapId: string | null;
   channelId: string;
   voiceChannelId: string | null;
@@ -287,6 +293,80 @@ export interface ValorantPortalOperations {
     actor: ValorantPortalMemberInfo,
     sessionId: string,
   ): Promise<ValorantPortalMutationOutcome>;
+}
+
+/**
+ * S6-W-H の人狼操作系の結果。成功時は本人用 view を返すが、view に
+ * 秘密の縛りは含めない (縛り文は secret ルートの応答でのみ返す)。
+ * `assignmentFailed` は開始の秘密抽選が fail-closed で保留された
+ * 状態 (開始リトライ可能)、`expired` は投票が期限切れで締め切られ
+ * その投票が反映されなかったことを示す。
+ */
+export type ValorantPortalWerewolfOutcome =
+  | {
+      status: 'ok';
+      view: WerewolfPersonalView;
+      assignmentFailed?: boolean;
+      assignmentCode?: string;
+      expired?: boolean;
+    }
+  | {
+      status:
+        | 'werewolf_disabled'
+        | 'missing'
+        | 'forbidden'
+        | 'closed'
+        | 'wrong_phase'
+        | 'not_voting'
+        | 'stale_round'
+        | 'not_participant'
+        | 'not_candidate'
+        | 'self_vote'
+        | 'not_pending'
+        | 'insufficient'
+        | 'invalid'
+        | 'unavailable';
+    };
+
+export type ValorantPortalWerewolfSecretOutcome =
+  { status: 'ok'; secret: WerewolfSecretForUser } | { status: 'werewolf_disabled' | 'missing' };
+
+export interface ValorantPortalWerewolfOperations {
+  /** Guild 設定 `trollWerewolfEnabled` (と土台の有効化) が揃っているか */
+  isEnabled(): Promise<boolean>;
+  /** 募集中 + actor が関係する人狼部屋の本人用 view (秘密は含めない) */
+  listRooms(actor: ValorantPortalMemberInfo): Promise<WerewolfPersonalView[]>;
+  getRoom(
+    actor: ValorantPortalMemberInfo,
+    sessionId: string,
+  ): Promise<ValorantPortalWerewolfOutcome>;
+  /** 秘密の縛りの取得。repository が本人性を検証し、人狼のときだけ縛り文が入る */
+  getSecret(
+    actor: ValorantPortalMemberInfo,
+    sessionId: string,
+  ): Promise<ValorantPortalWerewolfSecretOutcome>;
+  start(actor: ValorantPortalMemberInfo, sessionId: string): Promise<ValorantPortalWerewolfOutcome>;
+  openVote(
+    actor: ValorantPortalMemberInfo,
+    sessionId: string,
+  ): Promise<ValorantPortalWerewolfOutcome>;
+  castVote(
+    actor: ValorantPortalMemberInfo,
+    sessionId: string,
+    targetUserId: string,
+  ): Promise<ValorantPortalWerewolfOutcome>;
+  closeRoom(
+    actor: ValorantPortalMemberInfo,
+    sessionId: string,
+  ): Promise<ValorantPortalWerewolfOutcome>;
+  abortRoom(
+    actor: ValorantPortalMemberInfo,
+    sessionId: string,
+  ): Promise<ValorantPortalWerewolfOutcome>;
+  retryPunishment(
+    actor: ValorantPortalMemberInfo,
+    sessionId: string,
+  ): Promise<ValorantPortalWerewolfOutcome>;
 }
 
 export interface ValorantPortalActionRecord {
@@ -468,7 +548,18 @@ async function handleSessionsList(
     buildSessionDtos(deps, openSessions, actor),
     buildSessionDtos(deps, related, actor),
   ]);
-  return ok({ openSessions: open, actorSessions: relatedDtos });
+  // 人狼部屋は通常セッションの配列へ混ぜず、分離フィールドで返す
+  // (S6-W-H)。OFF の間は werewolfEnabled=false + 空配列で、ポータルは
+  // 現行の案内表示のままになる
+  let werewolfEnabled = false;
+  let werewolfSessions: WerewolfPersonalView[] = [];
+  if (deps.werewolf) {
+    werewolfEnabled = await deps.werewolf.isEnabled();
+    if (werewolfEnabled) {
+      werewolfSessions = await deps.werewolf.listRooms(actor);
+    }
+  }
+  return ok({ openSessions: open, actorSessions: relatedDtos, werewolfEnabled, werewolfSessions });
 }
 
 async function handleSessionsGet(
@@ -561,6 +652,15 @@ const MUTATION_ERROR_HTTP: Record<string, number> = {
   insufficient: 409,
   invalid: 400,
   unavailable: 503,
+  // S6-W-H の人狼操作系
+  werewolf_disabled: 403,
+  wrong_phase: 409,
+  not_voting: 409,
+  stale_round: 409,
+  not_pending: 409,
+  not_participant: 403,
+  not_candidate: 400,
+  self_vote: 400,
 };
 
 function mutationError(status: string): ValorantPortalResponse {
@@ -582,13 +682,17 @@ function parseIdempotencyKey(body: Record<string, unknown>): string | null {
 async function fetchPortalSessionRow(
   deps: ValorantPortalDeps,
   sessionId: string,
+  allowWerewolf = false,
 ): Promise<ValorantPortalSessionRow | null> {
   const row = await deps.prisma.valorantPickSession.findFirst({
     where: { id: sessionId, guildId: deps.guildId },
     include: { participants: { orderBy: PARTICIPANT_ORDER } },
   });
-  // 人狼セッションは S6-W まで存在自体を伏せる (読み取り系と同じ)
-  if (!row || row.mode === 'WEREWOLF') return null;
+  if (!row) return null;
+  // 人狼セッションは原則として存在自体を伏せる。募集フェーズの
+  // join / leave / manage / cancel だけは S6-W-H で人狼部屋にも開く
+  // (mutation 側が OPEN 状態を再検査する)
+  if (row.mode === 'WEREWOLF' && !allowWerewolf) return null;
   return row;
 }
 
@@ -627,7 +731,8 @@ async function replayByIdempotencyKey(
   if (!deps.actions) return null;
   const sessionId = await deps.actions.findSessionIdByIdempotencyKey(key);
   if (!sessionId) return null;
-  const row = await fetchPortalSessionRow(deps, sessionId);
+  // 作成の冪等リプレイは人狼部屋でも成立させる (二重作成の防止)
+  const row = await fetchPortalSessionRow(deps, sessionId, true);
   if (!row) return null;
   return sessionResponse(deps, actor, row, { idempotentReplay: true, ...extra });
 }
@@ -642,11 +747,12 @@ async function runSessionMutation(
     sessionId: string,
   ) => Promise<ValorantPortalMutationOutcome>,
   extra: (outcome: ValorantPortalMutationOutcome) => Record<string, unknown> = () => ({}),
+  options: { allowWerewolf?: boolean } = {},
 ): Promise<ValorantPortalResponse> {
   if (!deps.operations) return error(503, 'unavailable');
   const sessionId = parseSessionId(body);
   if (!sessionId) return error(400, 'invalid_request');
-  const existing = await fetchPortalSessionRow(deps, sessionId);
+  const existing = await fetchPortalSessionRow(deps, sessionId, options.allowWerewolf === true);
   if (!existing) return error(404, 'not_found');
   const outcome = await invoke(deps.operations, sessionId);
   if (outcome.status !== 'ok' || !outcome.session) return mutationError(outcome.status);
@@ -688,7 +794,11 @@ async function handleCreate(
     return error(400, 'invalid_request');
   }
   const mode = body['mode'] ?? 'RANDOM';
-  if (mode !== 'RANDOM' && mode !== 'TACTICAL') return error(400, 'invalid_request');
+  if (mode !== 'RANDOM' && mode !== 'TACTICAL' && mode !== 'WEREWOLF') {
+    return error(400, 'invalid_request');
+  }
+  // 人狼部屋にマップは無い (Discord 作成と同じ)。マップ付きは弾く
+  if (mode === 'WEREWOLF' && mapId !== null) return error(400, 'invalid_request');
 
   const outcome = await deps.operations.createSession(actor, {
     mode,
@@ -725,8 +835,15 @@ async function handleManage(
   // VC 在室者の一括追加は初版対象外 (推奨セット⑦)。個別追加・削除のみ。
   const target = await deps.guild.getMember(targetUserId).catch(() => null);
   if (!target) return error(400, 'target_not_in_guild');
-  return runSessionMutation(deps, actor, body, `manage_${action}`, (operations, sessionId) =>
-    operations.manageParticipants(actor, sessionId, action, targetUserId),
+  return runSessionMutation(
+    deps,
+    actor,
+    body,
+    `manage_${action}`,
+    (operations, sessionId) =>
+      operations.manageParticipants(actor, sessionId, action, targetUserId),
+    () => ({}),
+    { allowWerewolf: true },
   );
 }
 
@@ -769,6 +886,86 @@ async function handleReroll(
   });
 }
 
+// ---------------------------------------------------------------------------
+// S6-W-H: 人狼ハンドラ
+//
+// 人狼の状態・認可・秘匿は人狼 operations (valorant-portal-werewolf.ts)
+// と S4 の repository / サービスが担保する。ここでは入力検証、戻り値の
+// HTTP 写像、操作主体の記録だけを行う。部屋 view を返す応答には秘密の
+// 縛りを含めない (secret ルートだけが、本人検証を通過したときに
+// 縛り文を返す)。
+// ---------------------------------------------------------------------------
+
+async function runWerewolfMutation(
+  deps: ValorantPortalDeps,
+  actor: ValorantPortalMemberInfo,
+  body: Record<string, unknown>,
+  action: string,
+  invoke: (
+    werewolf: ValorantPortalWerewolfOperations,
+    sessionId: string,
+  ) => Promise<ValorantPortalWerewolfOutcome>,
+): Promise<ValorantPortalResponse> {
+  if (!deps.werewolf) return error(503, 'unavailable');
+  const sessionId = parseSessionId(body);
+  if (!sessionId) return error(400, 'invalid_request');
+  const outcome = await invoke(deps.werewolf, sessionId);
+  if (outcome.status !== 'ok') return mutationError(outcome.status);
+  await recordPortalAction(deps, {
+    sessionId,
+    actorUserId: actor.userId,
+    action,
+  });
+  return ok({
+    werewolfEnabled: true,
+    view: outcome.view,
+    ...(outcome.assignmentFailed
+      ? { assignmentFailed: true, assignmentCode: outcome.assignmentCode ?? null }
+      : {}),
+    ...(outcome.expired ? { expired: true } : {}),
+  });
+}
+
+async function handleWerewolfGet(
+  deps: ValorantPortalDeps,
+  actor: ValorantPortalMemberInfo,
+  body: Record<string, unknown>,
+): Promise<ValorantPortalResponse> {
+  if (!deps.werewolf) return error(503, 'unavailable');
+  const sessionId = parseSessionId(body);
+  if (!sessionId) return error(400, 'invalid_request');
+  const outcome = await deps.werewolf.getRoom(actor, sessionId);
+  if (outcome.status !== 'ok') return mutationError(outcome.status);
+  return ok({ werewolfEnabled: true, view: outcome.view });
+}
+
+async function handleWerewolfSecret(
+  deps: ValorantPortalDeps,
+  actor: ValorantPortalMemberInfo,
+  body: Record<string, unknown>,
+): Promise<ValorantPortalResponse> {
+  if (!deps.werewolf) return error(503, 'unavailable');
+  const sessionId = parseSessionId(body);
+  if (!sessionId) return error(400, 'invalid_request');
+  const outcome = await deps.werewolf.getSecret(actor, sessionId);
+  if (outcome.status !== 'ok') return mutationError(outcome.status);
+  return ok({ werewolfEnabled: true, secret: outcome.secret });
+}
+
+async function handleWerewolfVote(
+  deps: ValorantPortalDeps,
+  actor: ValorantPortalMemberInfo,
+  body: Record<string, unknown>,
+): Promise<ValorantPortalResponse> {
+  const targetUserId = body['targetUserId'];
+  if (typeof targetUserId !== 'string' || !DISCORD_ID_PATTERN.test(targetUserId)) {
+    return error(400, 'invalid_request');
+  }
+  return runWerewolfMutation(deps, actor, body, 'werewolf_vote', (werewolf, sessionId) =>
+    werewolf.castVote(actor, sessionId, targetUserId),
+  );
+}
+
 export const VALORANT_PORTAL_ROUTES = [
   `${VALORANT_PORTAL_API_PREFIX}/channels`,
   `${VALORANT_PORTAL_API_PREFIX}/sessions/list`,
@@ -783,6 +980,14 @@ export const VALORANT_PORTAL_ROUTES = [
   `${VALORANT_PORTAL_API_PREFIX}/sessions/cancel`,
   `${VALORANT_PORTAL_API_PREFIX}/stats`,
   `${VALORANT_PORTAL_API_PREFIX}/history`,
+  `${VALORANT_PORTAL_API_PREFIX}/werewolf/get`,
+  `${VALORANT_PORTAL_API_PREFIX}/werewolf/secret`,
+  `${VALORANT_PORTAL_API_PREFIX}/werewolf/start`,
+  `${VALORANT_PORTAL_API_PREFIX}/werewolf/vote-open`,
+  `${VALORANT_PORTAL_API_PREFIX}/werewolf/vote`,
+  `${VALORANT_PORTAL_API_PREFIX}/werewolf/close`,
+  `${VALORANT_PORTAL_API_PREFIX}/werewolf/abort`,
+  `${VALORANT_PORTAL_API_PREFIX}/werewolf/punishment-retry`,
 ] as const;
 
 /**
@@ -823,12 +1028,24 @@ export async function handleValorantPortalRequest(
       case `${VALORANT_PORTAL_API_PREFIX}/sessions/create`:
         return await handleCreate(deps, actor, body);
       case `${VALORANT_PORTAL_API_PREFIX}/sessions/join`:
-        return await runSessionMutation(deps, actor, body, 'join', (ops, id) =>
-          ops.joinSession(actor, id),
+        return await runSessionMutation(
+          deps,
+          actor,
+          body,
+          'join',
+          (ops, id) => ops.joinSession(actor, id),
+          () => ({}),
+          { allowWerewolf: true },
         );
       case `${VALORANT_PORTAL_API_PREFIX}/sessions/leave`:
-        return await runSessionMutation(deps, actor, body, 'leave', (ops, id) =>
-          ops.leaveSession(actor, id),
+        return await runSessionMutation(
+          deps,
+          actor,
+          body,
+          'leave',
+          (ops, id) => ops.leaveSession(actor, id),
+          () => ({}),
+          { allowWerewolf: true },
         );
       case `${VALORANT_PORTAL_API_PREFIX}/sessions/troll-off`:
         return await runSessionMutation(deps, actor, body, 'troll_off', (ops, id) =>
@@ -843,8 +1060,40 @@ export async function handleValorantPortalRequest(
       case `${VALORANT_PORTAL_API_PREFIX}/sessions/reroll`:
         return await handleReroll(deps, actor, body);
       case `${VALORANT_PORTAL_API_PREFIX}/sessions/cancel`:
-        return await runSessionMutation(deps, actor, body, 'cancel', (ops, id) =>
-          ops.cancelSession(actor, id),
+        return await runSessionMutation(
+          deps,
+          actor,
+          body,
+          'cancel',
+          (ops, id) => ops.cancelSession(actor, id),
+          () => ({}),
+          { allowWerewolf: true },
+        );
+      case `${VALORANT_PORTAL_API_PREFIX}/werewolf/get`:
+        return await handleWerewolfGet(deps, actor, body);
+      case `${VALORANT_PORTAL_API_PREFIX}/werewolf/secret`:
+        return await handleWerewolfSecret(deps, actor, body);
+      case `${VALORANT_PORTAL_API_PREFIX}/werewolf/start`:
+        return await runWerewolfMutation(deps, actor, body, 'werewolf_start', (ww, id) =>
+          ww.start(actor, id),
+        );
+      case `${VALORANT_PORTAL_API_PREFIX}/werewolf/vote-open`:
+        return await runWerewolfMutation(deps, actor, body, 'werewolf_vote_open', (ww, id) =>
+          ww.openVote(actor, id),
+        );
+      case `${VALORANT_PORTAL_API_PREFIX}/werewolf/vote`:
+        return await handleWerewolfVote(deps, actor, body);
+      case `${VALORANT_PORTAL_API_PREFIX}/werewolf/close`:
+        return await runWerewolfMutation(deps, actor, body, 'werewolf_close', (ww, id) =>
+          ww.closeRoom(actor, id),
+        );
+      case `${VALORANT_PORTAL_API_PREFIX}/werewolf/abort`:
+        return await runWerewolfMutation(deps, actor, body, 'werewolf_abort', (ww, id) =>
+          ww.abortRoom(actor, id),
+        );
+      case `${VALORANT_PORTAL_API_PREFIX}/werewolf/punishment-retry`:
+        return await runWerewolfMutation(deps, actor, body, 'werewolf_punishment_retry', (ww, id) =>
+          ww.retryPunishment(actor, id),
         );
       default:
         return error(404, 'not_found');

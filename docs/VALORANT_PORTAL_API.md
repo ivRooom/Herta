@@ -5,9 +5,10 @@ ivrm-web のメンバー API から VALORANT ランダムピックのセッシ�
 (S6、Herta #1050 / ivrm-web #2013)。セッションの正本は Herta DB の
 ままで、ポータルは複製を持たない。
 
-本書は S6-H1 (API 基盤 + 読み取り系) と S6-H2 (操作系 + 操作主体の
-記録) の仕様である。人狼の Web 操作は S6-W で同じ transport へ
-追加する。
+本書は S6-H1 (API 基盤 + 読み取り系)、S6-H2 (操作系 + 操作主体の
+記録)、S6-W-H (人狼の Web 操作、Herta #1078) の仕様である。人狼は
+専用ルート群と一覧の分離フィールドでのみ扱い、通常セッションの
+一覧・詳細・履歴・統計からは引き続き除外する。
 
 ## 起動と有効化
 
@@ -116,14 +117,70 @@ idempotency_key (unique, nullable) / created_at`。
   (`packages/db/src/valorant-retention.ts` が `actor_user_id` を
   `redacted` へ置換する)。
 
-- 人狼 (WEREWOLF) セッションは S6-W までポータルへ出さない。
-  一覧・履歴・統計から除外し、詳細・操作系は存在自体を伏せて
-  404 を返す。
+- 人狼 (WEREWOLF) セッションは通常セッションの一覧・履歴・統計
+  から除外し、詳細 (sessions/get) と troll-off / draw / reroll は
+  存在自体を伏せて 404 を返す。人狼部屋へのアクセスは S6-W-H の
+  専用ルート群と一覧の分離フィールド (`werewolfSessions`) のみ。
+  募集フェーズの join / leave / manage / cancel だけは人狼部屋にも
+  開く (下記 S6-W-H 節)。
 - セッション DTO の `permissions` (`canDraw` 等) は **表示専用の
   権限ヒント** である。最終判定は mutation 側 (S6-H2 以降は
   repository) が行い、ヒントを根拠に操作を許可してはならない。
 - 表示名は Guild メンバー情報 (Discord 側) を正とし、Herta 側で
   解決して返す。
+
+## エンドポイント (S6-W-H: 人狼)
+
+可否の正本は Guild 設定 `trollWerewolfEnabled` で、新規の env /
+SSM フラグは作らない。OFF の間は全ての人狼ルートが fail-closed
+(`403 werewolf_disabled`) に倒れ、`sessions/list` は
+`werewolfEnabled: false` + `werewolfSessions: []` を返すため、
+ポータルは現行の案内表示のままになる (フラグ OFF でマージ可能)。
+
+| エンドポイント                                    | 内容                                                                                                                                                                                           |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /portal/valorant/werewolf/get`              | 部屋の本人用 view。body: `sessionId`。投票期限を過ぎていれば遅延締切 (lazy close) を先に行う                                                                                                   |
+| `POST /portal/valorant/werewolf/secret`           | 秘密の縛りの取得。body: `sessionId`。repository が「actor 本人が人狼」を検証したときだけ縛り文を返す。人狼の閲覧は秘密行へ記録される                                                           |
+| `POST /portal/valorant/werewolf/start`            | ゲーム開始 (人狼決定 + 秘密抽選)。秘密抽選が失敗したら `assignmentFailed: true` + `assignmentCode` を返し、同じ人狼・同じ冪等キーで開始を再試行できる                                          |
+| `POST /portal/valorant/werewolf/vote-open`        | 投票開始 (作成者/管理者)。body: `sessionId`                                                                                                                                                    |
+| `POST /portal/valorant/werewolf/vote`             | 投票。body: `sessionId`、`targetUserId`。全員投票が揃ったらこのリクエスト内で締切 + 罰ゲーム確定まで進める。期限切れだった場合は締切だけを行い `expired: true` を返す (その投票は反映されない) |
+| `POST /portal/valorant/werewolf/close`            | 手動締切 (作成者/管理者)。body: `sessionId`                                                                                                                                                    |
+| `POST /portal/valorant/werewolf/abort`            | 中止 (作成者/管理者)。秘密は公開されない。body: `sessionId`                                                                                                                                    |
+| `POST /portal/valorant/werewolf/punishment-retry` | 罰ゲーム抽選のリトライ。body: `sessionId`                                                                                                                                                      |
+
+- 作成は既存の `sessions/create` に `mode: "WEREWOLF"` を渡す
+  (専用作成ルートは作らない)。人狼部屋にマップは無いため
+  `mapId` を付けると `400`。OFF の間は `403 werewolf_disabled`。
+  作成される行は `rulesVersion: "werewolf-v1"` で、縛りオフの
+  種は入れない。
+- `sessions/list` の応答に `werewolfEnabled` (真偽値、常時含む) と
+  `werewolfSessions` (本人用 view の配列) を追加した。人狼部屋は
+  `openSessions` / `actorSessions` には混ぜない。履歴・統計にも
+  人狼は含めない (結果は部屋 view で見る)。
+- 成功応答は `{ status: "ok", werewolfEnabled: true, view }`
+  (secret は `{ status: "ok", werewolfEnabled: true, secret }`)。
+  view は S4 の本人用 DTO (`WerewolfPersonalView`) で、**秘密の
+  縛り文は view に含めない**。人狼本人かどうか (`viewer.isWerewolf`)
+  のような真偽値だけが入る。縛り文を返すのは secret ルートだけ。
+- 秘密の縛りと人狼 ID を pick session の `result` JSON へ書く
+  ことは S4 以来の不変条件として維持する (人狼の結果は game 行の
+  公開列にのみある)。
+- 状態変更後の Discord Embed 同期は、人狼専用の状態連動 sync
+  (`syncValorantWerewolfFromClient`、port の `syncWerewolf`) を
+  使う。通常セッション用の sync (殻ビルダー) を開始済みの人狼部屋
+  へ適用すると phase・投票進捗・ボタンが消えて表示が壊れるため、
+  人狼の開始以降は通常 sync を使わない。募集フェーズの
+  join / leave / manage / cancel も人狼部屋では `syncWerewolf`
+  へ寄せる。
+- 遅延締切 (lazy close): scheduler は入れず、`werewolf/get` と
+  `werewolf/vote` の入口で投票期限切れを検知したら Discord の
+  ボタン経路と同じ締切処理 (期限切れ締切 + 罰ゲーム確定) を
+  先に進める。
+- 操作主体の記録には `werewolf_start` / `werewolf_vote_open` /
+  `werewolf_vote` / `werewolf_close` / `werewolf_abort` /
+  `werewolf_punishment_retry` を追加した (actions テーブルの
+  `action` 列は値の CHECK を持たないため migration 不要)。
+  get / secret は記録しない (秘密の閲覧は秘密行自体に記録される)。
 
 ## 統計の定義とドリフト防止
 
@@ -143,11 +200,12 @@ idempotency_key (unique, nullable) / created_at`。
 
 ## 実装ファイル
 
-| ファイル                                             | 役割                                           |
-| ---------------------------------------------------- | ---------------------------------------------- |
-| `apps/bot/src/plugins/valorant-portal-api.ts`        | 設定・HMAC 検証・認可・読み取り/操作ハンドラ   |
-| `apps/bot/src/plugins/valorant-portal-operations.ts` | 操作系の実体 (repository 委譲 + Discord 反映)  |
-| `apps/bot/src/plugins/valorant-portal-server.ts`     | node:http リスナー (fail-soft 起動)            |
-| `apps/bot/src/plugins/valorant-stats.ts`             | `aggregateValorantStats` の Bot 側移植         |
-| `apps/bot/src/bot.ts`                                | Guild メンバー/チャンネル/表示名の解決メソッド |
-| `apps/bot/src/main.ts`                               | フラグ ON 時のみリスナーを起動・停止           |
+| ファイル                                             | 役割                                                      |
+| ---------------------------------------------------- | --------------------------------------------------------- |
+| `apps/bot/src/plugins/valorant-portal-api.ts`        | 設定・HMAC 検証・認可・読み取り/操作/人狼ハンドラ         |
+| `apps/bot/src/plugins/valorant-portal-operations.ts` | 操作系の実体 (repository 委譲 + Discord 反映)             |
+| `apps/bot/src/plugins/valorant-portal-werewolf.ts`   | 人狼操作系の実体 (S4 サービス委譲 + view 組立 + 遅延締切) |
+| `apps/bot/src/plugins/valorant-portal-server.ts`     | node:http リスナー (fail-soft 起動)                       |
+| `apps/bot/src/plugins/valorant-stats.ts`             | `aggregateValorantStats` の Bot 側移植                    |
+| `apps/bot/src/bot.ts`                                | Guild メンバー/チャンネル/表示名の解決メソッド            |
+| `apps/bot/src/main.ts`                               | フラグ ON 時のみリスナーを起動・停止                      |
