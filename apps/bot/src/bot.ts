@@ -88,6 +88,11 @@ import {
   recordCommunityGuildMemberLeft,
   replaceCommunityGuildMembershipSnapshot,
 } from './activity/community-membership.js';
+import {
+  upsertCommunityMemberProfile,
+  upsertCommunityMemberProfiles,
+  type CommunityMemberProfileSnapshotEntry,
+} from './activity/community-member-profiles.js';
 import { computeCharScoreUnits } from './activity/char-score.js';
 import {
   communityPointsRatesFromConfig,
@@ -235,6 +240,30 @@ function interactionMemberRoleIds(
   if (Array.isArray(roles)) return roles;
   if (roles && typeof roles === 'object' && 'cache' in roles) return [...roles.cache.keys()];
   return [];
+}
+
+/**
+ * discord.jsのGuildMemberからプロフィールスナップショットの
+ * エントリを作る(#1111)。表示名の優先順位(ニックネーム >
+ * グローバル名 > ユーザー名)はread側の投影が決めるため、ここは
+ * 生の値をそのまま運ぶ。
+ */
+function communityMemberProfileEntry(member: {
+  id: string;
+  nickname: string | null;
+  user: {
+    username: string;
+    globalName: string | null;
+    avatar: string | null;
+  };
+}): CommunityMemberProfileSnapshotEntry {
+  return {
+    userId: member.id,
+    username: member.user.username,
+    globalName: member.user.globalName,
+    nickname: member.nickname,
+    avatarHash: member.user.avatar,
+  };
 }
 
 export interface RuleRuntimeEventSink {
@@ -499,6 +528,20 @@ export class HertaBot {
             '在籍スナップショットへの参加記録に失敗しました',
           );
         }
+        // Discordプロフィールスナップショット(community_member_profiles)
+        // の更新(#1111)。失敗しても参加処理は止めない。
+        try {
+          await upsertCommunityMemberProfile(
+            this.prisma,
+            member.guild.id,
+            communityMemberProfileEntry(member),
+          );
+        } catch (error) {
+          this.logger.error(
+            { err: error, guildId: member.guild.id, userId: member.id },
+            'プロフィールスナップショットへの参加記録に失敗しました',
+          );
+        }
       }
       if (member.user.bot || !this.ruleRuntimeEvents) return;
       if (member.joinedTimestamp === null) {
@@ -534,6 +577,25 @@ export class HertaBot {
           '在籍スナップショットからの脱退記録に失敗しました',
         );
       }
+      // プロフィールは脱退でも削除せず、イベントの最終既知情報で
+      // upsertする(#1111)。部分オブジェクトでuserが引けない場合は
+      // スキップする(次回フル同期・再参加で回復する)。
+      if (member.user && !member.user.bot) {
+        try {
+          await upsertCommunityMemberProfile(this.prisma, member.guild.id, {
+            userId: member.id,
+            username: member.user.username ?? null,
+            globalName: member.user.globalName ?? null,
+            nickname: 'nickname' in member ? (member.nickname ?? null) : null,
+            avatarHash: member.user.avatar ?? null,
+          });
+        } catch (error) {
+          this.logger.error(
+            { err: error, guildId: member.guild.id, userId: member.id },
+            'プロフィールスナップショットへの脱退時記録に失敗しました',
+          );
+        }
+      }
     });
 
     this.client.on(Events.GuildEmojiCreate, async (emoji) => {
@@ -563,6 +625,22 @@ export class HertaBot {
         oldMember,
         newMember,
       );
+      // ニックネーム等の変更をプロフィールスナップショットへ反映
+      // する(#1111)。失敗してもプラグイン処理は止めない。
+      if (!newMember.user.bot) {
+        try {
+          await upsertCommunityMemberProfile(
+            this.prisma,
+            newMember.guild.id,
+            communityMemberProfileEntry(newMember),
+          );
+        } catch (error) {
+          this.logger.error(
+            { err: error, guildId: newMember.guild.id, userId: newMember.id },
+            'プロフィールスナップショットの更新記録に失敗しました',
+          );
+        }
+      }
     });
 
     this.client.on(Events.GuildUpdate, async (oldGuild, newGuild) => {
@@ -1897,10 +1975,33 @@ export class HertaBot {
     const guild = this.client.guilds.cache.get(guildId);
     if (!guild) return;
     const members = await guild.members.fetch({ time: 30_000 });
-    const snapshot = [...members.values()]
-      .filter((member) => !member.user.bot)
-      .map((member) => ({ userId: member.id, joinedAt: member.joinedAt }));
+    const humanMembers = [...members.values()].filter((member) => !member.user.bot);
+    const snapshot = humanMembers.map((member) => ({
+      userId: member.id,
+      joinedAt: member.joinedAt,
+    }));
     await replaceCommunityGuildMembershipSnapshot(this.prisma, guildId, snapshot);
+    // プロフィールスナップショットも同じ取得結果で一括upsertする
+    // (#1111、在籍同期と同タイミング)。プロフィール側の失敗で
+    // 在籍同期まで失敗扱いにしないよう、ここで握る。
+    try {
+      const { failedUserIds } = await upsertCommunityMemberProfiles(
+        this.prisma,
+        guildId,
+        humanMembers.map((member) => communityMemberProfileEntry(member)),
+      );
+      if (failedUserIds.length > 0) {
+        this.logger.warn(
+          { guildId, failedUserIds },
+          'プロフィールスナップショットの一部upsertに失敗しました',
+        );
+      }
+    } catch (error) {
+      this.logger.warn(
+        { err: error, guildId },
+        'プロフィールスナップショットのフル同期に失敗しました',
+      );
+    }
   }
 
   /**

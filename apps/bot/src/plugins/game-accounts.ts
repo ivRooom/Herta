@@ -883,6 +883,8 @@ export interface ProgressViewReply {
  * image card plus a short caption; every other case (no snapshot yet,
  * non-ok results) keeps the text embed. A card render failure
  * silently degrades to the text embed, exactly like the ranking card.
+ * The invoker's Discord avatar URL (#1114) is forwarded to the card
+ * renderers; null renders the cards without an avatar.
  * Exported for tests.
  */
 export async function buildProgressViewReply(
@@ -890,6 +892,7 @@ export async function buildProgressViewReply(
   renderCard: typeof renderGenshinProgressCard = renderGenshinProgressCard,
   renderStarRailCard: typeof renderStarRailProgressCard = renderStarRailProgressCard,
   renderZzzCard: typeof renderZzzProgressCard = renderZzzProgressCard,
+  avatarUrl: string | null = null,
 ): Promise<ProgressViewReply> {
   if (result.status !== 'ok') {
     return { embeds: [buildGameAccountsErrorEmbed(result)] };
@@ -905,6 +908,7 @@ export async function buildProgressViewReply(
         snapshot: result.progress,
         uid: result.uid,
         fetchedAtLabel: formatJstDateTime(result.succeededAt ?? result.fetchedAt),
+        avatarUrl,
       });
       return {
         content: `🗺️ ${gameName(result.gameCode)}の探索度`,
@@ -921,6 +925,7 @@ export async function buildProgressViewReply(
         snapshot: result.progress,
         uid: result.uid,
         fetchedAtLabel: formatJstDateTime(result.succeededAt ?? result.fetchedAt),
+        avatarUrl,
       });
       return {
         content: `🗺️ ${gameName(result.gameCode)}の戦績`,
@@ -937,6 +942,7 @@ export async function buildProgressViewReply(
         snapshot: result.progress,
         uid: result.uid,
         fetchedAtLabel: formatJstDateTime(result.succeededAt ?? result.fetchedAt),
+        avatarUrl,
       });
       return {
         content: `🗺️ ${gameName(result.gameCode)}の戦績`,
@@ -1283,7 +1289,22 @@ export const gameAccountsPlugin = definePlugin<GameAccountsConfig, unknown, Pris
                 await interaction.editReply({ embeds: [buildUnsupportedProgressEmbed(gameCode)] });
                 return;
               }
-              const view = await buildProgressViewReply(result);
+              // The progress cards show the invoker's own Discord avatar
+              // (#1114); resolving it must never fail the reply, so any
+              // error degrades to no avatar.
+              let avatarUrl: string | null = null;
+              try {
+                avatarUrl = interaction.user.displayAvatarURL({ extension: 'png', size: 128 });
+              } catch {
+                avatarUrl = null;
+              }
+              const view = await buildProgressViewReply(
+                result,
+                undefined,
+                undefined,
+                undefined,
+                avatarUrl,
+              );
               await interaction.editReply(
                 view.files
                   ? { content: view.content, embeds: view.embeds, files: view.files }

@@ -1087,6 +1087,40 @@ describe('game command reply visibility (#923)', () => {
     expect(embeds).toContain('記録');
     expect(embeds).toContain('インターノットレベル 55');
   });
+
+  it('forwards the invoker avatar URL to the progress card renderer (#1114)', async () => {
+    const result: IvrmGameAccountsResult = {
+      status: 'ok',
+      action: 'progress',
+      gameCode: 'genshin',
+      uid: '812468719',
+      progressStatus: 'ok',
+      fetchedAt: '2026-11-16T01:15:00.000Z',
+      succeededAt: '2026-11-16T01:15:00.000Z',
+      hasProgress: true,
+      progress: {
+        gameCode: 'genshin',
+        uid: '812468719',
+        player: { nickname: 'いゔる。', level: 56 },
+        stats: { totalChests: 2270 },
+        explorations: [],
+        endgame: [],
+      },
+    };
+    const renderGenshin = vi.fn(async () => Buffer.from('genshin'));
+    const avatarUrl = 'https://cdn.discordapp.com/avatars/223456789012345678/abcdef.png?size=128';
+    const view = await buildProgressViewReply(
+      result,
+      renderGenshin as never,
+      undefined,
+      undefined,
+      avatarUrl,
+    );
+    expect(renderGenshin).toHaveBeenCalledTimes(1);
+    expect(renderGenshin).toHaveBeenCalledWith(expect.objectContaining({ avatarUrl }));
+    expect(view.files).toHaveLength(1);
+    expect(view.files?.[0]?.name).toBe('genshin-progress-card.png');
+  });
 });
 
 const rankingEntryFixture = {
