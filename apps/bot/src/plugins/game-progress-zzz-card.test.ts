@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HoyolabEndgameEntry, HoyolabProgressSnapshot } from './game-accounts-ivrm.js';
 import {
   ZZZ_PROGRESS_CARD_FILE_NAME,
@@ -217,4 +217,97 @@ describe('ZZZ progress card background painting (#1089)', () => {
     },
     30_000,
   );
+});
+
+describe('ZZZ progress card header avatar (#1114)', () => {
+  const avatarDataUri = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==';
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('draws the avatar and shifts both header lines right when one is loaded', () => {
+    const svg = buildZzzProgressCardSvg(buildZzzProgressCardModel(mockInput), null, avatarDataUri);
+    expect(svg).toContain(`<image href="${avatarDataUri}" x="56" y="37" width="78" height="78"/>`);
+    expect(svg).toContain('<circle cx="95" cy="76" r="39"');
+    expect(svg).toContain('<text x="150" y="78"');
+    expect(svg).toContain('<text x="150" y="112"');
+  });
+
+  it('keeps the previous header when there is no avatar', () => {
+    const svg = buildZzzProgressCardSvg(buildZzzProgressCardModel(mockInput), null);
+    expect(svg).not.toContain('<image href="data:image/png');
+    expect(svg).toContain('<text x="56" y="78"');
+    expect(svg).toContain('<text x="56" y="112"');
+  });
+
+  /** A solid-color PNG standing in for the Discord CDN avatar image. */
+  async function solidAvatarPng(): Promise<Buffer> {
+    return sharp({
+      create: {
+        width: 96,
+        height: 96,
+        channels: 4,
+        background: { r: 214, g: 48, b: 84, alpha: 1 },
+      },
+    })
+      .png()
+      .toBuffer();
+  }
+
+  function stubAvatarFetch(body: Buffer): void {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        arrayBuffer: async () => new Uint8Array(body).buffer as ArrayBuffer,
+      })),
+    );
+  }
+
+  async function pixelAt(png: Buffer, x: number, y: number): Promise<[number, number, number]> {
+    const { data, info } = await sharp(png)
+      .extract({ left: x, top: y, width: 1, height: 1 })
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    void info;
+    return [data[0]!, data[1]!, data[2]!];
+  }
+
+  function colorDistance(a: [number, number, number], b: [number, number, number]): number {
+    return Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
+  }
+
+  it('paints the fetched avatar into the header and masks its corners', async () => {
+    stubAvatarFetch(await solidAvatarPng());
+    const withAvatar = await renderZzzProgressCard({
+      ...mockInput,
+      avatarUrl: 'https://cdn.discordapp.com/avatars/example/avatar.png?size=128',
+    });
+    const withoutAvatar = await renderZzzProgressCard(mockInput);
+    // The avatar center takes the source color; the masked corner keeps
+    // whatever the avatar-less card paints there.
+    const center = await pixelAt(withAvatar, 95, 76);
+    expect(colorDistance(center, [214, 48, 84])).toBeLessThan(30);
+    expect(colorDistance(center, await pixelAt(withoutAvatar, 95, 76))).toBeGreaterThan(100);
+    expect(await pixelAt(withAvatar, 59, 40)).toEqual(await pixelAt(withoutAvatar, 59, 40));
+  }, 30_000);
+
+  it('renders the previous card when the avatar fetch fails', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error('network down');
+      }),
+    );
+    const png = await renderZzzProgressCard({
+      ...mockInput,
+      avatarUrl: 'https://cdn.discordapp.com/avatars/example/avatar.png?size=128',
+    });
+    const baseline = await renderZzzProgressCard(mockInput);
+    const rendered = await sharp(png).raw().toBuffer({ resolveWithObject: true });
+    const expected = await sharp(baseline).raw().toBuffer({ resolveWithObject: true });
+    expect(rendered.info.width).toBe(expected.info.width);
+    expect(rendered.data.equals(expected.data)).toBe(true);
+  }, 30_000);
 });

@@ -2,6 +2,11 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import type { HoyolabEndgameEntry, HoyolabProgressSnapshot } from './game-accounts-ivrm.js';
+import {
+  PROGRESS_HEADER_TEXT_X_WITH_AVATAR,
+  loadProgressAvatarDataUri,
+  progressAvatarSvg,
+} from './game-progress-avatar.js';
 
 /**
  * Star Rail progress image card (#1079): the Star Rail sibling of the
@@ -45,6 +50,12 @@ export interface StarRailProgressCardInput {
   uid: string;
   /** Pre-formatted JST label (see formatJstDateTime in game-accounts-core). */
   fetchedAtLabel: string;
+  /**
+   * Discord avatar URL of the invoking user (#1114). When it loads, the
+   * header shows the circular avatar left of the title block; null,
+   * omitted or unloadable renders the previous header instead.
+   */
+  avatarUrl?: string | null;
 }
 
 export interface StarRailEndgameCardModel {
@@ -233,6 +244,7 @@ function text(
 export function buildStarRailProgressCardSvg(
   model: StarRailProgressCardModel,
   backgroundDataUri: string | null,
+  avatarDataUri: string | null = null,
 ): string {
   const W = STARRAIL_PROGRESS_CARD_WIDTH;
   const H = STARRAIL_PROGRESS_CARD_HEIGHT;
@@ -244,9 +256,12 @@ export function buildStarRailProgressCardSvg(
   s += `<rect width="${W}" height="${H}" fill="url(#shade)"/>`;
   s += `<rect x="14" y="14" width="${W - 28}" height="${H - 28}" rx="30" fill="none" stroke="#a8c8ff" stroke-width="2" opacity="0.7"/>`;
 
-  // Header
-  s += text(56, 78, '崩壊：スターレイルの戦績', 40, FG, 800);
-  s += text(56, 112, model.playerLine, 17, MUTED);
+  // Header (#1114: the invoker's Discord avatar left of the title block
+  // when one was loaded; both header lines shift right to make room)
+  const headerTextX = avatarDataUri ? PROGRESS_HEADER_TEXT_X_WITH_AVATAR : 56;
+  s += progressAvatarSvg(avatarDataUri);
+  s += text(headerTextX, 78, '崩壊：スターレイルの戦績', 40, FG, 800);
+  s += text(headerTextX, 112, model.playerLine, 17, MUTED);
   s += `<rect x="1212" y="44" width="332" height="42" rx="21" fill="rgba(255,201,77,0.13)"/>`;
   s += text(1378, 72, `取得 ${model.fetchedAtLabel}`, 15, GOLD, 700, 'middle');
 
@@ -337,7 +352,10 @@ export async function renderStarRailProgressCard(
   input: StarRailProgressCardInput,
 ): Promise<Buffer> {
   const model = buildStarRailProgressCardModel(input);
-  const background = await loadBackgroundDataUri();
-  const svg = buildStarRailProgressCardSvg(model, background);
+  const [background, avatar] = await Promise.all([
+    loadBackgroundDataUri(),
+    loadProgressAvatarDataUri(input.avatarUrl),
+  ]);
+  const svg = buildStarRailProgressCardSvg(model, background, avatar);
   return sharp(Buffer.from(svg)).png().toBuffer();
 }
