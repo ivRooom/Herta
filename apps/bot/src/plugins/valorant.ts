@@ -1184,6 +1184,51 @@ export async function syncValorantRecruitmentFromClient(
 }
 
 /**
+ * 人狼部屋の状態連動 sync (S6-W-H、#1078)。`syncWerewolfPublicMessage` は
+ * interaction 前提のため、ポータル (interaction の無い経路) からは
+ * 使えない。こちらは client から辿り、`buildWerewolfMessageForState`
+ * で DB 正本 (game の phase・投票進捗・結果) から再構築する。
+ *
+ * 開始済みの人狼部屋に通常セッション用の `syncRecruitment` (殻
+ * ビルダー) を適用すると phase・投票進捗・ボタンが消えて表示が
+ * 実態と食い違うため、人狼の開始以降の同期は必ずこちらを使う。
+ * 失敗は fail-soft (DB が正本で、次の interaction 起点の再構築が
+ * 表示へ追随する)。
+ */
+export async function syncValorantWerewolfFromClient(
+  client: unknown,
+  prisma: PrismaClient,
+  logger: Logger,
+  session: ValorantSessionSnapshot,
+): Promise<boolean> {
+  try {
+    if (!session.messageId) return false;
+    const candidate = client as ValorantRecruitmentClientLike | null;
+    if (typeof candidate?.guilds?.fetch !== 'function') return false;
+    const guild = await candidate.guilds.fetch(session.guildId);
+    if (!guild) return false;
+    const channel = await guild.channels.fetch(session.channelId);
+    if (!channel || !channel.isTextBased() || !channel.messages) return false;
+    const message = await channel.messages.fetch(session.messageId);
+    await message.edit({
+      ...(await buildWerewolfMessageForState(prisma, session)),
+      attachments: [],
+    });
+    return true;
+  } catch (error) {
+    logger.warn(
+      {
+        guildId: session.guildId,
+        sessionId: session.id,
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+      },
+      'VALORANT人狼の公開メッセージ同期に失敗',
+    );
+    return false;
+  }
+}
+
+/**
  * Discord reflection port for the portal API (S6-H2, #1050). The portal
  * operations layer talks to Discord only through this port so tests can
  * substitute a fake. Posting a recruitment message is the one operation
@@ -1194,6 +1239,8 @@ export async function syncValorantRecruitmentFromClient(
 export interface ValorantPortalDiscordPort {
   postRecruitmentMessage(session: ValorantSessionSnapshot): Promise<string>;
   syncRecruitment(session: ValorantSessionSnapshot): Promise<boolean>;
+  /** 人狼部屋の状態連動 sync (S6-W-H)。開始以降はこちらだけを使う */
+  syncWerewolf(session: ValorantSessionSnapshot): Promise<boolean>;
   publishDrawResult(
     session: ValorantSessionSnapshot,
     displayName?: (userId: string) => string | undefined,
@@ -1237,6 +1284,9 @@ export function createValorantPortalDiscordPort(
     },
     async syncRecruitment(session) {
       return syncValorantRecruitmentFromClient(client, prisma, logger, session);
+    },
+    async syncWerewolf(session) {
+      return syncValorantWerewolfFromClient(client, prisma, logger, session);
     },
     async publishDrawResult(session, displayName) {
       try {
