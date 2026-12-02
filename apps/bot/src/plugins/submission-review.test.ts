@@ -53,6 +53,7 @@ const dailyItem: SubmissionReviewPendingItem = {
     quizId: 'community_abc',
   },
   today: null,
+  profile: null,
 };
 
 const todayItem: SubmissionReviewPendingItem = {
@@ -76,7 +77,46 @@ const todayItem: SubmissionReviewPendingItem = {
     sourceUrl: 'https://example.com/source',
     sourceLabel: '公式',
   },
+  profile: null,
 };
+
+const profileItem: SubmissionReviewPendingItem = {
+  kind: 'member_profile',
+  id: '11111111-2222-4333-8444-555555555555',
+  state: 'pending_review',
+  title: '新しい表示名',
+  authorDisplayName: '新しい表示名',
+  // P1 の最小化ペイロードに authorDiscordUserId は無い (本人通知は Web 側経路)
+  authorDiscordUserId: null,
+  submittedAt: '2026-11-25T01:30:00.000Z',
+  reviewLink:
+    'https://admin.ivrm.jp/member-profile-reviews?review=11111111-2222-4333-8444-555555555555',
+  canReview: true,
+  daily: null,
+  today: null,
+  profile: {
+    reviewType: 'update',
+    slug: 'new-slug',
+    changedFields: ['表示名', '好きなゲーム'],
+    applicationNumber: null,
+  },
+};
+
+const profilePendingEntry = (overrides: Record<string, unknown> = {}) => ({
+  kind: 'member_profile',
+  id: profileItem.id,
+  state: 'pending_review',
+  reviewType: 'update',
+  authorDisplayName: '新しい表示名',
+  slug: 'new-slug',
+  changedFields: ['表示名', '好きなゲーム'],
+  applicationNumber: null,
+  canReview: true,
+  submittedAt: '2026-11-25T01:30:00.000Z',
+  createdAt: '2026-11-25T01:30:00.000Z',
+  reviewLink: profileItem.reviewLink,
+  ...overrides,
+});
 
 describe('parseSubmissionReviewComponentId', () => {
   it('dqr / thr の全アクションを解析する', () => {
@@ -96,6 +136,16 @@ describe('parseSubmissionReviewComponentId', () => {
       'approve-submit',
     );
     expect(parseSubmissionReviewComponentId('thr:return-submit:the_1')?.action).toBe(
+      'return-submit',
+    );
+    expect(parseSubmissionReviewComponentId(`pfr:approve:${profileItem.id}`)).toEqual({
+      kind: 'member_profile',
+      action: 'approve',
+      id: profileItem.id,
+    });
+    expect(parseSubmissionReviewComponentId(`pfr:return:${profileItem.id}`)?.action).toBe('return');
+    expect(parseSubmissionReviewComponentId(`pfr:status:${profileItem.id}`)?.action).toBe('status');
+    expect(parseSubmissionReviewComponentId(`pfr:return-submit:${profileItem.id}`)?.action).toBe(
       'return-submit',
     );
   });
@@ -265,6 +315,25 @@ describe('parseSubmissionReviewPending', () => {
     expect(items[1]?.today?.sourceUrl).toBe('https://example.com/source');
     expect(items[1]?.canReview).toBe(false);
   });
+
+  it('P1 のプロフィール項目を最小化形で変換する (中身は保持しない)', () => {
+    const items = parseSubmissionReviewPending({
+      items: [profilePendingEntry({ canReview: false })],
+    });
+    expect(items).toHaveLength(1);
+    expect(items[0]?.kind).toBe('member_profile');
+    expect(items[0]?.title).toBe('新しい表示名');
+    expect(items[0]?.profile).toEqual({
+      reviewType: 'update',
+      slug: 'new-slug',
+      changedFields: ['表示名', '好きなゲーム'],
+      applicationNumber: null,
+    });
+    expect(items[0]?.canReview).toBe(false);
+    expect(items[0]?.daily).toBeNull();
+    expect(items[0]?.today).toBeNull();
+    expect(submissionReviewKey(items[0]!)).toBe(`pfr:${profileItem.id}`);
+  });
 });
 
 describe('Embed / ボタン / モーダル', () => {
@@ -317,6 +386,74 @@ describe('Embed / ボタン / モーダル', () => {
       .components[0];
     expect(dailyInput?.max_length).toBe(1000);
     expect(todayInput?.max_length).toBe(500);
+  });
+
+  it('プロフィール通知には表示名・slug・種別・変更項目名だけが入る', () => {
+    const embed = buildSubmissionReviewEmbed(profileItem, nowMs);
+    const text = JSON.stringify(embed);
+    expect(embed.title).toContain('プロフィール申請が届きました');
+    expect(text).toContain('新しい表示名');
+    expect(text).toContain('new-slug');
+    expect(text).toContain('更新');
+    expect(text).toContain('表示名、好きなゲーム');
+    expect(text).toContain(`種別キー: pfr:${profileItem.id}`);
+    expect(text).toContain('member-profile-reviews?review=');
+    // リマインド (24h) も同じ基盤でタイトルが変わる
+    expect(buildSubmissionReviewEmbed(profileItem, nowMs, 'reminder').title).toContain(
+      'リマインド',
+    );
+  });
+
+  it('プロフィールのボタンは承認/却下/状況確認 + Webリンクで、金額指定はない', () => {
+    const rows = buildSubmissionReviewButtons(profileItem);
+    const text = JSON.stringify(rows);
+    expect(text).toContain(`pfr:approve:${profileItem.id}`);
+    expect(text).toContain(`pfr:return:${profileItem.id}`);
+    expect(text).toContain(`pfr:status:${profileItem.id}`);
+    expect(text).not.toContain('approve-custom');
+    expect(text).toContain('member-profile-reviews?review=');
+  });
+
+  it('プロフィールで canReview:false なら承認・却下ボタンが無効化される', () => {
+    const rows = buildSubmissionReviewButtons({ ...profileItem, canReview: false });
+    const buttons = (
+      rows[0] as unknown as { components: { custom_id?: string; disabled?: boolean }[] }
+    ).components;
+    const byId = new Map(buttons.map((b) => [b.custom_id, b.disabled === true]));
+    expect(byId.get(`pfr:approve:${profileItem.id}`)).toBe(true);
+    expect(byId.get(`pfr:return:${profileItem.id}`)).toBe(true);
+    expect(byId.get(`pfr:status:${profileItem.id}`)).toBe(false);
+  });
+
+  it('プロフィールの却下モーダルは上限500字で却下理由を聞く', () => {
+    const modal = buildSubmissionReviewReturnModal('member_profile', profileItem.id);
+    expect(modal.custom_id).toBe(`pfr:return-submit:${profileItem.id}`);
+    expect(modal.title).toContain('却下理由');
+    const input = (modal.components?.[0] as { components: { max_length?: number }[] })
+      .components[0];
+    expect(input?.max_length).toBe(500);
+  });
+
+  it('プロフィールの処理済み Embed は承認/却下の文面になる', () => {
+    const approved = buildSubmissionReviewProcessedEmbed({
+      kind: 'member_profile',
+      id: profileItem.id,
+      title: profileItem.title,
+      action: 'approve',
+      approverDiscordUserId: operatorId,
+    });
+    expect(JSON.stringify(approved)).toContain('プロフィールの申請を承認しました');
+    const rejected = buildSubmissionReviewProcessedEmbed({
+      kind: 'member_profile',
+      id: profileItem.id,
+      title: profileItem.title,
+      action: 'return',
+      approverDiscordUserId: operatorId,
+      reason: 'slug が不適切です',
+    });
+    const rejectedText = JSON.stringify(rejected);
+    expect(rejectedText).toContain('プロフィールの申請を却下しました');
+    expect(rejectedText).toContain('却下理由: slug が不適切です');
   });
 
   it('処理済み Embed と DM Embed に結果が入る', () => {
@@ -431,6 +568,19 @@ describe('formatSubmissionReviewApiError', () => {
     expect(formatSubmissionReviewApiError(wrap('bot_api_disabled', 401))).toContain('有効化されて');
     expect(formatSubmissionReviewApiError({ ok: false, status: 0, data: null })).toContain(
       '接続できませんでした',
+    );
+    // プロフィール (P1) の主要コード
+    expect(formatSubmissionReviewApiError(wrap('self_review_not_allowed', 403))).toContain(
+      '自分の申請は審査できません',
+    );
+    expect(formatSubmissionReviewApiError(wrap('reviewer_comment_required', 422))).toContain(
+      '却下理由を入力',
+    );
+    expect(formatSubmissionReviewApiError(wrap('profile_review_already_processed', 409))).toContain(
+      '既に処理された可能性',
+    );
+    expect(formatSubmissionReviewApiError(wrap('profile_slug_conflict', 409))).toContain(
+      'スラッグが他のメンバーと競合',
     );
   });
 });
@@ -706,6 +856,194 @@ describe('handleSubmissionReviewComponent', () => {
   });
 });
 
+describe('handleSubmissionReviewComponent (プロフィール)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete process.env['IVRM_WEB_API_BASE_URL'];
+    delete process.env['HERTA_REVIEW_BOT_SECRET'];
+  });
+
+  function setupProfileFetch(
+    pendingOverrides: Record<string, unknown> = {},
+    decision: { status?: number; data?: unknown } = {},
+  ) {
+    process.env['IVRM_WEB_API_BASE_URL'] = 'https://api.example.test';
+    process.env['HERTA_REVIEW_BOT_SECRET'] = 'test-secret';
+    const calls: { url: string; body: Record<string, unknown> }[] = [];
+    const fetchMock = vi.fn(async (url: string, init?: { body?: string }) => {
+      const body = init?.body ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+      calls.push({ url, body });
+      if (url.endsWith('/review/bot/pending')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ items: [profilePendingEntry(pendingOverrides)] }),
+        };
+      }
+      const status = decision.status ?? 200;
+      return {
+        ok: status < 300,
+        status,
+        json: async () =>
+          decision.data ?? {
+            status: 'ok',
+            kind: 'member_profile',
+            reviewId: profileItem.id,
+            state: 'approved',
+            reviewLink: 'https://admin.ivrm.jp/member-profile-reviews',
+          },
+      };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return calls;
+  }
+
+  function makeContext(dmSend: ReturnType<typeof vi.fn>) {
+    return {
+      guildId,
+      config: { enabled: true, opsChannelId, approverRoleIds: [approverRoleId] },
+      client: {
+        channels: { fetch: async () => null },
+        users: { fetch: async () => ({ send: dmSend }) },
+      },
+    } as unknown as Parameters<typeof handleSubmissionReviewComponent>[0];
+  }
+
+  function makeInteraction(overrides: Record<string, unknown>) {
+    return {
+      guildId,
+      user: { id: operatorId },
+      member: { roles: [approverRoleId] },
+      isButton: () => true,
+      isModalSubmit: () => false,
+      isFromMessage: () => false,
+      message: null,
+      reply: vi.fn(async () => {}),
+      update: vi.fn(async () => {}),
+      deferReply: vi.fn(async () => {}),
+      deferUpdate: vi.fn(async () => {}),
+      editReply: vi.fn(async () => {}),
+      followUp: vi.fn(async () => {}),
+      showModal: vi.fn(async () => {}),
+      ...overrides,
+    } as unknown as Parameters<typeof handleSubmissionReviewComponent>[1] & {
+      reply: ReturnType<typeof vi.fn>;
+      editReply: ReturnType<typeof vi.fn>;
+      followUp: ReturnType<typeof vi.fn>;
+      showModal: ReturnType<typeof vi.fn>;
+    };
+  }
+
+  it('承認ボタンで profile/approve を reviewId のみで呼び、処理済みに更新する (DMは送らない)', async () => {
+    const calls = setupProfileFetch();
+    const dmSend = vi.fn(async () => {});
+    const interaction = makeInteraction({ customId: `pfr:approve:${profileItem.id}` });
+    await handleSubmissionReviewComponent(makeContext(dmSend), interaction);
+    const approveCalls = calls.filter((call) => call.url.endsWith('/review/bot/profile/approve'));
+    expect(approveCalls).toHaveLength(1);
+    expect(approveCalls[0]?.body).toMatchObject({
+      reviewId: profileItem.id,
+      approverRoleVerified: true,
+      discordUserId: operatorId,
+    });
+    expect(approveCalls[0]?.body).not.toHaveProperty('rewardPoints');
+    expect(interaction.editReply).toHaveBeenCalledTimes(1);
+    const updated = interaction.editReply.mock.calls[0]?.[0] as {
+      embeds: unknown[];
+      components: unknown[];
+    };
+    expect(updated.components).toEqual([]);
+    expect(JSON.stringify(updated.embeds)).toContain('プロフィールの申請を承認しました');
+    // P1 ペイロードに申請者の Discord ID が無いため Herta から DM は送らない
+    // (本人通知は Web 側の decideReview 経路が担う)
+    expect(dmSend).not.toHaveBeenCalled();
+  });
+
+  it('却下ボタンは理由モーダルを開き、送信で profile/reject へ reviewerComment を渡す', async () => {
+    const calls = setupProfileFetch();
+    const openInteraction = makeInteraction({ customId: `pfr:return:${profileItem.id}` });
+    await handleSubmissionReviewComponent(makeContext(vi.fn(async () => {})), openInteraction);
+    expect(openInteraction.showModal).toHaveBeenCalledTimes(1);
+    const modal = openInteraction.showModal.mock.calls[0]?.[0] as { custom_id?: string };
+    expect(modal.custom_id).toBe(`pfr:return-submit:${profileItem.id}`);
+    expect(calls.filter((call) => call.url.includes('/profile/reject'))).toHaveLength(0);
+
+    const submitInteraction = makeInteraction({
+      customId: `pfr:return-submit:${profileItem.id}`,
+      isButton: () => false,
+      isModalSubmit: () => true,
+      fields: { getTextInputValue: () => 'slug が不適切です' },
+    });
+    await handleSubmissionReviewComponent(makeContext(vi.fn(async () => {})), submitInteraction);
+    const rejectCalls = calls.filter((call) => call.url.endsWith('/review/bot/profile/reject'));
+    expect(rejectCalls).toHaveLength(1);
+    expect(rejectCalls[0]?.body).toMatchObject({
+      reviewId: profileItem.id,
+      reviewerComment: 'slug が不適切です',
+    });
+    expect(rejectCalls[0]?.body).not.toHaveProperty('reason');
+  });
+
+  it('却下理由が空ならローカルで弾き、reject API を呼ばない', async () => {
+    const calls = setupProfileFetch();
+    const interaction = makeInteraction({
+      customId: `pfr:return-submit:${profileItem.id}`,
+      isButton: () => false,
+      isModalSubmit: () => true,
+      fields: { getTextInputValue: () => '  ' },
+    });
+    await handleSubmissionReviewComponent(makeContext(vi.fn(async () => {})), interaction);
+    expect(String(interaction.reply.mock.calls[0]?.[0]?.content)).toContain('却下理由を入力');
+    expect(calls.filter((call) => call.url.includes('/profile/reject'))).toHaveLength(0);
+  });
+
+  it('canReview:false の自分の申請は承認 API を呼ばずに自己審査禁止を表示する', async () => {
+    const calls = setupProfileFetch({ canReview: false });
+    const interaction = makeInteraction({ customId: `pfr:approve:${profileItem.id}` });
+    await handleSubmissionReviewComponent(makeContext(vi.fn(async () => {})), interaction);
+    expect(calls.filter((call) => call.url.includes('/profile/approve'))).toHaveLength(0);
+    expect(interaction.followUp).toHaveBeenCalledTimes(1);
+    expect(String(interaction.followUp.mock.calls[0]?.[0]?.content)).toContain(
+      '自分の申請は審査できません',
+    );
+  });
+
+  it('金額指定はプロフィールでは受け付けない', async () => {
+    const calls = setupProfileFetch();
+    const interaction = makeInteraction({ customId: `pfr:approve-custom:${profileItem.id}` });
+    await handleSubmissionReviewComponent(makeContext(vi.fn(async () => {})), interaction);
+    expect(interaction.showModal).not.toHaveBeenCalled();
+    expect(String(interaction.reply.mock.calls[0]?.[0]?.content)).toContain(
+      'ポイント指定はありません',
+    );
+    expect(calls).toHaveLength(0);
+  });
+
+  it('自己審査 403 (API) は分かりやすい文面で返る', async () => {
+    setupProfileFetch(
+      {},
+      { status: 403, data: { status: 'error', code: 'self_review_not_allowed' } },
+    );
+    const interaction = makeInteraction({ customId: `pfr:approve:${profileItem.id}` });
+    await handleSubmissionReviewComponent(makeContext(vi.fn(async () => {})), interaction);
+    expect(interaction.followUp).toHaveBeenCalledTimes(1);
+    expect(String(interaction.followUp.mock.calls[0]?.[0]?.content)).toContain(
+      '自分の申請は審査できません',
+    );
+  });
+
+  it('状況確認でプロフィールの要約 (slug・変更項目) を返す', async () => {
+    setupProfileFetch();
+    const interaction = makeInteraction({ customId: `pfr:status:${profileItem.id}` });
+    await handleSubmissionReviewComponent(makeContext(vi.fn(async () => {})), interaction);
+    expect(interaction.editReply).toHaveBeenCalledTimes(1);
+    const content = String(interaction.editReply.mock.calls[0]?.[0]?.content);
+    expect(content).toContain('プロフィールの申請は審査待ちです');
+    expect(content).toContain('new-slug');
+    expect(content).toContain('表示名、好きなゲーム');
+  });
+});
+
 describe('runSubmissionReviewCycle', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -808,6 +1146,23 @@ describe('runSubmissionReviewCycle', () => {
       discordUserId: operatorId,
       approverRoleVerified: true,
     });
+  });
+
+  it('プロフィール申請も1件1メッセージ・pfrボタン付きで通知する', async () => {
+    setupFetch([profilePendingEntry()]);
+    const send = vi.fn(async (_options: unknown) => {});
+    await runSubmissionReviewCycle(makeContext({ guildIdSuffix: 'profile-new', send }), nowMs);
+    expect(send).toHaveBeenCalledTimes(1);
+    const payload = send.mock.calls[0]?.[0] as unknown as {
+      embeds: unknown[];
+      components: unknown[];
+      allowedMentions: { parse: [] };
+    };
+    expect(payload.allowedMentions).toEqual({ parse: [] });
+    expect(JSON.stringify(payload.embeds)).toContain('プロフィール申請が届きました');
+    expect(JSON.stringify(payload.embeds)).toContain('new-slug');
+    expect(JSON.stringify(payload.components)).toContain(`pfr:approve:${profileItem.id}`);
+    expect(JSON.stringify(payload.components)).not.toContain('approve-custom');
   });
 
   it('直近24時間に通知済みなら再送しない', async () => {
