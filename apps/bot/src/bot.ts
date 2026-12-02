@@ -11,6 +11,7 @@ import {
 } from 'discord.js';
 import { Redis } from 'ioredis';
 import { randomUUID } from 'node:crypto';
+import { startCommonPointsOutboxWorker } from './activity/common-points-worker.js';
 import {
   getAllCommunityPointsEntries,
   getPrismaClient,
@@ -333,6 +334,7 @@ export class HertaBot {
   private readonly gatewayObservationIntervalMs: number;
   private gatewayObservationTimer?: NodeJS.Timeout;
   private activityIvrmSyncTimer?: NodeJS.Timeout;
+  private stopCommonPointsOutbox?: () => Promise<void>;
   private activityIvrmSyncInFlight = false;
   private activityDailySyncTimer?: NodeJS.Timeout;
   private activityDailySyncInFlight = false;
@@ -1349,6 +1351,7 @@ export class HertaBot {
       this.discordHealth.observe(this.client);
     }, this.gatewayObservationIntervalMs);
     this.gatewayObservationTimer.unref();
+    this.stopCommonPointsOutbox = startCommonPointsOutboxWorker(this.prisma, this.logger);
 
     this.startActivityIvrmSync();
     this.startActivityDailySync();
@@ -2163,6 +2166,8 @@ export class HertaBot {
 
   /** Bot を停止する */
   async stop(): Promise<void> {
+    await this.stopCommonPointsOutbox?.();
+    this.stopCommonPointsOutbox = undefined;
     if (this.gatewayObservationTimer) {
       clearInterval(this.gatewayObservationTimer);
       this.gatewayObservationTimer = undefined;
