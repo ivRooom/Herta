@@ -20,9 +20,13 @@ import { memberRoleIds } from './minecraft-status.js';
 /**
  * Submission Review (#996, ivrm-web Epic #1822 S3):
  * メンバー申請 (デイリー問題 / 今日は何の日) の Discord 審査プラグイン。
+ * プロフィール申請 (#1117, ivrm-web Epic #2478 P2) は P1 (ivrm-web #2489) の
+ * Review Bot API 拡張に相乗りして追加した。ペイロードは表示名・slug・
+ * 変更項目名だけの最小化形で、スナップショットの中身は扱わない。
  *
  * 骨格は minecraft-status の `mcw:` 基盤 (#894 / #916) の流用:
- * - customId プレフィックス `dqr:` (デイリー) / `thr:` (今日は何の日)
+ * - customId プレフィックス `dqr:` (デイリー) / `thr:` (今日は何の日) /
+ *   `pfr:` (プロフィール)
  * - 承認は Studio 設定の専用ロールをハンドラ内でも再検証 (fail-closed)
  * - 差し戻しは理由モーダル必須、結果は申請者へ DM (fail-soft)
  * - 通知の dedup は運営チャンネルの Bot 自身の投稿を走査して
@@ -47,15 +51,20 @@ const COLOR_RETURNED = 0xed4245;
 
 export const SUBMISSION_REVIEW_DAILY_PREFIX = 'dqr:';
 export const SUBMISSION_REVIEW_TODAY_PREFIX = 'thr:';
+export const SUBMISSION_REVIEW_PROFILE_PREFIX = 'pfr:';
 
-export type SubmissionReviewKind = 'daily_quiz' | 'today_history';
+export type SubmissionReviewKind = 'daily_quiz' | 'today_history' | 'member_profile';
 
 export function submissionReviewPrefix(kind: SubmissionReviewKind): string {
-  return kind === 'daily_quiz' ? SUBMISSION_REVIEW_DAILY_PREFIX : SUBMISSION_REVIEW_TODAY_PREFIX;
+  if (kind === 'daily_quiz') return SUBMISSION_REVIEW_DAILY_PREFIX;
+  if (kind === 'member_profile') return SUBMISSION_REVIEW_PROFILE_PREFIX;
+  return SUBMISSION_REVIEW_TODAY_PREFIX;
 }
 
 export function submissionReviewKindLabel(kind: SubmissionReviewKind): string {
-  return kind === 'daily_quiz' ? 'デイリー問題' : '今日は何の日';
+  if (kind === 'daily_quiz') return 'デイリー問題';
+  if (kind === 'member_profile') return 'プロフィール';
+  return '今日は何の日';
 }
 
 export const SUBMISSION_REVIEW_DEFAULT_POINTS = 5;
@@ -63,6 +72,8 @@ export const SUBMISSION_REVIEW_MIN_POINTS = 1;
 export const SUBMISSION_REVIEW_MAX_POINTS = 30;
 export const SUBMISSION_REVIEW_DAILY_RETURN_MAX_LENGTH = 1000;
 export const SUBMISSION_REVIEW_TODAY_RETURN_MAX_LENGTH = 500;
+/** プロフィールの却下理由は Web と同じ 1〜500 字 (P1 の検証と一致) */
+export const SUBMISSION_REVIEW_PROFILE_REJECT_MAX_LENGTH = 500;
 
 export const SUBMISSION_REVIEW_UNAVAILABLE_MESSAGE =
   '申請審査のBot連携は現在有効化されていません（運営側の設定待ちです）。審査は Web 管理画面から行えます。';
@@ -217,7 +228,27 @@ export function formatSubmissionReviewApiError(result: SubmissionReviewApiResult
     case 'approver_role_required':
       return '申請審査の専用ロールが必要です。';
     case 'today_history_self_review':
+    case 'self_review_not_allowed':
       return '自分の申請は審査できません（自己審査禁止）。他の審査担当者にお願いしてください。';
+    case 'reviewer_comment_required':
+      return '却下理由を入力してください。';
+    case 'reviewer_comment_too_long':
+      return `却下理由は ${SUBMISSION_REVIEW_PROFILE_REJECT_MAX_LENGTH} 文字以内で入力してください。`;
+    case 'profile_review_not_found':
+      return 'その申請が見つかりませんでした。既に削除された可能性があります。';
+    case 'profile_review_already_processed':
+    case 'profile_review_draft_state_conflict':
+      return 'その申請は既に処理された可能性があります。状況確認で最新状態を確認してください。';
+    case 'profile_slug_conflict':
+      return '公開スラッグが他のメンバーと競合しています。Web 管理画面で確認してください。';
+    case 'profile_review_snapshot_invalid':
+      return '申請内容が審査可能な形になっていません。Web 管理画面で確認してください。';
+    case 'profile_member_inactive':
+      return '対象メンバーが有効な状態ではありません。Web 管理画面で確認してください。';
+    case 'member_profile_service_unconfigured':
+      return 'プロフィール審査のサーバー側設定が未整備のため、現在処理できません。運営にお知らせください。';
+    case 'invalid_request':
+      return '入力内容が正しくありません。内容を確認して再度お試しください。';
     case 'reward_required':
       return '付与ポイントを指定してください。';
     case 'reward_invalid':
@@ -275,11 +306,20 @@ export interface SubmissionReviewTodayDetail {
   sourceLabel: string | null;
 }
 
+export interface SubmissionReviewProfileDetail {
+  /** 申請種別: 新規作成 (create) / 更新 (update) */
+  reviewType: string | null;
+  slug: string | null;
+  /** 変更項目の「名前」だけ (中身は P1 の時点で渡ってこない) */
+  changedFields: string[];
+  applicationNumber: string | null;
+}
+
 export interface SubmissionReviewPendingItem {
   kind: SubmissionReviewKind;
   id: string;
   state: string;
-  /** 表示用タイトル (デイリーは問題文、今日は何の日は entry の title) */
+  /** 表示用タイトル (デイリーは問題文、今日は何の日は entry の title、プロフィールは表示名) */
   title: string;
   authorDisplayName: string | null;
   authorDiscordUserId: string | null;
@@ -288,9 +328,10 @@ export interface SubmissionReviewPendingItem {
   canReview: boolean;
   daily: SubmissionReviewDailyDetail | null;
   today: SubmissionReviewTodayDetail | null;
+  profile: SubmissionReviewProfileDetail | null;
 }
 
-/** dedup 用の申請キー (`dqr:<id>` / `thr:<id>`) */
+/** dedup 用の申請キー (`dqr:<id>` / `thr:<id>` / `pfr:<id>`) */
 export function submissionReviewKey(
   item: Pick<SubmissionReviewPendingItem, 'kind' | 'id'>,
 ): string {
@@ -305,7 +346,7 @@ export function parseSubmissionReviewPending(
   for (const entry of entries) {
     if (!isRecord(entry)) continue;
     const kind = entry['kind'];
-    if (kind !== 'daily_quiz' && kind !== 'today_history') continue;
+    if (kind !== 'daily_quiz' && kind !== 'today_history' && kind !== 'member_profile') continue;
     const id = apiString(entry['id']);
     if (!id) continue;
     const quiz = isRecord(entry['quiz']) ? entry['quiz'] : null;
@@ -320,7 +361,9 @@ export function parseSubmissionReviewPending(
       title:
         kind === 'daily_quiz'
           ? ((quiz ? apiString(quiz['question']) : null) ?? '(問題文なし)')
-          : (apiString(entry['title']) ?? '(タイトルなし)'),
+          : kind === 'member_profile'
+            ? (apiString(entry['authorDisplayName']) ?? '(表示名なし)')
+            : (apiString(entry['title']) ?? '(タイトルなし)'),
       authorDisplayName: apiString(entry['authorDisplayName']),
       authorDiscordUserId: apiString(entry['authorDiscordUserId']),
       submittedAt: apiString(entry['submittedAt']) ?? apiString(entry['createdAt']),
@@ -348,6 +391,19 @@ export function parseSubmissionReviewPending(
               originYear: apiNumber(entry['originYear']),
               sourceUrl: apiString(entry['sourceUrl']),
               sourceLabel: apiString(entry['sourceLabel']),
+            }
+          : null,
+      profile:
+        kind === 'member_profile'
+          ? {
+              reviewType: apiString(entry['reviewType']),
+              slug: apiString(entry['slug']),
+              changedFields: Array.isArray(entry['changedFields'])
+                ? entry['changedFields'].filter(
+                    (field): field is string => typeof field === 'string',
+                  )
+                : [],
+              applicationNumber: apiString(entry['applicationNumber']),
             }
           : null,
     });
@@ -425,6 +481,9 @@ export function parseSubmissionReviewComponentId(customId: string): {
   } else if (customId.startsWith(SUBMISSION_REVIEW_TODAY_PREFIX)) {
     kind = 'today_history';
     rest = customId.slice(SUBMISSION_REVIEW_TODAY_PREFIX.length);
+  } else if (customId.startsWith(SUBMISSION_REVIEW_PROFILE_PREFIX)) {
+    kind = 'member_profile';
+    rest = customId.slice(SUBMISSION_REVIEW_PROFILE_PREFIX.length);
   } else {
     return null;
   }
@@ -468,18 +527,22 @@ export function buildSubmissionReviewReturnModal(
   id: string,
 ): APIModalInteractionResponseCallbackData {
   const prefix = submissionReviewPrefix(kind);
+  const profile = kind === 'member_profile';
   const maxLength =
     kind === 'daily_quiz'
       ? SUBMISSION_REVIEW_DAILY_RETURN_MAX_LENGTH
-      : SUBMISSION_REVIEW_TODAY_RETURN_MAX_LENGTH;
+      : kind === 'member_profile'
+        ? SUBMISSION_REVIEW_PROFILE_REJECT_MAX_LENGTH
+        : SUBMISSION_REVIEW_TODAY_RETURN_MAX_LENGTH;
+  const reasonLabel = profile ? '却下理由' : '差し戻し理由';
   return new ModalBuilder()
     .setCustomId(`${prefix}return-submit:${id}`)
-    .setTitle('差し戻し理由の入力')
+    .setTitle(`${reasonLabel}の入力`)
     .addComponents(
       new ActionRowBuilder<TextInputBuilder>().addComponents(
         new TextInputBuilder()
           .setCustomId('reason')
-          .setLabel('差し戻し理由 (申請者にも通知されます)')
+          .setLabel(`${reasonLabel} (申請者にも通知されます)`)
           .setStyle(TextInputStyle.Paragraph)
           .setRequired(true)
           .setMaxLength(maxLength),
@@ -546,7 +609,9 @@ export function buildSubmissionReviewEmbed(
         ? `⏰ リマインド: ${kindLabel}の申請が審査待ちです`
         : item.kind === 'daily_quiz'
           ? '📝 デイリー問題の申請が届きました'
-          : '📅 今日は何の日の申請が届きました',
+          : item.kind === 'member_profile'
+            ? '👤 プロフィール申請が届きました'
+            : '📅 今日は何の日の申請が届きました',
     );
 
   if (item.kind === 'daily_quiz' && item.daily) {
@@ -584,6 +649,32 @@ export function buildSubmissionReviewEmbed(
         1024,
       ),
     });
+  } else if (item.profile) {
+    // プロフィールは最小化ペイロードの範囲だけ表示する (中身は Web で確認)
+    embed.addFields(
+      { name: '表示名', value: truncate(item.title, 256), inline: true },
+      { name: 'slug', value: item.profile.slug ?? '(なし)', inline: true },
+      {
+        name: '申請種別',
+        value:
+          item.profile.reviewType === 'create'
+            ? '新規'
+            : item.profile.reviewType === 'update'
+              ? '更新'
+              : '不明',
+        inline: true,
+      },
+      {
+        name: '変更項目',
+        value:
+          item.profile.changedFields.length > 0
+            ? truncate(item.profile.changedFields.join('、'), 1024)
+            : '(なし)',
+      },
+    );
+    if (item.profile.applicationNumber) {
+      embed.addFields({ name: '申請番号', value: item.profile.applicationNumber, inline: true });
+    }
   }
 
   // 申請IDと種別キーは人間向けの表示用。dedup は通知ボタンの customId
@@ -609,6 +700,10 @@ export function buildSubmissionReviewEmbed(
     embed.setFooter({
       text: '承認ボタンを押すと、出典を確認済みとして記録されます（承認＝出典確認の申告）。自分の申請は審査できません。',
     });
+  } else if (item.kind === 'member_profile') {
+    embed.setFooter({
+      text: '申請内容の確認は審査リンク先（Web）で行ってください。自分の申請は審査できません。',
+    });
   } else if (reminder) {
     embed.setFooter({ text: '審査待ちから24時間ごとにリマインドしています。' });
   }
@@ -616,31 +711,49 @@ export function buildSubmissionReviewEmbed(
 }
 
 export function buildSubmissionReviewButtons(
-  item: Pick<SubmissionReviewPendingItem, 'kind' | 'id' | 'reviewLink'>,
+  item: Pick<SubmissionReviewPendingItem, 'kind' | 'id' | 'reviewLink' | 'canReview'>,
 ): APIActionRowComponent<APIButtonComponent>[] {
   const prefix = submissionReviewPrefix(item.kind);
-  const rows: APIActionRowComponent<APIButtonComponent>[] = [
-    new ActionRowBuilder<ButtonBuilder>()
-      .addComponents(
-        new ButtonBuilder()
-          .setCustomId(`${prefix}approve:${item.id}`)
-          .setLabel(`承認（${SUBMISSION_REVIEW_DEFAULT_POINTS}.0pt）`)
-          .setStyle(ButtonStyle.Success),
-        new ButtonBuilder()
-          .setCustomId(`${prefix}approve-custom:${item.id}`)
-          .setLabel('金額を指定して承認')
-          .setStyle(ButtonStyle.Primary),
-        new ButtonBuilder()
-          .setCustomId(`${prefix}return:${item.id}`)
-          .setLabel('差し戻し')
-          .setStyle(ButtonStyle.Danger),
-        new ButtonBuilder()
-          .setCustomId(`${prefix}status:${item.id}`)
-          .setLabel('状況確認')
-          .setStyle(ButtonStyle.Secondary),
-      )
-      .toJSON(),
-  ];
+  // プロフィールはポイント指定なしのワンクリック承認 + 却下 (理由モーダル)。
+  // 自己審査不可 (canReview:false) の項目は承認・却下ボタンを無効化し、
+  // 状況確認だけ使えるようにする (API 側でも 403 になる二重防御)
+  const actionButtons =
+    item.kind === 'member_profile'
+      ? new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(`${prefix}approve:${item.id}`)
+            .setLabel('承認')
+            .setStyle(ButtonStyle.Success)
+            .setDisabled(item.canReview === false),
+          new ButtonBuilder()
+            .setCustomId(`${prefix}return:${item.id}`)
+            .setLabel('却下')
+            .setStyle(ButtonStyle.Danger)
+            .setDisabled(item.canReview === false),
+          new ButtonBuilder()
+            .setCustomId(`${prefix}status:${item.id}`)
+            .setLabel('状況確認')
+            .setStyle(ButtonStyle.Secondary),
+        )
+      : new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(`${prefix}approve:${item.id}`)
+            .setLabel(`承認（${SUBMISSION_REVIEW_DEFAULT_POINTS}.0pt）`)
+            .setStyle(ButtonStyle.Success),
+          new ButtonBuilder()
+            .setCustomId(`${prefix}approve-custom:${item.id}`)
+            .setLabel('金額を指定して承認')
+            .setStyle(ButtonStyle.Primary),
+          new ButtonBuilder()
+            .setCustomId(`${prefix}return:${item.id}`)
+            .setLabel('差し戻し')
+            .setStyle(ButtonStyle.Danger),
+          new ButtonBuilder()
+            .setCustomId(`${prefix}status:${item.id}`)
+            .setLabel('状況確認')
+            .setStyle(ButtonStyle.Secondary),
+        );
+  const rows: APIActionRowComponent<APIButtonComponent>[] = [actionButtons.toJSON()];
   if (item.reviewLink) {
     rows.push(
       new ActionRowBuilder<ButtonBuilder>()
@@ -679,10 +792,15 @@ export interface SubmissionReviewResultInfo {
 export function buildSubmissionReviewProcessedEmbed(info: SubmissionReviewResultInfo): APIEmbed {
   const kindLabel = submissionReviewKindLabel(info.kind);
   const approved = info.action === 'approve';
+  const rejected = info.kind === 'member_profile' && !approved;
   const embed = new EmbedBuilder()
     .setColor(approved ? COLOR_APPROVED : COLOR_RETURNED)
     .setTitle(
-      approved ? `✅ ${kindLabel}の申請を承認しました` : `↩️ ${kindLabel}の申請を差し戻しました`,
+      approved
+        ? `✅ ${kindLabel}の申請を承認しました`
+        : rejected
+          ? `↩️ ${kindLabel}の申請を却下しました`
+          : `↩️ ${kindLabel}の申請を差し戻しました`,
     );
   if (info.title) {
     embed.setDescription(truncate(info.title, 500));
@@ -715,7 +833,9 @@ export function buildSubmissionReviewProcessedEmbed(info: SubmissionReviewResult
       lines.push('出典確認: 承認により確認済みとして記録されました');
     }
   } else if (info.reason) {
-    lines.push(`差し戻し理由: ${truncate(info.reason, 500)}`);
+    lines.push(
+      `${info.kind === 'member_profile' ? '却下理由' : '差し戻し理由'}: ${truncate(info.reason, 500)}`,
+    );
   }
   embed.addFields({ name: '処理結果', value: lines.join('\n') });
   if (info.reviewLink) {
@@ -732,7 +852,9 @@ export function buildSubmissionReviewNoticeEmbed(info: SubmissionReviewResultInf
     .setTitle(
       approved
         ? `✅ ${kindLabel}の申請が承認されました`
-        : `↩️ ${kindLabel}の申請が差し戻されました`,
+        : info.kind === 'member_profile'
+          ? `↩️ ${kindLabel}の申請が却下されました`
+          : `↩️ ${kindLabel}の申請が差し戻されました`,
     );
   if (info.title) {
     embed.setDescription(truncate(info.title, 500));
@@ -762,7 +884,10 @@ export function buildSubmissionReviewNoticeEmbed(info: SubmissionReviewResultInf
         .join('\n'),
     );
     if (info.reason) {
-      embed.addFields({ name: '差し戻し理由', value: truncate(info.reason, 1000) });
+      embed.addFields({
+        name: info.kind === 'member_profile' ? '却下理由' : '差し戻し理由',
+        value: truncate(info.reason, 1000),
+      });
     }
   }
   return embed.toJSON();
@@ -797,7 +922,7 @@ export interface SubmissionReviewChannelMessage {
     footer?: { text?: string };
     fields?: { name?: string; value?: string }[];
   }[];
-  /** 通知ボタン (Bot 生成の customId `dqr:<id>` / `thr:<id>` を持つ行) */
+  /** 通知ボタン (Bot 生成の customId `dqr:<id>` / `thr:<id>` / `pfr:<id>` を持つ行) */
   components?: {
     components?: { customId?: string; custom_id?: string }[];
   }[];
@@ -1252,12 +1377,17 @@ export async function runSubmissionReviewCycle(
 // ---------------------------------------------------------------------------
 
 function reviewApiPath(kind: SubmissionReviewKind, action: 'approve' | 'return'): string {
+  if (kind === 'member_profile') {
+    // P1 の profile エンドポイントは approve / reject の命名 (差し戻しではなく却下)
+    return action === 'approve' ? '/review/bot/profile/approve' : '/review/bot/profile/reject';
+  }
   return kind === 'daily_quiz'
     ? `/review/bot/daily/${action}`
     : `/review/bot/today-history/${action}`;
 }
 
 function reviewIdField(kind: SubmissionReviewKind): string {
+  if (kind === 'member_profile') return 'reviewId';
   return kind === 'daily_quiz' ? 'submissionId' : 'entryId';
 }
 
@@ -1294,6 +1424,13 @@ export async function handleSubmissionReviewComponent(
 
   if (parsed.action === 'approve-custom') {
     if (!interaction.isButton()) return;
+    if (parsed.kind === 'member_profile') {
+      await componentEphemeralReply(
+        interaction,
+        'プロフィール申請の承認は「承認」ボタンから行ってください（ポイント指定はありません）。',
+      );
+      return;
+    }
     await interaction.showModal(buildSubmissionReviewApproveModal(parsed.kind, parsed.id));
     return;
   }
@@ -1325,17 +1462,25 @@ export async function handleSubmissionReviewComponent(
       );
       return;
     }
-    await componentDeferredReply(
-      interaction,
-      [
-        `${submissionReviewKindLabel(target.kind)}の申請は審査待ちです。`,
-        `申請ID: ${target.id}`,
-        `状態: ${target.state}`,
-        `申請日時: ${formatSubmittedAt(target.submittedAt)}（経過 約${submissionReviewElapsedHours(target, Date.now())}時間）`,
-        `審査リンク: ${target.reviewLink}`,
-      ].join('\n'),
-      'reply',
-    );
+    const statusLines = [
+      `${submissionReviewKindLabel(target.kind)}の申請は審査待ちです。`,
+      `申請ID: ${target.id}`,
+      `状態: ${target.state}`,
+      `申請日時: ${formatSubmittedAt(target.submittedAt)}（経過 約${submissionReviewElapsedHours(target, Date.now())}時間）`,
+      `審査リンク: ${target.reviewLink}`,
+    ];
+    if (target.profile) {
+      statusLines.push(
+        `表示名: ${target.title}`,
+        `slug: ${target.profile.slug ?? '(なし)'}`,
+        `申請種別: ${target.profile.reviewType === 'create' ? '新規' : target.profile.reviewType === 'update' ? '更新' : '不明'}`,
+        `変更項目: ${target.profile.changedFields.length > 0 ? target.profile.changedFields.join('、') : '(なし)'}`,
+      );
+      if (!target.canReview) {
+        statusLines.push('備考: この申請は自分の申請のため審査できません（自己審査禁止）');
+      }
+    }
+    await componentDeferredReply(interaction, statusLines.join('\n'), 'reply');
     return;
   }
 
@@ -1347,6 +1492,13 @@ export async function handleSubmissionReviewComponent(
     if (!interaction.isButton()) return;
     rewardPoints = SUBMISSION_REVIEW_DEFAULT_POINTS;
   } else if (parsed.action === 'approve-submit') {
+    if (parsed.kind === 'member_profile') {
+      await componentEphemeralReply(
+        interaction,
+        'プロフィール申請の承認は「承認」ボタンから行ってください（ポイント指定はありません）。',
+      );
+      return;
+    }
     if (!interaction.isModalSubmit()) return;
     const parsedPoints = parseReviewPointsInput(
       interaction.fields?.getTextInputValue('rewardPoints') ?? '',
@@ -1362,15 +1514,18 @@ export async function handleSubmissionReviewComponent(
     const maxLength =
       parsed.kind === 'daily_quiz'
         ? SUBMISSION_REVIEW_DAILY_RETURN_MAX_LENGTH
-        : SUBMISSION_REVIEW_TODAY_RETURN_MAX_LENGTH;
+        : parsed.kind === 'member_profile'
+          ? SUBMISSION_REVIEW_PROFILE_REJECT_MAX_LENGTH
+          : SUBMISSION_REVIEW_TODAY_RETURN_MAX_LENGTH;
+    const reasonLabel = parsed.kind === 'member_profile' ? '却下理由' : '差し戻し理由';
     if (!reason) {
-      await componentEphemeralReply(interaction, '差し戻し理由を入力してください。');
+      await componentEphemeralReply(interaction, `${reasonLabel}を入力してください。`);
       return;
     }
     if ([...reason].length > maxLength) {
       await componentEphemeralReply(
         interaction,
-        `差し戻し理由は ${maxLength} 文字以内で入力してください。`,
+        `${reasonLabel}は ${maxLength} 文字以内で入力してください。`,
       );
       return;
     }
@@ -1390,10 +1545,28 @@ export async function handleSubmissionReviewComponent(
   const before = await fetchSubmissionReviewPending(api, base);
   const target = before?.find((item) => item.kind === parsed.kind && item.id === parsed.id);
 
+  // プロフィールの自己審査はボタンの無効化に加えて、ここでも API を呼ぶ前に
+  // 止める (pending の canReview は実行者本人向けに計算されている)。
+  // 最終防御は P1 側の 403 (self_review_not_allowed)
+  if (parsed.kind === 'member_profile' && target && !target.canReview) {
+    await componentDeferredReply(
+      interaction,
+      '自分の申請は審査できません（自己審査禁止）。他の審査担当者にお願いしてください。',
+      deferredKind,
+    );
+    return;
+  }
+
   const result = await callSubmissionReviewApi(api, reviewApiPath(parsed.kind, action), {
     ...base,
     [reviewIdField(parsed.kind)]: parsed.id,
-    ...(action === 'approve' ? { rewardPoints } : { reason }),
+    ...(parsed.kind === 'member_profile'
+      ? action === 'approve'
+        ? {}
+        : { reviewerComment: reason }
+      : action === 'approve'
+        ? { rewardPoints }
+        : { reason }),
   });
   if (!result.ok || !result.data) {
     await componentDeferredReply(interaction, formatSubmissionReviewApiError(result), deferredKind);
@@ -1409,7 +1582,11 @@ export async function handleSubmissionReviewComponent(
     action,
     approverDiscordUserId: approverId,
     rewardPoints:
-      action === 'approve' ? (rewardMilli !== null ? rewardMilli / 1000 : rewardPoints) : null,
+      action === 'approve' && parsed.kind !== 'member_profile'
+        ? rewardMilli !== null
+          ? rewardMilli / 1000
+          : rewardPoints
+        : null,
     reason,
     questionCreated: data['questionCreated'] === true,
     questionAlreadyExists: data['questionAlreadyExists'] === true,
@@ -1483,7 +1660,8 @@ export const submissionReviewPlugin = definePlugin<
           if (!interaction || typeof interaction.customId !== 'string') return;
           if (
             !interaction.customId.startsWith(SUBMISSION_REVIEW_DAILY_PREFIX) &&
-            !interaction.customId.startsWith(SUBMISSION_REVIEW_TODAY_PREFIX)
+            !interaction.customId.startsWith(SUBMISSION_REVIEW_TODAY_PREFIX) &&
+            !interaction.customId.startsWith(SUBMISSION_REVIEW_PROFILE_PREFIX)
           ) {
             return;
           }

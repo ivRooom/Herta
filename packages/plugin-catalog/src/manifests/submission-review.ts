@@ -5,7 +5,7 @@ export const submissionReviewManifest: PluginManifest = {
   name: 'Submission Review',
   version: '1.0.0',
   description:
-    'メンバー申請（デイリー問題・今日は何の日）をDiscordへ通知し、ボタンとモーダルで審査できます',
+    'メンバー申請（デイリー問題・今日は何の日・プロフィール）をDiscordへ通知し、ボタンとモーダルで審査できます',
   author: { name: 'Herta' },
   category: 'utility',
   permissions: [
@@ -13,7 +13,7 @@ export const submissionReviewManifest: PluginManifest = {
       id: 'submission-review.review',
       name: 'メンバー申請の審査',
       description:
-        'デイリー問題申請と今日は何の日申請の承認・差し戻し・ポイント指定を行います（専用ロール必須）',
+        'デイリー問題申請・今日は何の日申請・プロフィール申請の承認・差し戻し/却下・ポイント指定を行います（専用ロール必須）',
     },
   ],
   dependencies: [],
