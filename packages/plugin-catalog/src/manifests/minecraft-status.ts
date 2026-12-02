@@ -3,7 +3,7 @@ import type { PluginManifest } from '@herta/shared';
 export const minecraftStatusManifest: PluginManifest = {
   id: 'minecraft-status',
   name: 'Minecraft Status',
-  version: '1.6.0',
+  version: '1.7.0',
   description: 'Minecraftサーバーの稼働状態・プレイヤー・リソースを確認できます',
   author: { name: 'Herta' },
   category: 'utility',
@@ -144,11 +144,11 @@ export const minecraftStatusManifest: PluginManifest = {
       },
       whitelistOpsChannelId: {
         type: 'string',
-        title: 'ホワイトリスト審査リマインドの通知先チャンネルID',
+        title: 'ホワイトリスト審査通知の通知先チャンネルID',
         default: '',
         'x-herta-ui': {
           section: 'ホワイトリスト承認',
-          help: 'ホワイトリスト連携申請が24時間を超えて審査待ちのときに、リマインドを投稿するテキストチャンネルのIDを指定します。未設定の場合はリマインドしません。',
+          help: 'ホワイトリスト連携申請が届いたら即時通知し、審査待ちが続く場合は3時間ごとにリマインドを投稿するテキストチャンネルのIDを指定します。未設定の場合は通知しません。',
         },
       },
     },

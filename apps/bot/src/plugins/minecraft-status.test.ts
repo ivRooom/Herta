@@ -11,8 +11,13 @@ import {
   buildMinecraftPendingRequestsEmbed,
   buildMinecraftRejectModal,
   buildMinecraftReviewNoticeEmbed,
-  buildMinecraftWhitelistReminderEmbed,
-  collectRecentlyRemindedRequestIds,
+  buildMinecraftWhitelistNotificationEmbed,
+  buildMinecraftWhitelistNotificationRows,
+  buildMinecraftWhitelistProcessedEmbed,
+  buildMinecraftWhitelistStatusText,
+  classifyMinecraftWhitelistNotifications,
+  collectMinecraftNotificationHistory,
+  formatMinecraftWhitelistSyncResult,
   formatMinecraftBotApiError,
   formatMinecraftLinkStatus,
   formatMinecraftPendingRequests,
@@ -23,7 +28,6 @@ import {
   rememberMinecraftWhitelistOperator,
   resolveMinecraftBotApiConfig,
   runMinecraftWhitelistReminderCycle,
-  selectOverdueMinecraftRequests,
   minecraftControlImmediateMessage,
   minecraftControlPath,
   normalizeCpuPercent,
@@ -33,7 +37,8 @@ import {
   memberRoleIds,
   MINECRAFT_STATUS_CURRENT_URL_DEFAULT,
   MINECRAFT_STATUS_RUNTIME_URL_DEFAULT,
-  MINECRAFT_WHITELIST_REMINDER_THRESHOLD_MS,
+  MINECRAFT_WHITELIST_ADMIN_URL,
+  MINECRAFT_WHITELIST_REMIND_AFTER_MS,
   normalizeMinecraftStatusConfig,
   buildReportAnnouncement,
   pickReportToAnnounce,
@@ -824,9 +829,56 @@ describe('Minecraft ホワイトリスト審査 UX (Embed / ボタン / モー�
       action: 'reject-submit',
       requestId: 'mclr_2',
     });
+    expect(parseMinecraftWhitelistComponentId('mcw:sync:mclr_3')).toEqual({
+      action: 'sync',
+      requestId: 'mclr_3',
+    });
+    expect(parseMinecraftWhitelistComponentId('mcw:status:mclr_4')).toEqual({
+      action: 'status',
+      requestId: 'mclr_4',
+    });
     expect(parseMinecraftWhitelistComponentId('daily-bonus:2026-11-16')).toBeNull();
     expect(parseMinecraftWhitelistComponentId('mcw:approve:')).toBeNull();
     expect(parseMinecraftWhitelistComponentId('mcw:unknown:mclr_1')).toBeNull();
+  });
+
+  it('pending 応答から UUID と最新の同期ジョブを取り込む', () => {
+    const parsed = parseMinecraftPendingRequests({
+      requests: [
+        {
+          id: 'mclr_9',
+          minecraftUsername: 'Steve',
+          minecraftUuid: '069a79f4-44e9-4726-a5be-fca90e38aaf5',
+          discordUsername: 'steve_d',
+          discordUserId: '111',
+          requestedAt: '2026-11-16T07:06:05.444Z',
+          whitelist: {
+            status: 'failed',
+            latestJob: {
+              id: 'mcwj_1',
+              status: 'failed',
+              attemptCount: 3,
+              lastErrorMessage: 'rcon timeout',
+              serverTargetName: 'Main',
+            },
+          },
+        },
+        {
+          id: 'mclr_10',
+          minecraftUsername: 'Alex',
+          discordUsername: 'alex_d',
+          requestedAt: '2026-11-16T08:00:00.000Z',
+          whitelist: { status: 'not_requested', latestJob: null },
+        },
+      ],
+    });
+    expect(parsed[0]).toMatchObject({
+      minecraftUuid: '069a79f4-44e9-4726-a5be-fca90e38aaf5',
+      whitelistStatus: 'failed',
+      latestJob: { id: 'mcwj_1', status: 'failed', attemptCount: 3 },
+    });
+    expect(parsed[1]?.minecraftUuid).toBeNull();
+    expect(parsed[1]?.latestJob).toBeNull();
   });
 
   it('却下モーダルは reject-submit の customId と必須の理由入力を持つ', () => {
@@ -999,9 +1051,106 @@ describe('handleMinecraftWhitelistComponent', () => {
     expect(dmSend).toHaveBeenCalledTimes(1);
     expect(interaction.reply).toHaveBeenCalledTimes(1);
   });
+
+  it('状況確認ボタンは審査待ちの状態を ephemeral で返し、審査 API は呼ばない', async () => {
+    const calls = setupFetch();
+    const interaction = makeInteraction({ customId: 'mcw:status:mclr_1' });
+    await handleMinecraftWhitelistComponent(makeContext(vi.fn(async () => {})), interaction);
+    expect(interaction.reply).toHaveBeenCalledTimes(1);
+    const content = String(interaction.reply.mock.calls[0]?.[0]?.content);
+    expect(content).toContain('審査待ち');
+    expect(content).toContain('mclr_1');
+    expect(content).toContain(MINECRAFT_WHITELIST_ADMIN_URL);
+    expect(calls.filter((call) => call.url.includes('/requests/approve'))).toHaveLength(0);
+    expect(calls.filter((call) => call.url.includes('/requests/reject'))).toHaveLength(0);
+    expect(interaction.update).not.toHaveBeenCalled();
+  });
+
+  it('通知メッセージ上の承認は、メッセージを処理済み表示に更新してボタンを除去する', async () => {
+    const calls = setupFetch();
+    const dmSend = vi.fn(async () => {});
+    const interaction = makeInteraction({
+      customId: 'mcw:approve:mclr_1',
+      message: { embeds: [{ title: '🔔 ホワイトリスト連携申請が届きました' }] },
+    });
+    await handleMinecraftWhitelistComponent(makeContext(dmSend), interaction);
+    expect(calls.filter((call) => call.url.includes('/requests/approve'))).toHaveLength(1);
+    expect(dmSend).toHaveBeenCalledTimes(1);
+    expect(interaction.update).toHaveBeenCalledTimes(1);
+    const updated = interaction.update.mock.calls[0]?.[0] as {
+      embeds: { title?: string }[];
+      components: unknown[];
+    };
+    expect(updated.embeds[0]?.title).toContain('承認しました');
+    expect(updated.components).toEqual([]);
+  });
+
+  function setupSyncFetch(latestJob: Record<string, unknown> | null) {
+    process.env['IVRM_WEB_API_BASE_URL'] = 'https://api.example.test';
+    process.env['HERTA_MINECRAFT_SYNC_SECRET'] = 'test-secret';
+    const calls: { url: string; body: Record<string, unknown> }[] = [];
+    const entry = {
+      ...pendingEntry,
+      whitelist: {
+        status: latestJob ? String(latestJob['status']) : 'not_requested',
+        latestJob,
+      },
+    };
+    const fetchMock = vi.fn(async (url: string, init?: { body?: string }) => {
+      const body = init?.body ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+      calls.push({ url, body });
+      if (url.endsWith('/minecraft/bot/requests/pending')) {
+        return { ok: true, status: 200, json: async () => ({ requests: [entry] }) };
+      }
+      if (url.endsWith('/minecraft/bot/whitelist/sync')) {
+        // W2 (ivrm-web #2481) 未着地の状態を再現する
+        return { ok: false, status: 404, json: async () => ({ code: 'not_found' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return calls;
+  }
+
+  it('同期ボタンは W2 未着地 (404) の間、failed ジョブの retry で暫定動作する', async () => {
+    const calls = setupSyncFetch({
+      id: 'mcwj_1',
+      status: 'failed',
+      attemptCount: 3,
+      lastErrorMessage: 'rcon timeout',
+      serverTargetName: 'Main',
+    });
+    const interaction = makeInteraction({ customId: 'mcw:sync:mclr_1' });
+    await handleMinecraftWhitelistComponent(makeContext(vi.fn(async () => {})), interaction);
+    const retryCalls = calls.filter((call) => call.url.includes('/whitelist/retry'));
+    expect(retryCalls).toHaveLength(1);
+    expect(retryCalls[0]?.body).toMatchObject({ jobId: 'mcwj_1' });
+    const content = String(interaction.reply.mock.calls[0]?.[0]?.content);
+    expect(content).toContain('再試行を受け付けました');
+    expect(content).toContain('W2');
+  });
+
+  it('同期ボタンは W2 未着地で failed ジョブが無い場合、未着地であることを正直に表示する', async () => {
+    const calls = setupSyncFetch(null);
+    const interaction = makeInteraction({ customId: 'mcw:sync:mclr_1' });
+    await handleMinecraftWhitelistComponent(makeContext(vi.fn(async () => {})), interaction);
+    expect(calls.filter((call) => call.url.includes('/whitelist/retry'))).toHaveLength(0);
+    const content = String(interaction.reply.mock.calls[0]?.[0]?.content);
+    expect(content).toContain('未着地');
+    expect(content).toContain('まだ作成できません');
+  });
+
+  it('同期結果の整形はジョブ内訳を並べる', () => {
+    expect(formatMinecraftWhitelistSyncResult(null)).toContain('受け付けました');
+    const text = formatMinecraftWhitelistSyncResult({
+      jobs: [{ serverTargetName: 'Main', status: 'pending' }],
+    });
+    expect(text).toContain('Main');
+    expect(text).toContain('pending');
+  });
 });
 
-describe('Minecraft ホワイトリスト審査リマインド (#916)', () => {
+describe('Minecraft ホワイトリスト審査通知 (#916 / #985)', () => {
   const opsChannelId = '123456789012345678';
   const approverRoleId = '222222222222222222';
   const operatorId = '333333333333333333';
@@ -1013,6 +1162,7 @@ describe('Minecraft ホワイトリスト審査リマインド (#916)', () => {
   const overdueEntry = {
     id: 'mclr_old',
     minecraftUsername: 'Steve',
+    minecraftUuid: '069a79f4-44e9-4726-a5be-fca90e38aaf5',
     discordUsername: 'steve_d',
     discordUserId: '111111111111111111',
     requestedAt: hoursAgo(25),
@@ -1041,60 +1191,106 @@ describe('Minecraft ホワイトリスト審査リマインド (#916)', () => {
     ).toBe('');
   });
 
-  it('24時間を超えた申請だけを対象にする (境界ちょうどは対象外)', () => {
-    const requests = parseMinecraftPendingRequests({
-      requests: [
-        overdueEntry,
-        {
-          id: 'mclr_edge',
-          minecraftUsername: 'Edge',
-          discordUsername: 'edge_d',
-          requestedAt: hoursAgo(24),
-        },
-        {
-          id: 'mclr_just',
-          minecraftUsername: 'Just',
-          discordUsername: 'just_d',
-          requestedAt: new Date(
-            nowMs - MINECRAFT_WHITELIST_REMINDER_THRESHOLD_MS - 1000,
-          ).toISOString(),
-        },
-        freshEntry,
-        {
-          id: 'mclr_none',
-          minecraftUsername: 'None',
-          discordUsername: 'none_d',
-          requestedAt: null,
-        },
-        {
-          id: 'mclr_bad',
-          minecraftUsername: 'Bad',
-          discordUsername: 'bad_d',
-          requestedAt: 'not-a-date',
-        },
-      ],
-    });
-    expect(selectOverdueMinecraftRequests(requests, nowMs).map((request) => request.id)).toEqual([
-      'mclr_old',
-      'mclr_just',
+  it('未通知は即時通知、3時間未満は送らず、3時間経過でリマインドに振り分ける', () => {
+    const requests = parseMinecraftPendingRequests({ requests: [overdueEntry, freshEntry] });
+    // 履歴が無ければ全件が即時通知
+    expect(
+      classifyMinecraftWhitelistNotifications(requests, new Map(), nowMs).instant.map((r) => r.id),
+    ).toEqual(['mclr_old', 'mclr_new']);
+    // 1時間前に通知済みならどちらも送らない
+    const recent = new Map([
+      ['mclr_old', nowMs - 60 * 60 * 1000],
+      ['mclr_new', nowMs - 60 * 60 * 1000],
     ]);
+    expect(classifyMinecraftWhitelistNotifications(requests, recent, nowMs)).toEqual({
+      instant: [],
+      reminders: [],
+    });
+    // ちょうど3時間前に通知済みのものだけリマインド (未通知のものは即時)
+    const stale = new Map([['mclr_old', nowMs - MINECRAFT_WHITELIST_REMIND_AFTER_MS]]);
+    const plan = classifyMinecraftWhitelistNotifications(requests, stale, nowMs);
+    expect(plan.reminders.map((r) => r.id)).toEqual(['mclr_old']);
+    expect(plan.instant.map((r) => r.id)).toEqual(['mclr_new']);
   });
 
-  it('リマインド Embed に経過時間・申請者メンション・申請IDが入る', () => {
+  it('通知 Embed に Minecraft 名・UUID・申請者メンション・申請ID・審査URLが入る', () => {
     const [request] = parseMinecraftPendingRequests({ requests: [overdueEntry] });
     expect(request).toBeDefined();
     expect(minecraftPendingElapsedHours(request!, nowMs)).toBe(25);
-    const embed = buildMinecraftWhitelistReminderEmbed([request!], nowMs);
-    expect(embed.title).toContain('リマインド');
-    expect(embed.description).toContain('1 件');
-    expect(embed.fields?.[0]?.name).toContain('Steve');
-    expect(embed.fields?.[0]?.value).toContain('約25時間');
-    expect(embed.fields?.[0]?.value).toContain('<@111111111111111111>');
-    expect(embed.fields?.[0]?.value).toContain('申請ID: mclr_old');
+    const instant = buildMinecraftWhitelistNotificationEmbed(request!, 'instant', nowMs);
+    expect(instant.title).toContain('申請が届きました');
+    const value = instant.fields?.[0]?.value ?? '';
+    expect(instant.fields?.[0]?.name).toContain('Steve');
+    expect(value).toContain('069a79f4-44e9-4726-a5be-fca90e38aaf5');
+    expect(value).toContain('<@111111111111111111>');
+    expect(value).toContain('申請ID: mclr_old');
+    expect(value).toContain(MINECRAFT_WHITELIST_ADMIN_URL);
+    const reminder = buildMinecraftWhitelistNotificationEmbed(request!, 'reminder', nowMs);
+    expect(reminder.title).toContain('リマインド');
+    expect(reminder.description).toContain('約25時間');
   });
 
-  it('直近24時間の Bot 自身のリマインドから申請IDを集める', () => {
+  it('通知のボタン行は承認・却下・同期・状況確認と Web リンクを持つ', () => {
+    const [request] = parseMinecraftPendingRequests({ requests: [overdueEntry] });
+    const rows = buildMinecraftWhitelistNotificationRows(request!);
+    expect(rows).toHaveLength(1);
+    const buttons = rows[0]!.components;
+    expect(buttons.map((button) => ('custom_id' in button ? button.custom_id : undefined))).toEqual(
+      [
+        'mcw:approve:mclr_old',
+        'mcw:reject:mclr_old',
+        'mcw:sync:mclr_old',
+        'mcw:status:mclr_old',
+        undefined,
+      ],
+    );
+    const link = buttons[4] as unknown as { style: number; url?: string };
+    expect(link.style).toBe(5);
+    expect(link.url).toBe(MINECRAFT_WHITELIST_ADMIN_URL);
+  });
+
+  it('処理済み Embed には申請IDと処理者が入る (履歴走査で二重通知にならない形)', () => {
+    const [request] = parseMinecraftPendingRequests({ requests: [overdueEntry] });
+    const embed = buildMinecraftWhitelistProcessedEmbed(request!, 'approve', operatorId, nowMs);
+    expect(embed.title).toContain('承認しました');
+    expect(embed.fields?.[0]?.value).toContain('申請ID: mclr_old');
+    expect(embed.fields?.[0]?.value).toContain(`<@${operatorId}>`);
+  });
+
+  it('状況確認の文面には最新ジョブの状態と審査URLが入る', () => {
+    const [withJob] = parseMinecraftPendingRequests({
+      requests: [
+        {
+          ...overdueEntry,
+          whitelist: {
+            status: 'failed',
+            latestJob: {
+              id: 'mcwj_1',
+              status: 'failed',
+              attemptCount: 3,
+              lastErrorMessage: 'rcon timeout',
+              serverTargetName: 'Main',
+            },
+          },
+        },
+      ],
+    });
+    const text = buildMinecraftWhitelistStatusText(withJob!);
+    expect(text).toContain('審査待ち');
+    expect(text).toContain('failed');
+    expect(text).toContain('rcon timeout');
+    expect(text).toContain(MINECRAFT_WHITELIST_ADMIN_URL);
+    const [noJob] = parseMinecraftPendingRequests({ requests: [freshEntry] });
+    expect(buildMinecraftWhitelistStatusText(noJob!)).toContain('未作成');
+  });
+
+  it('Bot 自身の投稿から申請IDごとの最終通知時刻を復元する (最新が勝つ)', () => {
     const messages = [
+      {
+        author: { id: botUserId },
+        createdTimestamp: nowMs - 5 * 60 * 60 * 1000,
+        embeds: [{ fields: [{ name: '🎮 Steve', value: '申請ID: mclr_old' }] }],
+      },
       {
         author: { id: botUserId },
         createdTimestamp: nowMs - 60 * 60 * 1000,
@@ -1106,16 +1302,10 @@ describe('Minecraft ホワイトリスト審査リマインド (#916)', () => {
         createdTimestamp: nowMs - 60 * 1000,
         content: '申請ID: mclr_other',
       },
-      {
-        // 24時間より前のリマインドは対象外 (再通知してよい)
-        author: { id: botUserId },
-        createdTimestamp: nowMs - 25 * 60 * 60 * 1000,
-        content: '申請ID: mclr_ancient',
-      },
     ];
-    expect([...collectRecentlyRemindedRequestIds(messages, botUserId, nowMs)]).toEqual([
-      'mclr_old',
-    ]);
+    const history = collectMinecraftNotificationHistory(messages, botUserId);
+    expect(history.get('mclr_old')).toBe(nowMs - 60 * 60 * 1000);
+    expect(history.has('mclr_other')).toBe(false);
   });
 
   describe('runMinecraftWhitelistReminderCycle', () => {
@@ -1177,25 +1367,34 @@ describe('Minecraft ホワイトリスト審査リマインド (#916)', () => {
       } as unknown as Parameters<typeof runMinecraftWhitelistReminderCycle>[0];
     }
 
-    it('24時間超の審査待ちを運営チャンネルへ通知する (メンションなし)', async () => {
+    type SentPayload = {
+      embeds: { title?: string; fields?: { value: string }[] }[];
+      components?: { components: { custom_id?: string }[] }[];
+      allowedMentions: { parse: [] };
+    };
+
+    it('未通知の審査待ちを申請1件 = 1メッセージで即時通知する (メンションなし)', async () => {
       const calls = setupFetch([overdueEntry, freshEntry]);
-      let sentPayload:
-        | {
-            content?: string;
-            embeds: { fields?: { value: string }[] }[];
-            allowedMentions: { parse: [] };
-          }
-        | undefined;
+      const sent: SentPayload[] = [];
       const send = vi.fn(async (options: unknown) => {
-        sentPayload = options as typeof sentPayload;
+        sent.push(options as SentPayload);
       });
       await runMinecraftWhitelistReminderCycle(makeContext({ send }), nowMs);
-      expect(send).toHaveBeenCalledTimes(1);
-      // メンションは P0 レベルの緊急アラートのみ。リマインドはロールメンションも付けない
-      expect(sentPayload?.content).toBeUndefined();
-      expect(sentPayload?.allowedMentions).toEqual({ parse: [] });
-      expect(sentPayload?.embeds[0]?.fields).toHaveLength(1);
-      expect(sentPayload?.embeds[0]?.fields?.[0]?.value).toContain('mclr_old');
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(sent[0]?.embeds).toHaveLength(1);
+      expect(sent[0]?.embeds[0]?.title).toContain('申請が届きました');
+      expect(sent[0]?.embeds[0]?.fields?.[0]?.value).toContain('mclr_old');
+      expect(sent[1]?.embeds[0]?.fields?.[0]?.value).toContain('mclr_new');
+      // ボタン (承認・却下・同期・状況確認) が付いている
+      expect(sent[0]?.components?.[0]?.components.map((c) => c.custom_id)).toEqual([
+        'mcw:approve:mclr_old',
+        'mcw:reject:mclr_old',
+        'mcw:sync:mclr_old',
+        'mcw:status:mclr_old',
+        undefined,
+      ]);
+      // メンションは P0 レベルの緊急アラートのみ。審査通知はロールメンションも付けない
+      expect(sent[0]?.allowedMentions).toEqual({ parse: [] });
       // 実行者は承認ロールの保持者で、ロール確認済みとして API を呼ぶ
       expect(calls[0]?.body).toMatchObject({
         discordUserId: operatorId,
@@ -1204,7 +1403,7 @@ describe('Minecraft ホワイトリスト審査リマインド (#916)', () => {
       });
     });
 
-    it('直近24時間に通知済みの申請は再通知しない', async () => {
+    it('通知から3時間未満の申請は再送しない', async () => {
       setupFetch([overdueEntry]);
       const send = vi.fn(async () => {});
       const history = [
@@ -1216,6 +1415,24 @@ describe('Minecraft ホワイトリスト審査リマインド (#916)', () => {
       ];
       await runMinecraftWhitelistReminderCycle(makeContext({ send, history }), nowMs);
       expect(send).not.toHaveBeenCalled();
+    });
+
+    it('通知から3時間経過した審査待ちはリマインドとして再送する', async () => {
+      setupFetch([overdueEntry]);
+      const sent: SentPayload[] = [];
+      const send = vi.fn(async (options: unknown) => {
+        sent.push(options as SentPayload);
+      });
+      const history = [
+        {
+          author: { id: botUserId },
+          createdTimestamp: nowMs - MINECRAFT_WHITELIST_REMIND_AFTER_MS,
+          embeds: [{ fields: [{ name: '🎮 Steve', value: '申請ID: mclr_old' }] }],
+        },
+      ];
+      await runMinecraftWhitelistReminderCycle(makeContext({ send, history }), nowMs);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(sent[0]?.embeds[0]?.title).toContain('リマインド');
     });
 
     it('運営チャンネル未設定なら API も呼ばず無効のまま動く', async () => {
@@ -1232,8 +1449,8 @@ describe('Minecraft ホワイトリスト審査リマインド (#916)', () => {
       expect(send).not.toHaveBeenCalled();
     });
 
-    it('24時間超の審査待ちが無ければ通知しない', async () => {
-      setupFetch([freshEntry]);
+    it('審査待ちが無ければ通知しない', async () => {
+      setupFetch([]);
       const send = vi.fn(async () => {});
       await runMinecraftWhitelistReminderCycle(makeContext({ send }), nowMs);
       expect(send).not.toHaveBeenCalled();
