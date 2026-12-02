@@ -110,7 +110,10 @@ FROM alpine:3.21 AS runtime
 # Node binaryは現行公式imageから取得し、runtime OS packagesはAlpine 3.21のsecurity updatesを利用する。
 # Birthday CardはDiscord表示名・日付を画像へ描画するため、日本語を含むCJK glyphをRuntimeに用意する。
 # HTTP healthcheckはNode標準fetchを使い、runtimeへ追加のcurl依存を持ち込まない。
+# busybox系はベースイメージ同梱の1.37.0-r14にCVE-2026-140044 (High) があり、apk addでは通常上がらないため
+# 修正版1.37.0-r15へ明示的にピン留めする (ssl_client / busybox-binshはbusyboxのサブパッケージ)。
 RUN apk add --no-cache libc6-compat openssl font-noto-cjk libstdc++ \
+    busybox=1.37.0-r15 busybox-binsh=1.37.0-r15 ssl_client=1.37.0-r15 \
   && addgroup -g 1000 -S node \
   && adduser -u 1000 -S -G node node
 COPY --from=node-current /usr/local /usr/local
