@@ -259,7 +259,7 @@ async function scanDailyBonusTestSends(ctx: Context) {
       )
       .setURL(MEMBER_DAILY_URL)
       .setDescription(
-        `${specialDay?.intro ?? baseTemplate}\n\n下のボタンで共通ログインボーナスを受け取れます。\n付与額・連続日数はメンバーポータルと共通です。\n受取期限：翌日09:00 JST\n📋 [クエストボードはこちら](https://member.ivrm.jp/quests)`,
+        `${specialDay?.intro ?? baseTemplate}\n\n下のボタンで共通ログインボーナスを受け取れます。\n付与額・連続日数はメンバーポータルと共通です。\n受取期限：当日23:59 JST\n📋 [クエストボードはこちら](https://member.ivrm.jp/quests)`,
       )
       .setFooter({
         text: '🧪 これはTEST送信です。本番の受取・ポイント付与は行われません',
@@ -304,17 +304,18 @@ export async function scanDailyBonus(ctx: Context, now = new Date()) {
   if (process.env.DAILY_BONUS_ENABLED !== 'true' || !ctx.config.enabled || running.has(ctx.guildId))
     return;
   // TEST sends (#723) target their own channel and are independent of
-  // the 09:00 slot, so they are scanned before the production gates.
+  // the daily slot, so they are scanned before the production gates.
   await scanDailyBonusTestSends(ctx).catch(() =>
     ctx.logger.warn('Daily bonus test send scan failed'),
   );
   if (!ctx.config.channelId) return;
-  // Announcements are created for the calendar day whose 09:00 JST opens
-  // the slot; admission (dailyBonusDate) is slot-based, creation is not.
+  // Announcements are created for the JST calendar day itself, and
+  // admission (dailyBonusDate) resolves to the same calendar date
+  // (ivrm-web #2523), so creation and admission always agree.
   const date = dailyBonusCalendarDate(now);
-  // #766 Phase D2 (plan B): the send time is configurable, but the slot
-  // itself stays anchored at 09:00 - the date above, the claim window, and
-  // the receive deadline never move with scheduleTime.
+  // The send time is configurable within the calendar day, but the day
+  // itself is anchored at 00:00 JST: the date above, the claim window,
+  // and the receive deadline never move with scheduleTime.
   const sendOpensAt = dailyBonusSendOpensAt(
     date,
     resolveDailyBonusScheduleTime(ctx.config.scheduleTime),
@@ -433,7 +434,7 @@ export async function scanDailyBonus(ctx: Context, now = new Date()) {
         .setTitle(specialDay?.title ?? `🎁 ${date} 本日のログインボーナス`)
         .setURL(MEMBER_DAILY_URL)
         .setDescription(
-          `${specialDay?.intro ?? baseTemplate}\n\n下のボタンで共通ログインボーナスを受け取れます。\n付与額・連続日数はメンバーポータルと共通です。\n受取期限：翌日09:00 JST\n📋 [クエストボードはこちら](https://member.ivrm.jp/quests)`,
+          `${specialDay?.intro ?? baseTemplate}\n\n下のボタンで共通ログインボーナスを受け取れます。\n付与額・連続日数はメンバーポータルと共通です。\n受取期限：当日23:59 JST\n📋 [クエストボードはこちら](https://member.ivrm.jp/quests)`,
         )
         .setFooter({ text: '受取と今日の運勢は本人にだけ表示します' });
       if (bundle?.image) embed.setImage(bundle.image.url);
