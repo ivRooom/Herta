@@ -63,7 +63,8 @@ describe('private daily bonus presentation', () => {
     expect(nextDailyBonusDate('2028-02-28')).toBe('2028-02-29');
     expect(nextDailyBonusDate('2026-10-31')).toBe('2026-11-01');
     expect(dailyBonusResultText(result)).toContain('2026-10-31 00:00 JST');
-    expect(dailyBonusResultText(result)).toContain('09:00 JST');
+    expect(dailyBonusResultText(result)).toContain('Member・Discord共通');
+    expect(dailyBonusResultText(result)).not.toContain('09:00');
     expect(dailyBonusResultText(result)).toContain(
       'ログイン基本分：+34pt / ログイン関連合計：+34pt',
     );

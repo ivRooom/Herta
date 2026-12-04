@@ -1,7 +1,7 @@
 import type { DailySpecialDayRuleRow } from '@herta/db';
 
 /**
- * Special-day overrides for the 09:00 announcement (#705): a rule
+ * Special-day overrides for the 00:00 announcement (#705): a rule
  * replaces the announcement title and/or the intro line (the plugin
  * messageTemplate) for one JST date. Resolution is a pure function
  * of the guild's rules and the JST date: an exact-date rule beats an

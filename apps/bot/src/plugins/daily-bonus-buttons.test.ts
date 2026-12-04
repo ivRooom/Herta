@@ -6,7 +6,7 @@ import {
   matchesDailyBonusMessageContent,
 } from './daily-bonus-buttons.js';
 
-describe('09:00 Discord daily bonus action row', () => {
+describe('Discord daily bonus action row', () => {
   it.each([
     [false, 'daily-bonus:questions:2026-11-02'],
     [true, 'daily-participation:questions:2026-11-02'],

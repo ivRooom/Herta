@@ -12,7 +12,7 @@ export function dailyBonusFailureMessage(status: DailyWalletResult['status']): s
   return 'ポイント連携・付与結果を確認できませんでした。時間をおいて同じボタンから再確認してください。';
 }
 
-/** The canonical Member claim opens at JST midnight; Discord opens after the next announcement. */
+/** Both Member and Discord open at JST midnight of the next calendar day; the Discord announcement is sent at 00:00 as well (ivrm-web #2523). */
 export function nextDailyBonusDate(date: string): string {
   const next = new Date(`${date}T00:00:00+09:00`);
   next.setTime(next.getTime() + 86_400_000);
@@ -64,7 +64,7 @@ export function dailyBonusResultText(result: ConfirmedDailyBonus): string {
       `デイリー問題の追加：+${receipt.quizBonusPoints}pt（正誤は確認できません。ログイン分とは別）`,
     );
   }
-  return `${parts.join('\n')}\n次回受取：${nextDailyBonusDate(receipt.claimDateJst)} 00:00 JST（Member）／09:00 JSTの通知後（Discord）\nhttps://member.ivrm.jp/login-bonus`;
+  return `${parts.join('\n')}\n次回受取：${nextDailyBonusDate(receipt.claimDateJst)} 00:00 JST（Member・Discord共通）\nhttps://member.ivrm.jp/login-bonus`;
 }
 
 /** Empty days do not fabricate anniversaries. Source URLs and annual calculations stay in selection. */

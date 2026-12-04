@@ -41,8 +41,8 @@ export async function renderDailyBonusCard(result: ConfirmedDailyBonus): Promise
       ${text(dailyFirstClaimLabel(receipt.firstClaimReward), 58, 498, 24)}
       <path d="M58 535 H942" stroke="#b9a2ff" stroke-opacity="0.4"/>
       ${text('次回の受取', 58, 582, 24, '#b9a2ff')}
-      ${text(`${nextDailyBonusDate(receipt.claimDateJst)} 00:00 JST（Member）`, 58, 623, 26)}
-      ${text('Discordは09:00 JSTの当日通知後に受け取れます', 58, 666, 24, '#abb7c9')}
+      ${text(`${nextDailyBonusDate(receipt.claimDateJst)} 00:00 JST（Member・Discord共通）`, 58, 623, 26)}
+      ${text('Discordも00:00 JSTの当日通知から受け取れます', 58, 666, 24, '#abb7c9')}
       </g></svg>`;
     return await sharp(Buffer.from(svg)).png().toBuffer();
   } finally {

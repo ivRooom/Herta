@@ -66,7 +66,7 @@ export interface TodayHistoryPayload {
  * the Web API returns (Herta #880). The call uses the same HMAC
  * service auth as the points bridge (HERTA_POINTS_SECRET), and the
  * "confirm" mode is the Web side's freeze step: the first caller of
- * the day fixes the snapshot every other surface reads, so the 09:00
+ * the day fixes the snapshot every other surface reads, so the 00:00
  * announcement never re-draws its own items.
  */
 export function resolveTodayHistoryConfig(

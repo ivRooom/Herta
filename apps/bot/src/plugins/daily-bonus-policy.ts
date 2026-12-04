@@ -15,22 +15,22 @@ export interface DailyBonusAdmission {
 export type DailyBonusRejection = 'disabled' | 'guild' | 'role' | 'message' | 'expired';
 
 /**
- * The daily slot date: the acceptance window for a slot runs 09:00 JST to
- * the next 09:00 JST, so before 09:00 JST the current slot is still the
- * previous calendar day. Claims and answers are attributed to this date;
- * it is the only "today" the admission checks below ever consult.
+ * The daily slot date: the JST calendar day (ivrm-web #2523 unified the
+ * slot with the calendar day; it previously ran 09:00 JST to the next
+ * 09:00 JST). The acceptance window for a day runs 00:00 JST through
+ * 23:59:59.999 JST of that same calendar day. Claims and answers are
+ * attributed to this date; it is the only "today" the admission checks
+ * below ever consult.
  */
 export function dailyBonusDate(now: Date): string {
-  if (!Number.isFinite(now.getTime())) throw new Error('Invalid clock');
-  const jst = new Date(now.getTime() + 9 * 60 * 60 * 1000);
-  if (jst.getUTCHours() < 9) jst.setTime(jst.getTime() - 86400000);
-  return jst.toISOString().slice(0, 10);
+  return dailyBonusCalendarDate(now);
 }
 
 /**
- * The JST calendar date. Only the announcement scheduler uses this: a
- * day's announcement is created for the calendar day whose 09:00 JST
- * opens the slot, and a past slot's announcement is never created late.
+ * The JST calendar date. The announcement scheduler creates a day's
+ * announcement for that calendar day itself, and admission
+ * (dailyBonusDate) resolves to the same date, so creation and
+ * admission never disagree about which day an announcement covers.
  */
 export function dailyBonusCalendarDate(now: Date): string {
   if (!Number.isFinite(now.getTime())) throw new Error('Invalid clock');
@@ -51,7 +51,7 @@ export function rejectDailyBonus(input: DailyBonusAdmission): DailyBonusRejectio
     return 'message';
   if (!Number.isFinite(input.now.getTime())) return 'expired';
   const date = dailyBonusDate(input.now);
-  const opensAt = Date.parse(`${date}T09:00:00+09:00`);
+  const opensAt = Date.parse(`${date}T00:00:00+09:00`);
   if (input.announcementDate !== date || input.now.getTime() < opensAt) return 'expired';
   return null;
 }

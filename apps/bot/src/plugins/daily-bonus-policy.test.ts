@@ -17,16 +17,16 @@ const valid: DailyBonusAdmission = {
   interactionMessageId: 'message',
   announcementDate: '2026-10-29',
   announcementStatus: 'sent',
-  now: new Date('2026-10-29T09:00:00+09:00'),
+  now: new Date('2026-10-29T00:00:00+09:00'),
 };
 describe('daily bonus admission', () => {
   it.each([
-    ['2026-10-29T00:00:00+09:00', 'expired'],
-    ['2026-10-29T08:59:59.999+09:00', 'expired'],
+    ['2026-10-28T23:59:59.999+09:00', 'expired'],
+    ['2026-10-29T00:00:00+09:00', null],
+    ['2026-10-29T08:59:59.999+09:00', null],
     ['2026-10-29T09:00:00+09:00', null],
     ['2026-10-29T23:59:59.999+09:00', null],
-    ['2026-10-30T00:00:00+09:00', null],
-    ['2026-10-30T08:59:59.999+09:00', null],
+    ['2026-10-30T00:00:00+09:00', 'expired'],
     ['2026-10-30T09:00:00+09:00', 'expired'],
   ])('checks JST boundary %s', (instant, rejection) => {
     expect(rejectDailyBonus({ ...valid, now: new Date(instant!) })).toBe(rejection);
@@ -42,14 +42,14 @@ describe('daily bonus admission', () => {
   ] as const)('rejects invalid server context', (override, rejection) => {
     expect(rejectDailyBonus({ ...valid, ...override })).toBe(rejection);
   });
-  it('rolls the slot date over at 09:00 JST, not midnight', () => {
+  it('rolls the slot date over at 00:00 JST (midnight), with the calendar day', () => {
     // 2026-12-31 23:59:59 JST: still the 12-31 slot.
     expect(dailyBonusDate(new Date('2026-12-31T14:59:59Z'))).toBe('2026-12-31');
-    // 2027-01-01 00:00:00 JST: calendar day flipped, slot has not.
-    expect(dailyBonusDate(new Date('2026-12-31T15:00:00Z'))).toBe('2026-12-31');
-    // 2027-01-01 08:59:59 JST: last second of the 12-31 slot.
-    expect(dailyBonusDate(new Date('2026-12-31T23:59:59Z'))).toBe('2026-12-31');
-    // 2027-01-01 09:00:00 JST: the 01-01 slot opens.
+    // 2027-01-01 00:00:00 JST: the 01-01 slot opens with the calendar day.
+    expect(dailyBonusDate(new Date('2026-12-31T15:00:00Z'))).toBe('2027-01-01');
+    // 2027-01-01 08:59:59 JST: inside the 01-01 slot.
+    expect(dailyBonusDate(new Date('2026-12-31T23:59:59Z'))).toBe('2027-01-01');
+    // 2027-01-01 09:00:00 JST: no boundary here anymore.
     expect(dailyBonusDate(new Date('2027-01-01T00:00:00Z'))).toBe('2027-01-01');
   });
   it('keeps the JST calendar date for announcement creation', () => {
