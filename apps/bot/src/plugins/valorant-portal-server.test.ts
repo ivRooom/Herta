@@ -26,6 +26,7 @@ const deps: ValorantPortalDeps = {
       userId === ACTOR_ID ? { userId, displayName: 'アクター', isAdmin: false } : null,
     listPostableTextChannels: async () => [{ id: '456789012345678901', name: 'valorant' }],
     listVoiceChannels: async () => [],
+    listVoiceChannelMembers: async () => [],
     resolveDisplayNames: async () => new Map(),
   },
 };

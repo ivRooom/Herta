@@ -241,6 +241,7 @@ function createDeps(
       getMember: async (userId) => members.get(userId) ?? null,
       listPostableTextChannels: async () => [{ id: '456789012345678901', name: 'valorant' }],
       listVoiceChannels: async () => [{ id: '678901234567890123', name: 'VC 1' }],
+      listVoiceChannelMembers: async () => [],
       resolveDisplayNames: async (userIds) =>
         new Map(
           userIds.filter((id) => members.has(id)).map((id) => [id, `表示名-${id.slice(0, 3)}`]),
@@ -327,6 +328,75 @@ describe('valorant portal api read endpoints', () => {
       textChannels: [{ id: '456789012345678901', name: 'valorant' }],
       voiceChannels: [{ id: '678901234567890123', name: 'VC 1' }],
     });
+  });
+
+  it('returns the voice channel snapshot for the troll gacha import (S9-2)', async () => {
+    const { deps } = createDeps([], new Map([[ACTOR_ID, actorMember]]));
+    deps.guild.listVoiceChannelMembers = async () => [
+      {
+        id: '678901234567890123',
+        name: 'VC 1',
+        members: [
+          { userId: ACTOR_ID, displayName: 'アクター' },
+          { userId: OTHER_ID, displayName: '表示名-345' },
+        ],
+      },
+    ];
+    const response = await handleValorantPortalRequest(
+      deps,
+      `${VALORANT_PORTAL_API_PREFIX}/voice-members`,
+      { actorDiscordUserId: ACTOR_ID },
+    );
+    expect(response.httpStatus).toBe(200);
+    expect(response.payload).toEqual({
+      status: 'ok',
+      voiceChannels: [
+        {
+          id: '678901234567890123',
+          name: 'VC 1',
+          members: [
+            { userId: ACTOR_ID, displayName: 'アクター' },
+            { userId: OTHER_ID, displayName: '表示名-345' },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('returns an empty snapshot when nobody is in voice (S9-2)', async () => {
+    const { deps } = createDeps([], new Map([[ACTOR_ID, actorMember]]));
+    const response = await handleValorantPortalRequest(
+      deps,
+      `${VALORANT_PORTAL_API_PREFIX}/voice-members`,
+      { actorDiscordUserId: ACTOR_ID },
+    );
+    expect(response.httpStatus).toBe(200);
+    expect(response.payload).toEqual({ status: 'ok', voiceChannels: [] });
+  });
+
+  it('fails closed when the voice snapshot cannot be collected (S9-2)', async () => {
+    const { deps } = createDeps([], new Map([[ACTOR_ID, actorMember]]));
+    deps.guild.listVoiceChannelMembers = async () => {
+      throw new Error('guild unavailable');
+    };
+    const response = await handleValorantPortalRequest(
+      deps,
+      `${VALORANT_PORTAL_API_PREFIX}/voice-members`,
+      { actorDiscordUserId: ACTOR_ID },
+    );
+    expect(response.httpStatus).toBe(503);
+    expect(response.payload).toEqual({ status: 'error', error: 'unavailable' });
+  });
+
+  it('rejects a non-member actor on the voice snapshot route too (S9-2)', async () => {
+    const { deps } = createDeps([], new Map());
+    const response = await handleValorantPortalRequest(
+      deps,
+      `${VALORANT_PORTAL_API_PREFIX}/voice-members`,
+      { actorDiscordUserId: ACTOR_ID },
+    );
+    expect(response.httpStatus).toBe(403);
+    expect(response.payload).toEqual({ status: 'error', error: 'actor_not_in_guild' });
   });
 
   it('lists open sessions for the whole guild plus actor-related ones without duplicates', async () => {

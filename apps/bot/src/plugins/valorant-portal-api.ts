@@ -37,6 +37,13 @@ import type { WerewolfSecretForUser } from './valorant-werewolf-repository.js';
  * 通常セッションの一覧・詳細・履歴・統計からは引き続き除外し、
  * S6-W-H で追加した人狼専用ルート (`/werewolf/*`) と一覧応答の
  * 分離フィールド (`werewolfSessions`) でのみポータルへ出す。
+ *
+ * S9-2 (Herta #1122) で VC スナップショット (`/voice-members`) を
+ * 追加した。ポータルの単独ガチャが「いま VC にいる人」を参加者と
+ * して取り込むための読み取りで、応答はサーバー間専用 (Discord ID
+ * を含む。ブラウザへは ivrm-web の BFF が変換する)。VC 取得は
+ * client ベース (Bot の Discord client) で行い、取得に失敗したら
+ * 部分データを返さず `unavailable` に倒す (fail-closed)。
  */
 
 export const VALORANT_PORTAL_API_PREFIX = '/portal/valorant';
@@ -172,12 +179,30 @@ export interface ValorantPortalChannelOption {
   name: string;
 }
 
+export interface ValorantPortalVoiceMember {
+  userId: string;
+  displayName: string;
+}
+
+/** S9-2: 1 チャンネル分の VC スナップショット (在室者のみを含む) */
+export interface ValorantPortalVoiceChannelSnapshot {
+  id: string;
+  name: string;
+  members: ValorantPortalVoiceMember[];
+}
+
 export interface ValorantPortalGuildPort {
   /** Guild メンバーでなければ null (actor の即時拒否に使う) */
   getMember(userId: string): Promise<ValorantPortalMemberInfo | null>;
   /** Bot が投稿できるテキストチャンネル候補 */
   listPostableTextChannels(): Promise<readonly ValorantPortalChannelOption[]>;
   listVoiceChannels(): Promise<readonly ValorantPortalChannelOption[]>;
+  /**
+   * S9-2: VC スナップショット。在室者 (Bot を除く) がいるチャンネル
+   * だけを返す。取得に失敗した場合は例外にする (fail-closed:
+   * 部分データを返さず、ハンドラ側が 503 `unavailable` に倒す)
+   */
+  listVoiceChannelMembers(): Promise<readonly ValorantPortalVoiceChannelSnapshot[]>;
   /** 表示名の解決。解決できない ID は Map に含めない */
   resolveDisplayNames(userIds: readonly string[]): Promise<ReadonlyMap<string, string>>;
 }
@@ -518,6 +543,27 @@ async function handleChannels(deps: ValorantPortalDeps): Promise<ValorantPortalR
   return ok({
     textChannels: textChannels.map((channel) => ({ id: channel.id, name: channel.name })),
     voiceChannels: voiceChannels.map((channel) => ({ id: channel.id, name: channel.name })),
+  });
+}
+
+/**
+ * S9-2: VC スナップショット。ポータルの単独ガチャが「いま VC に
+ * いる人」を参加者として取り込むための読み取り。Guild ポート側の
+ * 取得が失敗したら例外が伝播し、外側の catch が 503 `unavailable`
+ * に倒す (fail-closed: 部分データや捏造は返さない)。応答は
+ * サーバー間専用で Discord ID を含む。
+ */
+async function handleVoiceMembers(deps: ValorantPortalDeps): Promise<ValorantPortalResponse> {
+  const channels = await deps.guild.listVoiceChannelMembers();
+  return ok({
+    voiceChannels: channels.map((channel) => ({
+      id: channel.id,
+      name: channel.name,
+      members: channel.members.map((member) => ({
+        userId: member.userId,
+        displayName: member.displayName,
+      })),
+    })),
   });
 }
 
@@ -968,6 +1014,7 @@ async function handleWerewolfVote(
 
 export const VALORANT_PORTAL_ROUTES = [
   `${VALORANT_PORTAL_API_PREFIX}/channels`,
+  `${VALORANT_PORTAL_API_PREFIX}/voice-members`,
   `${VALORANT_PORTAL_API_PREFIX}/sessions/list`,
   `${VALORANT_PORTAL_API_PREFIX}/sessions/get`,
   `${VALORANT_PORTAL_API_PREFIX}/sessions/create`,
@@ -1017,6 +1064,8 @@ export async function handleValorantPortalRequest(
     switch (pathname) {
       case `${VALORANT_PORTAL_API_PREFIX}/channels`:
         return await handleChannels(deps);
+      case `${VALORANT_PORTAL_API_PREFIX}/voice-members`:
+        return await handleVoiceMembers(deps);
       case `${VALORANT_PORTAL_API_PREFIX}/sessions/list`:
         return await handleSessionsList(deps, actor);
       case `${VALORANT_PORTAL_API_PREFIX}/sessions/get`:

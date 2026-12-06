@@ -142,6 +142,7 @@ import { searchGuildMemberOptions, type GuildMemberOption } from './health/guild
 import type {
   ValorantPortalChannelOption,
   ValorantPortalMemberInfo,
+  ValorantPortalVoiceChannelSnapshot,
 } from './plugins/valorant-portal-api.js';
 import {
   getGuildBotProfile as getDiscordGuildBotProfile,
@@ -1515,6 +1516,56 @@ export class HertaBot {
       textChannels: textChannels.sort(byPosition).map(strip),
       voiceChannels: voiceChannels.sort(byPosition).map(strip),
     };
+  }
+
+  /**
+   * VALORANT ポータル API (S9-2) 用: 対象 Guild の VC スナップショット
+   * を Bot の Discord client から取得する。S3 の
+   * `currentValorantVoiceMembers` は interaction 前提のため流用せず、
+   * こちらは client (キャッシュ + REST) から辿る。fail-closed の
+   * 性質は S3 と同じで、メンバー取得の REST エラーでは部分データを
+   * 返さず例外にする (ポータル側が 503 `unavailable` に倒す)。
+   * Bot ユーザーは除外し、在室者がいないチャンネルは含めない。
+   * GuildVoiceStates intent は bot.ts で有効化済み。
+   */
+  async listValorantPortalVoiceMembers(
+    guildId: string,
+  ): Promise<ValorantPortalVoiceChannelSnapshot[]> {
+    const guild = this.client.guilds.cache.get(guildId);
+    if (!guild) throw new Error('guild unavailable');
+    const voiceIdsByChannel = new Map<string, string[]>();
+    for (const voice of guild.voiceStates.cache.values()) {
+      if (!voice.channelId) continue;
+      const ids = voiceIdsByChannel.get(voice.channelId) ?? [];
+      ids.push(voice.id);
+      voiceIdsByChannel.set(voice.channelId, ids);
+    }
+    const snapshots: (ValorantPortalVoiceChannelSnapshot & { position: number })[] = [];
+    for (const [channelId, voiceIds] of voiceIdsByChannel) {
+      const channel = guild.channels.cache.get(channelId);
+      if (
+        !channel ||
+        !channel.isVoiceBased() ||
+        (channel.type !== ChannelType.GuildVoice && channel.type !== ChannelType.GuildStageVoice)
+      ) {
+        continue;
+      }
+      if (voiceIds.length > 100) throw new Error('voice channel too large');
+      const members = await Promise.all(voiceIds.map((id) => guild.members.fetch(id)));
+      const occupants = members
+        .filter((member) => !member.user.bot && member.voice.channelId === channelId)
+        .map((member) => ({ userId: member.id, displayName: member.displayName }))
+        .sort((a, b) => a.userId.localeCompare(b.userId));
+      if (occupants.length === 0) continue;
+      snapshots.push({
+        id: channel.id,
+        name: channel.name,
+        position: channel.position,
+        members: occupants,
+      });
+    }
+    snapshots.sort((a, b) => a.position - b.position || a.name.localeCompare(b.name));
+    return snapshots.map(({ id, name, members }) => ({ id, name, members }));
   }
 
   /** VALORANT ポータル API 用: 参加者等の表示名を Guild メンバーから解決する */

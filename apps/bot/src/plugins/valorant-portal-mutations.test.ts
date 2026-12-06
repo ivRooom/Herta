@@ -149,6 +149,7 @@ function createHarness(
         getMember: async (userId) => members.get(userId) ?? null,
         listPostableTextChannels: async () => [],
         listVoiceChannels: async () => [],
+        listVoiceChannelMembers: async () => [],
         resolveDisplayNames: async () => new Map(),
       },
     },
