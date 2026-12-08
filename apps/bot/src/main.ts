@@ -150,6 +150,7 @@ async function startValorantPortalApi(): Promise<void> {
         listPostableTextChannels: async () =>
           bot.listValorantPortalChannels(guildId)?.textChannels ?? [],
         listVoiceChannels: async () => bot.listValorantPortalChannels(guildId)?.voiceChannels ?? [],
+        listVoiceChannelMembers: () => bot.listValorantPortalVoiceMembers(guildId),
         resolveDisplayNames: (userIds) => bot.resolveValorantPortalDisplayNames(guildId, userIds),
       },
       // S6-H2: 操作系の実体と、操作主体の記録 + 冪等キーの保存先

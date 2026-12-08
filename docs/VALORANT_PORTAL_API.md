@@ -8,7 +8,8 @@ ivrm-web のメンバー API から VALORANT ランダムピックのセッシ�
 本書は S6-H1 (API 基盤 + 読み取り系)、S6-H2 (操作系 + 操作主体の
 記録)、S6-W-H (人狼の Web 操作、Herta #1078) の仕様である。人狼は
 専用ルート群と一覧の分離フィールドでのみ扱い、通常セッションの
-一覧・詳細・履歴・統計からは引き続き除外する。
+一覧・詳細・履歴・統計からは引き続き除外する。S9-2 (Herta #1122)
+で VC スナップショット (`/voice-members`) を追加した。
 
 ## 起動と有効化
 
@@ -181,6 +182,29 @@ SSM フラグは作らない。OFF の間は全ての人狼ルートが fail-clo
   `werewolf_punishment_retry` を追加した (actions テーブルの
   `action` 列は値の CHECK を持たないため migration 不要)。
   get / secret は記録しない (秘密の閲覧は秘密行自体に記録される)。
+
+## エンドポイント (S9-2: VC スナップショット)
+
+ポータルの単独ガチャが「いま VC にいる人」を参加者として取り込む
+ための読み取り (ivrm-web #2452)。認証・actor の扱いは読み取り系と
+同じで、新規の env / フラグは作らない。
+
+| エンドポイント                        | 内容                                                                                                                   |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `POST /portal/valorant/voice-members` | 対象 Guild の VC スナップショット。在室者 (Bot を除く) がいるボイス/ステージチャンネルごとに、在室メンバーの一覧を返す |
+
+- 成功応答は `{ status: "ok", voiceChannels: [{ id, name, members:
+[{ userId, displayName }] }] }`。チャンネルは表示順 (position →
+  名前)、メンバーは Discord ID 順。在室者がいないチャンネルは
+  含めず、誰もいなければ `voiceChannels: []` を返す。
+- 取得は Bot の Discord client から行う。S3 の
+  `currentValorantVoiceMembers` は Discord interaction 前提のため
+  流用しない。取得に失敗した場合は部分データを返さず
+  `503 { status: "error", error: "unavailable" }` に倒す
+  (fail-closed)。
+- 応答はサーバー間専用で Discord ID を含む。ブラウザへは ivrm-web
+  の BFF がメンバー参加者/表示名ゲストへ変換し、Discord ID は
+  出さない (変換と UI は ivrm-web 側の後続スライス)。
 
 ## 統計の定義とドリフト防止
 
