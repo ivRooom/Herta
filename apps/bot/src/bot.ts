@@ -8,6 +8,7 @@ import {
   Partials,
   PermissionFlagsBits,
   type ChatInputCommandInteraction,
+  type GuildMember,
 } from 'discord.js';
 import { Redis } from 'ioredis';
 import { randomUUID } from 'node:crypto';
@@ -183,6 +184,8 @@ const ACTIVITY_IVRM_SYNC_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const ACTIVITY_DAILY_SYNC_INTERVAL_MS = 60 * 60 * 1000;
 const ACTIVITY_IVRM_SYNC_EPOCH = new Date('1970-01-01T00:00:00.000Z');
 const ACTIVITY_XP_EMITTER_INTERVAL_MS = 5 * 60 * 1000;
+/** VC スナップショットのメンバー取得をバッチ化する際の同時取得上限。 */
+const VOICE_MEMBER_FETCH_BATCH_SIZE = 25;
 
 /** Plugin由来の`onCommunityAction`metric名 -> Activity Rules判定関数。 */
 const COMMUNITY_ACTION_GUARDS: Record<
@@ -1526,13 +1529,20 @@ export class HertaBot {
    * 性質は S3 と同じで、メンバー取得の REST エラーでは部分データを
    * 返さず例外にする (ポータル側が 503 `unavailable` に倒す)。
    * Bot ユーザーは除外し、在室者がいないチャンネルは含めない。
+   * シャード未接続時と unavailable な Guild では古いキャッシュを
+   * 返さず同じく例外にする。メンバー取得は同時実行数を絞った
+   * バッチで行い、大規模チャンネルでも全体を落とさない
+   * (取得自体の失敗は従来どおり例外のまま)。
    * GuildVoiceStates intent は bot.ts で有効化済み。
    */
   async listValorantPortalVoiceMembers(
     guildId: string,
   ): Promise<ValorantPortalVoiceChannelSnapshot[]> {
+    if (!this.discordHealth.snapshot(this.client).connected) {
+      throw new Error('guild unavailable');
+    }
     const guild = this.client.guilds.cache.get(guildId);
-    if (!guild) throw new Error('guild unavailable');
+    if (!guild || !guild.available) throw new Error('guild unavailable');
     const voiceIdsByChannel = new Map<string, string[]>();
     for (const voice of guild.voiceStates.cache.values()) {
       if (!voice.channelId) continue;
@@ -1550,8 +1560,11 @@ export class HertaBot {
       ) {
         continue;
       }
-      if (voiceIds.length > 100) throw new Error('voice channel too large');
-      const members = await Promise.all(voiceIds.map((id) => guild.members.fetch(id)));
+      const members: GuildMember[] = [];
+      for (let offset = 0; offset < voiceIds.length; offset += VOICE_MEMBER_FETCH_BATCH_SIZE) {
+        const batchIds = voiceIds.slice(offset, offset + VOICE_MEMBER_FETCH_BATCH_SIZE);
+        members.push(...(await Promise.all(batchIds.map((id) => guild.members.fetch(id)))));
+      }
       const occupants = members
         .filter((member) => !member.user.bot && member.voice.channelId === channelId)
         .map((member) => ({ userId: member.id, displayName: member.displayName }))
