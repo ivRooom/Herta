@@ -203,6 +203,75 @@ describe('private ivrm-web quest board client', () => {
     expect(result.board.history[0]?.questKey).toBe('daily-quiz-answer');
   });
 
+  it('parses history entries for general and event completions', async () => {
+    const withHistory = {
+      ...boardFixture,
+      history: [
+        ...boardFixture.history,
+        {
+          questKey: 'minecraft_link_once',
+          title: 'Minecraftアカウントを連携する',
+          category: 'Minecraft',
+          unit: '回',
+          period: 'general',
+          periodKey: 'once',
+          progressSnapshot: 1,
+          signalKey: 'state:minecraft_link',
+          xpReward: 100,
+          completedAt: '2026-11-20T01:05:00.000Z',
+        },
+        {
+          questKey: 'event-login-3',
+          title: 'イベントログイン',
+          category: 'イベント',
+          unit: '回',
+          period: 'event',
+          periodKey: 'event:2026-winter',
+          progressSnapshot: 3,
+          signalKey: 'event_login',
+          xpReward: 50,
+          completedAt: '2026-11-20T01:05:00.000Z',
+        },
+      ],
+    };
+    vi.stubGlobal('fetch', mockJson({ status: 'ok', board: withHistory }));
+    const result = await callIvrmQuestBoard(guild, user, config);
+    expect(result.status).toBe('ok');
+    if (result.status !== 'ok') throw new Error('unreachable');
+    expect(result.board.history.map((entry) => entry.period)).toEqual([
+      'daily',
+      'general',
+      'event',
+    ]);
+  });
+
+  it('fails closed when a general or event history periodKey does not match its kind', async () => {
+    for (const entry of [
+      { period: 'general', periodKey: '2026-11-20' },
+      { period: 'event', periodKey: 'once' },
+      { period: 'event', periodKey: 'event:' },
+    ]) {
+      const broken = {
+        ...boardFixture,
+        history: [
+          {
+            questKey: 'minecraft_link_once',
+            title: 'Minecraftアカウントを連携する',
+            category: 'Minecraft',
+            unit: '回',
+            progressSnapshot: 1,
+            signalKey: 'state:minecraft_link',
+            xpReward: 100,
+            completedAt: '2026-11-20T01:05:00.000Z',
+            ...entry,
+          },
+        ],
+      };
+      vi.stubGlobal('fetch', mockJson({ status: 'ok', board: broken }));
+      expect(await callIvrmQuestBoard(guild, user, config)).toEqual({ status: 'unavailable' });
+    }
+  });
+
   it('maps the API failure states the bot branches on', async () => {
     vi.stubGlobal('fetch', mockJson({ status: 'not_linked', error: 'member_not_linked' }, 404));
     expect(await callIvrmQuestBoard(guild, user, config)).toEqual({ status: 'not-linked' });
