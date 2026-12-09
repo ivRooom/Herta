@@ -38,6 +38,21 @@ export const QUEST_BOARD_PERIOD_TYPES: readonly QuestBoardPeriodType[] = [
 ];
 
 /**
+ * History entries are not limited to the three board periods: the API
+ * also records one-off completions as `general` (periodKey `once`) and
+ * event completions as `event` (periodKey `event:<key>`), mirroring the
+ * ivrm-web Member board (ivrm-web #2092). Rejecting those kinds makes
+ * the whole board unreadable for any member who has completed one.
+ */
+export type QuestBoardHistoryPeriod = QuestBoardPeriodType | 'general' | 'event';
+
+export const QUEST_BOARD_HISTORY_PERIODS: readonly QuestBoardHistoryPeriod[] = [
+  ...QUEST_BOARD_PERIOD_TYPES,
+  'general',
+  'event',
+];
+
+/**
  * One quest on the member's board, in the exact shape the API's
  * QuestBoardStatus read model serves (ivrm-web
  * points/quest-board-status.ts). Progress is derived server-side at
@@ -80,7 +95,7 @@ export interface QuestBoardHistoryEntry {
   title: string | null;
   category: string | null;
   unit: string | null;
-  period: QuestBoardPeriodType;
+  period: QuestBoardHistoryPeriod;
   periodKey: string;
   progressSnapshot: number;
   signalKey: string;
@@ -204,6 +219,26 @@ function isPeriodType(value: unknown): value is QuestBoardPeriodType {
   );
 }
 
+function isHistoryPeriod(value: unknown): value is QuestBoardHistoryPeriod {
+  return (
+    typeof value === 'string' && (QUEST_BOARD_HISTORY_PERIODS as readonly string[]).includes(value)
+  );
+}
+
+/**
+ * The non-period history kinds carry a periodKey tied to the kind
+ * (general is always `once`, event keys are `event:<key>`), the same
+ * correspondence the Member board enforces. A mismatched pair is an
+ * upstream malfunction and stays fail-closed; the three board periods
+ * keep their existing acceptance.
+ */
+function isHistoryPeriodKey(period: QuestBoardHistoryPeriod, periodKey: string): boolean {
+  if (period === 'general') return periodKey === 'once';
+  if (period === 'event')
+    return periodKey.startsWith('event:') && periodKey.length > 'event:'.length;
+  return true;
+}
+
 function parseQuest(value: unknown): QuestBoardQuest | undefined {
   if (!isRecord(value)) return undefined;
   if (
@@ -281,8 +316,9 @@ function parseHistoryEntry(value: unknown): QuestBoardHistoryEntry | undefined {
     !isStringOrNull(value.title) ||
     !isStringOrNull(value.category) ||
     !isStringOrNull(value.unit) ||
-    !isPeriodType(value.period) ||
+    !isHistoryPeriod(value.period) ||
     typeof value.periodKey !== 'string' ||
+    !isHistoryPeriodKey(value.period, value.periodKey) ||
     !isFiniteNumber(value.progressSnapshot) ||
     typeof value.signalKey !== 'string' ||
     !isFiniteNumber(value.xpReward) ||
