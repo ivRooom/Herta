@@ -9,6 +9,9 @@ import {
   type ValorantPortalMemberInfo,
   type ValorantPortalPrisma,
   type ValorantPortalSessionRow,
+  type ValorantPortalTrollOperations,
+  type ValorantPortalTrollPostInput,
+  type ValorantPortalTrollPostOutcome,
 } from './valorant-portal-api.js';
 
 const GUILD_ID = '123456789012345678';
@@ -511,5 +514,201 @@ describe('valorant portal api read endpoints', () => {
       { actorDiscordUserId: ACTOR_ID },
     );
     expect(response.httpStatus).toBe(404);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// S9-3: 縛りガチャ結果の投稿
+// ---------------------------------------------------------------------------
+
+const TROLL_CHANNEL_ID = '456789012345678901';
+
+function createFakeTrollOperations(outcome: ValorantPortalTrollPostOutcome): {
+  operations: ValorantPortalTrollOperations;
+  calls: ValorantPortalTrollPostInput[];
+} {
+  const calls: ValorantPortalTrollPostInput[] = [];
+  return {
+    calls,
+    operations: {
+      postResult: async (_actor, input) => {
+        calls.push(input);
+        return outcome;
+      },
+    },
+  };
+}
+
+function trollPostBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    actorDiscordUserId: ACTOR_ID,
+    channelId: TROLL_CHANNEL_ID,
+    idempotencyKey: 'post-key-0001',
+    assignments: [
+      {
+        participantName: 'アクター',
+        troll: { text: '縛りテキスト', rarity: 'rare', category: 'troll' },
+      },
+      { participantName: 'ゲスト', troll: null },
+    ],
+    ...overrides,
+  };
+}
+
+describe('valorant portal troll post-result (S9-3)', () => {
+  it('posts the result and returns the channel and message ids', async () => {
+    const { deps } = createDeps([], new Map([[ACTOR_ID, actorMember]]));
+    const fake = createFakeTrollOperations({ status: 'ok', messageId: 'msg-1' });
+    deps.troll = fake.operations;
+    const response = await handleValorantPortalRequest(
+      deps,
+      `${VALORANT_PORTAL_API_PREFIX}/troll/post-result`,
+      trollPostBody(),
+    );
+    expect(response.httpStatus).toBe(200);
+    expect(response.payload).toEqual({
+      status: 'ok',
+      channelId: TROLL_CHANNEL_ID,
+      messageId: 'msg-1',
+    });
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]).toEqual({
+      channelId: TROLL_CHANNEL_ID,
+      idempotencyKey: 'post-key-0001',
+      assignments: [
+        {
+          participantName: 'アクター',
+          troll: { text: '縛りテキスト', rarity: 'rare', category: 'troll' },
+        },
+        { participantName: 'ゲスト', troll: null },
+      ],
+    });
+  });
+
+  it('passes an idempotent replay through without hiding it', async () => {
+    const { deps } = createDeps([], new Map([[ACTOR_ID, actorMember]]));
+    deps.troll = createFakeTrollOperations({
+      status: 'ok',
+      messageId: 'msg-1',
+      alreadyPosted: true,
+    }).operations;
+    const response = await handleValorantPortalRequest(
+      deps,
+      `${VALORANT_PORTAL_API_PREFIX}/troll/post-result`,
+      trollPostBody(),
+    );
+    expect(response.httpStatus).toBe(200);
+    expect(response.payload).toEqual({
+      status: 'ok',
+      channelId: TROLL_CHANNEL_ID,
+      messageId: 'msg-1',
+      alreadyPosted: true,
+    });
+  });
+
+  it('returns unavailable when the troll operations are not wired', async () => {
+    const { deps } = createDeps([], new Map([[ACTOR_ID, actorMember]]));
+    const response = await handleValorantPortalRequest(
+      deps,
+      `${VALORANT_PORTAL_API_PREFIX}/troll/post-result`,
+      trollPostBody(),
+    );
+    expect(response.httpStatus).toBe(503);
+    expect(response.payload).toEqual({ status: 'error', error: 'unavailable' });
+  });
+
+  it('maps channel errors to their HTTP statuses', async () => {
+    const { deps } = createDeps([], new Map([[ACTOR_ID, actorMember]]));
+    deps.troll = createFakeTrollOperations({ status: 'channel_not_found' }).operations;
+    const notFound = await handleValorantPortalRequest(
+      deps,
+      `${VALORANT_PORTAL_API_PREFIX}/troll/post-result`,
+      trollPostBody(),
+    );
+    expect(notFound.httpStatus).toBe(404);
+    expect(notFound.payload).toEqual({ status: 'error', error: 'channel_not_found' });
+
+    deps.troll = createFakeTrollOperations({ status: 'channel_not_postable' }).operations;
+    const notPostable = await handleValorantPortalRequest(
+      deps,
+      `${VALORANT_PORTAL_API_PREFIX}/troll/post-result`,
+      trollPostBody(),
+    );
+    expect(notPostable.httpStatus).toBe(403);
+    expect(notPostable.payload).toEqual({ status: 'error', error: 'channel_not_postable' });
+  });
+
+  it('rejects a non-member actor on the post route too', async () => {
+    const { deps } = createDeps([], new Map());
+    deps.troll = createFakeTrollOperations({ status: 'ok', messageId: 'msg-1' }).operations;
+    const response = await handleValorantPortalRequest(
+      deps,
+      `${VALORANT_PORTAL_API_PREFIX}/troll/post-result`,
+      trollPostBody(),
+    );
+    expect(response.httpStatus).toBe(403);
+    expect(response.payload).toEqual({ status: 'error', error: 'actor_not_in_guild' });
+  });
+
+  it.each([
+    ['a malformed channel id', { channelId: 'not-an-id' }],
+    ['a missing idempotency key', { idempotencyKey: undefined }],
+    ['a too short idempotency key', { idempotencyKey: 'short' }],
+    ['empty assignments', { assignments: [] }],
+    [
+      'too many assignments',
+      {
+        assignments: Array.from({ length: 6 }, () => ({
+          participantName: '参加者',
+          troll: null,
+        })),
+      },
+    ],
+    ['an empty participant name', { assignments: [{ participantName: ' ', troll: null }] }],
+    [
+      'an unknown rarity',
+      {
+        assignments: [
+          {
+            participantName: '参加者',
+            troll: { text: '文', rarity: 'mythic', category: 'troll' },
+          },
+        ],
+      },
+    ],
+    [
+      'an unknown category',
+      {
+        assignments: [
+          {
+            participantName: '参加者',
+            troll: { text: '文', rarity: 'rare', category: 'other' },
+          },
+        ],
+      },
+    ],
+    [
+      'an empty troll text',
+      {
+        assignments: [
+          {
+            participantName: '参加者',
+            troll: { text: '', rarity: 'rare', category: 'troll' },
+          },
+        ],
+      },
+    ],
+  ])('rejects %s with invalid_request', async (_label, overrides) => {
+    const { deps } = createDeps([], new Map([[ACTOR_ID, actorMember]]));
+    const fake = createFakeTrollOperations({ status: 'ok', messageId: 'msg-1' });
+    deps.troll = fake.operations;
+    const response = await handleValorantPortalRequest(
+      deps,
+      `${VALORANT_PORTAL_API_PREFIX}/troll/post-result`,
+      trollPostBody(overrides),
+    );
+    expect(response.httpStatus).toBe(400);
+    expect(response.payload).toEqual({ status: 'error', error: 'invalid_request' });
+    expect(fake.calls).toHaveLength(0);
   });
 });
