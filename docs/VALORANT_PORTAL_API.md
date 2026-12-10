@@ -9,7 +9,9 @@ ivrm-web のメンバー API から VALORANT ランダムピックのセッシ�
 記録)、S6-W-H (人狼の Web 操作、Herta #1078) の仕様である。人狼は
 専用ルート群と一覧の分離フィールドでのみ扱い、通常セッションの
 一覧・詳細・履歴・統計からは引き続き除外する。S9-2 (Herta #1122)
-で VC スナップショット (`/voice-members`) を追加した。
+で VC スナップショット (`/voice-members`) を追加し、S9-3
+(Herta #1127) で縛りガチャ結果の投稿 (`/troll/post-result`) を
+追加した。
 
 ## 起動と有効化
 
@@ -206,6 +208,42 @@ SSM フラグは作らない。OFF の間は全ての人狼ルートが fail-clo
   の BFF がメンバー参加者/表示名ゲストへ変換し、Discord ID は
   出さない (変換と UI は ivrm-web 側の後続スライス)。
 
+## エンドポイント (S9-3: 縛りガチャ結果の投稿)
+
+スタンドアロン縛りガチャの記録済み結果を、指定チャンネルへ
+Embed で投稿する (ivrm-web #2453)。抽選の実行・記録・本人の
+抽選かどうかの検証は ivrm-web 側の責務で、Herta 側は Embed の
+組み立てと投稿だけを行う。新規の env / フラグ / DB 変更はない。
+
+| エンドポイント                            | 内容                                                                                                    |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `POST /portal/valorant/troll/post-result` | 結果 Embed の投稿。body: `channelId`、`idempotencyKey` (必須、8〜128 字)、`assignments` (下記、1〜5 件) |
+
+- `assignments` は ivrm-web の抽選結果 DTO と同形で、参加者ごとに
+  `{ participantName, troll }` を持つ。`troll` は
+  `{ text, rarity, category }` (rarity は `normal` / `rare` /
+  `super_rare` / `ultra_rare`、category は `troll` / `punishment` /
+  `settings` / `custom`) で、縛りオフの参加者は `troll: null`。
+  参加者名・トロール文は空でなく最大 100 字まで。
+- Embed は参加者ごとに 1 フィールド (名前 = 参加者名、値 =
+  レアリティ + カテゴリ + トロール文。縛りオフはその旨のみ) で、
+  色は結果内の最高レアリティに合わせる (全員が縛りオフの場合は
+  VALORANT レッド)。送信は `allowedMentions: { parse: [] }` 固定
+  で、メンションは飛ばさない (名前表示のみ)。
+- 投稿先の選択肢は既存の `/channels` が返す「Bot が投稿可能な
+  テキストチャンネル」で足りるため、一覧ルートは新設しない。
+  投稿時は対象チャンネルを再検証し、Guild 外・テキストでない
+  場合は `404 channel_not_found`、Bot が閲覧・投稿・埋め込み
+  できない場合は `403 channel_not_postable` で fail-closed に
+  倒す。送信そのものの失敗は `503 unavailable` で、冪等キーへは
+  記録しない (同じキーで再試行できる)。
+- 二重投稿防止は冪等キーのみ。Bot プロセスのメモリに actor 単位
+  で名前空間化して短期保持 (TTL 10 分) し、再送には投稿せず
+  `{ status: "ok", channelId, messageId, alreadyPosted: true }`
+  を返す。永続化はしない (Bot 再起動で保持は消える)。
+- 成功応答は `{ status: "ok", channelId, messageId }`。
+  投稿は利用者のボタン操作起点のみで、自動投稿の経路はない。
+
 ## 統計の定義とドリフト防止
 
 - 集計の定義の正本は Studio の `apps/studio/src/lib/valorant-stats.ts`
@@ -229,6 +267,7 @@ SSM フラグは作らない。OFF の間は全ての人狼ルートが fail-clo
 | `apps/bot/src/plugins/valorant-portal-api.ts`        | 設定・HMAC 検証・認可・読み取り/操作/人狼ハンドラ         |
 | `apps/bot/src/plugins/valorant-portal-operations.ts` | 操作系の実体 (repository 委譲 + Discord 反映)             |
 | `apps/bot/src/plugins/valorant-portal-werewolf.ts`   | 人狼操作系の実体 (S4 サービス委譲 + view 組立 + 遅延締切) |
+| `apps/bot/src/plugins/valorant-portal-troll.ts`      | 縛りガチャ結果の投稿の実体 (Embed 組立 + 冪等キー保持)    |
 | `apps/bot/src/plugins/valorant-portal-server.ts`     | node:http リスナー (fail-soft 起動)                       |
 | `apps/bot/src/plugins/valorant-stats.ts`             | `aggregateValorantStats` の Bot 側移植                    |
 | `apps/bot/src/bot.ts`                                | Guild メンバー/チャンネル/表示名の解決メソッド            |

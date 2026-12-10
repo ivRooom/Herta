@@ -44,6 +44,12 @@ import type { WerewolfSecretForUser } from './valorant-werewolf-repository.js';
  * を含む。ブラウザへは ivrm-web の BFF が変換する)。VC 取得は
  * client ベース (Bot の Discord client) で行い、取得に失敗したら
  * 部分データを返さず `unavailable` に倒す (fail-closed)。
+ *
+ * S9-3 (Herta #1127) で縛りガチャ結果の投稿 (`/troll/post-result`)
+ * を追加した。抽選の実行・記録は ivrm-web 側の責務で、ここでは
+ * 記録済み結果の assignments を受け取り Embed 投稿だけを行う。
+ * 二重投稿防止は冪等キーのみ (実体は valorant-portal-troll.ts の
+ * メモリ上の短期保持で、DB 変更なし)。
  */
 
 export const VALORANT_PORTAL_API_PREFIX = '/portal/valorant';
@@ -251,6 +257,8 @@ export interface ValorantPortalDeps {
   operations?: ValorantPortalOperations;
   /** S6-W-H の人狼操作系。未配線の間は人狼ルートが 503 を返す */
   werewolf?: ValorantPortalWerewolfOperations;
+  /** S9-3 の縛りガチャ結果投稿。未配線の間は投稿ルートが 503 を返す */
+  troll?: ValorantPortalTrollOperations;
   /** S6-H2 の操作主体の記録 + create/reroll 冪等キーの保存先 */
   actions?: ValorantPortalActionStore;
   logger?: {
@@ -408,6 +416,45 @@ export interface ValorantPortalActionRecord {
 export interface ValorantPortalActionStore {
   findSessionIdByIdempotencyKey(key: string): Promise<string | null>;
   recordAction(record: ValorantPortalActionRecord): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
+// S9-3: 縛りガチャ結果の投稿
+//
+// 値域は ivrm-web の抽選エンジン (valorant-troll-core) と揃える。
+// 抽選結果の DTO は assignments (参加者ごとに最大 1 件の縛り、
+// 縛りオフは troll: null) で、記録済みの結果だけが呼び出し側から
+// 渡される前提 (再抽選はしない)。
+// ---------------------------------------------------------------------------
+
+export type ValorantPortalTrollRarity = 'normal' | 'rare' | 'super_rare' | 'ultra_rare';
+
+export type ValorantPortalTrollCategory = 'troll' | 'punishment' | 'settings' | 'custom';
+
+export interface ValorantPortalTrollAssignment {
+  participantName: string;
+  troll: {
+    text: string;
+    rarity: ValorantPortalTrollRarity;
+    category: ValorantPortalTrollCategory;
+  } | null;
+}
+
+export interface ValorantPortalTrollPostInput {
+  channelId: string;
+  idempotencyKey: string;
+  assignments: ValorantPortalTrollAssignment[];
+}
+
+export type ValorantPortalTrollPostOutcome =
+  | { status: 'ok'; messageId: string; alreadyPosted?: boolean }
+  | { status: 'channel_not_found' | 'channel_not_postable' | 'unavailable' };
+
+export interface ValorantPortalTrollOperations {
+  postResult(
+    actor: ValorantPortalMemberInfo,
+    input: ValorantPortalTrollPostInput,
+  ): Promise<ValorantPortalTrollPostOutcome>;
 }
 
 // ---------------------------------------------------------------------------
@@ -707,6 +754,9 @@ const MUTATION_ERROR_HTTP: Record<string, number> = {
   not_participant: 403,
   not_candidate: 400,
   self_vote: 400,
+  // S9-3 の結果投稿
+  channel_not_found: 404,
+  channel_not_postable: 403,
 };
 
 function mutationError(status: string): ValorantPortalResponse {
@@ -1012,6 +1062,95 @@ async function handleWerewolfVote(
   );
 }
 
+// ---------------------------------------------------------------------------
+// S9-3: 縛りガチャ結果の投稿ハンドラ
+//
+// 入力検証と戻り値の HTTP 写像だけを行い、Embed の組み立て・
+// チャンネルの投稿可否・冪等キーの保持は実体
+// (valorant-portal-troll.ts) が担う。検証上限は ivrm-web 側の
+// 正本 (参加者最大 5、項目文最大 100 字) に揃える。
+// ---------------------------------------------------------------------------
+
+/** 抽選の参加者上限 (ivrm-web の TROLL_MAX_PARTICIPANTS と同じ) */
+export const VALORANT_PORTAL_TROLL_MAX_ASSIGNMENTS = 5;
+/** トロール文の上限 (ivrm-web の項目マスタ上限と同じ) */
+export const VALORANT_PORTAL_TROLL_TEXT_MAX_LENGTH = 100;
+/** 参加者名の上限 (表示名・ゲスト名の実用上限) */
+export const VALORANT_PORTAL_TROLL_NAME_MAX_LENGTH = 100;
+
+function isTrollRarity(value: unknown): value is ValorantPortalTrollRarity {
+  return value === 'normal' || value === 'rare' || value === 'super_rare' || value === 'ultra_rare';
+}
+
+function isTrollCategory(value: unknown): value is ValorantPortalTrollCategory {
+  return value === 'troll' || value === 'punishment' || value === 'settings' || value === 'custom';
+}
+
+function parseTrollAssignments(value: unknown): ValorantPortalTrollAssignment[] | null {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length > VALORANT_PORTAL_TROLL_MAX_ASSIGNMENTS
+  ) {
+    return null;
+  }
+  const assignments: ValorantPortalTrollAssignment[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry)) return null;
+    const participantName = entry['participantName'];
+    if (
+      typeof participantName !== 'string' ||
+      participantName.trim().length === 0 ||
+      participantName.length > VALORANT_PORTAL_TROLL_NAME_MAX_LENGTH
+    ) {
+      return null;
+    }
+    const trollRaw = entry['troll'];
+    if (trollRaw === null) {
+      assignments.push({ participantName, troll: null });
+      continue;
+    }
+    if (!isRecord(trollRaw)) return null;
+    const text = trollRaw['text'];
+    const rarity = trollRaw['rarity'];
+    const category = trollRaw['category'];
+    if (
+      typeof text !== 'string' ||
+      text.trim().length === 0 ||
+      text.length > VALORANT_PORTAL_TROLL_TEXT_MAX_LENGTH ||
+      !isTrollRarity(rarity) ||
+      !isTrollCategory(category)
+    ) {
+      return null;
+    }
+    assignments.push({ participantName, troll: { text, rarity, category } });
+  }
+  return assignments;
+}
+
+async function handleTrollPostResult(
+  deps: ValorantPortalDeps,
+  actor: ValorantPortalMemberInfo,
+  body: Record<string, unknown>,
+): Promise<ValorantPortalResponse> {
+  if (!deps.troll) return error(503, 'unavailable');
+  const channelId = body['channelId'];
+  if (typeof channelId !== 'string' || !DISCORD_ID_PATTERN.test(channelId)) {
+    return error(400, 'invalid_request');
+  }
+  const idempotencyKey = parseIdempotencyKey(body);
+  if (!idempotencyKey) return error(400, 'invalid_request');
+  const assignments = parseTrollAssignments(body['assignments']);
+  if (!assignments) return error(400, 'invalid_request');
+  const outcome = await deps.troll.postResult(actor, { channelId, idempotencyKey, assignments });
+  if (outcome.status !== 'ok') return mutationError(outcome.status);
+  return ok({
+    channelId,
+    messageId: outcome.messageId,
+    ...(outcome.alreadyPosted ? { alreadyPosted: true } : {}),
+  });
+}
+
 export const VALORANT_PORTAL_ROUTES = [
   `${VALORANT_PORTAL_API_PREFIX}/channels`,
   `${VALORANT_PORTAL_API_PREFIX}/voice-members`,
@@ -1027,6 +1166,7 @@ export const VALORANT_PORTAL_ROUTES = [
   `${VALORANT_PORTAL_API_PREFIX}/sessions/cancel`,
   `${VALORANT_PORTAL_API_PREFIX}/stats`,
   `${VALORANT_PORTAL_API_PREFIX}/history`,
+  `${VALORANT_PORTAL_API_PREFIX}/troll/post-result`,
   `${VALORANT_PORTAL_API_PREFIX}/werewolf/get`,
   `${VALORANT_PORTAL_API_PREFIX}/werewolf/secret`,
   `${VALORANT_PORTAL_API_PREFIX}/werewolf/start`,
@@ -1074,6 +1214,8 @@ export async function handleValorantPortalRequest(
         return await handleStats(deps);
       case `${VALORANT_PORTAL_API_PREFIX}/history`:
         return await handleHistory(deps, actor, body);
+      case `${VALORANT_PORTAL_API_PREFIX}/troll/post-result`:
+        return await handleTrollPostResult(deps, actor, body);
       case `${VALORANT_PORTAL_API_PREFIX}/sessions/create`:
         return await handleCreate(deps, actor, body);
       case `${VALORANT_PORTAL_API_PREFIX}/sessions/join`:

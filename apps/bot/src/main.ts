@@ -32,6 +32,7 @@ import {
 } from './plugins/valorant-portal-server.js';
 import { createValorantPortalDiscordPort } from './plugins/valorant.js';
 import { createValorantPortalOperations } from './plugins/valorant-portal-operations.js';
+import { createValorantPortalTrollOperations } from './plugins/valorant-portal-troll.js';
 import { createValorantPortalWerewolfOperations } from './plugins/valorant-portal-werewolf.js';
 import { HertaHealthService } from './health/service.js';
 import { RuleProductionRuntime } from './rules/runtime.js';
@@ -167,6 +168,12 @@ async function startValorantPortalApi(): Promise<void> {
         logger,
         discord: portalDiscordPort,
         resolveDisplayNames: (userIds) => bot.resolveValorantPortalDisplayNames(guildId, userIds),
+      }),
+      // S9-3: 縛りガチャ結果の Discord 投稿 (冪等キーはメモリ保持)
+      troll: createValorantPortalTrollOperations({
+        client: bot.getValorantPortalDiscordClient(),
+        guildId,
+        logger,
       }),
       actions: {
         findSessionIdByIdempotencyKey: async (key) => {
