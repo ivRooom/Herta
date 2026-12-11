@@ -119,6 +119,10 @@ import {
   type ActivityDailySyncConfig,
 } from './plugins/community-activity-daily-ivrm-sync.js';
 import {
+  collectGameActivityDailyRows,
+  pushGameActivityDailyToIvrmWeb,
+} from './plugins/community-game-activity-daily-ivrm-sync.js';
+import {
   pushActivityStatsToIvrmWeb,
   resolveActivityIvrmSyncConfig,
   type ActivityIvrmSyncConfig,
@@ -2020,6 +2024,21 @@ export class HertaBot {
     try {
       const rows = await collectActivityDailyRows(this.prisma, config.guildId, new Date());
       await pushActivityDailyToIvrmWeb(config, rows, this.logger);
+      // Year Recap 向けのゲーム別日次も同じ cycle・同じ窓で送る。
+      // 失敗しても日次集計側には影響させない (fail-soft、次回 cycle で再送)。
+      try {
+        const gameRows = await collectGameActivityDailyRows(
+          this.prisma,
+          config.guildId,
+          new Date(),
+        );
+        await pushGameActivityDailyToIvrmWeb(config, gameRows, this.logger);
+      } catch (error) {
+        this.logger.warn(
+          { err: error, guildId: config.guildId },
+          'ivrm-webへのゲーム別日次活動同期に失敗しました',
+        );
+      }
     } catch (error) {
       this.logger.warn(
         { err: error, guildId: config.guildId },

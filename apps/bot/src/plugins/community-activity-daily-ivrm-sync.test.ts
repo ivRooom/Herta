@@ -4,8 +4,12 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Logger } from '@herta/logger';
 import {
   activityDailyDateKeys,
+  activityDailyRangeDateKeys,
   buildActivityDailySyncRequest,
   collectActivityDailyRows,
+  collectActivityDailyRowsForRange,
+  pushActivityDailyRowsInChunks,
+  splitActivityDailyRangeIntoWindows,
   foldChannelPairsToGaugeRows,
   foldCommandExecutionsToDailyRows,
   jstActivityDateKey,
@@ -184,6 +188,24 @@ describe('collectActivityDailyRows', () => {
           metric: 'reactions_given',
           value: 1n,
         },
+        {
+          userId: 'u1',
+          activityDate: new Date('2026-11-23T00:00:00.000Z'),
+          metric: 'voice_seconds',
+          value: 7200n,
+        },
+        {
+          userId: 'u1',
+          activityDate: new Date('2026-11-23T00:00:00.000Z'),
+          metric: 'messages',
+          value: 42n,
+        },
+        {
+          userId: 'u1',
+          activityDate: new Date('2026-11-23T00:00:00.000Z'),
+          metric: 'message_char_units',
+          value: 1234n,
+        },
       ]),
     };
     const commandExecutionEvent = {
@@ -216,15 +238,29 @@ describe('collectActivityDailyRows', () => {
       { discordUserId: 'u2', activityDate: '2026-11-22', metric: 'reactions_given', value: 1 },
       { discordUserId: 'u1', activityDate: '2026-11-23', metric: 'channels_total', value: 2 },
       { discordUserId: 'u1', activityDate: '2026-11-23', metric: 'commands', value: 2 },
+      {
+        discordUserId: 'u1',
+        activityDate: '2026-11-23',
+        metric: 'message_char_units',
+        value: 1234,
+      },
+      { discordUserId: 'u1', activityDate: '2026-11-23', metric: 'messages', value: 42 },
       { discordUserId: 'u1', activityDate: '2026-11-23', metric: 'reactions_given', value: 3 },
       { discordUserId: 'u1', activityDate: '2026-11-23', metric: 'reactions_received', value: 5 },
+      { discordUserId: 'u1', activityDate: '2026-11-23', metric: 'voice_seconds', value: 7200 },
       { discordUserId: 'u2', activityDate: '2026-11-23', metric: 'channels_total', value: 1 },
     ]);
 
     const reactionArgs = communityActivityDaily.findMany.mock.calls[0]![0];
     expect(reactionArgs.where.guildId).toBe(GUILD_ID);
     expect(reactionArgs.where.metric).toEqual({
-      in: ['reactions_given', 'reactions_received'],
+      in: [
+        'reactions_given',
+        'reactions_received',
+        'voice_seconds',
+        'messages',
+        'message_char_units',
+      ],
     });
     expect(reactionArgs.where.activityDate.gte).toEqual(new Date('2026-11-16T00:00:00.000Z'));
     expect(reactionArgs.where.activityDate.lte).toEqual(new Date('2026-11-23T00:00:00.000Z'));
@@ -375,5 +411,109 @@ describe('pushActivityDailyToIvrmWeb', () => {
     await expect(pushActivityDailyToIvrmWeb(config, rows, logger)).resolves.toBeUndefined();
     expect(logger.warn).toHaveBeenCalledTimes(1);
     vi.unstubAllGlobals();
+  });
+});
+
+describe('activityDailyRangeDateKeys / splitActivityDailyRangeIntoWindows', () => {
+  it('両端含む日付キーを返し、逆転範囲は空にする', () => {
+    expect(activityDailyRangeDateKeys('2026-01-30', '2026-02-01')).toEqual([
+      '2026-01-30',
+      '2026-01-31',
+      '2026-02-01',
+    ]);
+    expect(activityDailyRangeDateKeys('2026-02-01', '2026-01-30')).toEqual([]);
+  });
+
+  it('期間を最大windowDays日の窓へ分割する', () => {
+    expect(splitActivityDailyRangeIntoWindows('2026-01-01', '2026-03-05', 31)).toEqual([
+      { fromKey: '2026-01-01', toKey: '2026-01-31' },
+      { fromKey: '2026-02-01', toKey: '2026-03-03' },
+      { fromKey: '2026-03-04', toKey: '2026-03-05' },
+    ]);
+  });
+});
+
+describe('collectActivityDailyRowsForRange', () => {
+  it('範囲内の voice/messages を含み、channels gauge は送らない', async () => {
+    const communityActivityDaily = {
+      findMany: vi.fn().mockResolvedValue([
+        {
+          userId: 'u1',
+          activityDate: new Date('2026-01-15T00:00:00.000Z'),
+          metric: 'voice_seconds',
+          value: 300n,
+        },
+        {
+          userId: 'u1',
+          activityDate: new Date('2026-01-15T00:00:00.000Z'),
+          metric: 'messages',
+          value: 7n,
+        },
+      ]),
+    };
+    const commandExecutionEvent = { findMany: vi.fn().mockResolvedValue([]) };
+    const communityActivityChannelDaily = { findMany: vi.fn() };
+    const prisma = {
+      communityActivityDaily,
+      commandExecutionEvent,
+      communityActivityChannelDaily,
+    } as unknown as PrismaClient;
+
+    const collected = await collectActivityDailyRowsForRange(
+      prisma,
+      GUILD_ID,
+      '2026-01-01',
+      '2026-01-31',
+    );
+
+    expect(collected).toEqual([
+      { discordUserId: 'u1', activityDate: '2026-01-15', metric: 'messages', value: 7 },
+      { discordUserId: 'u1', activityDate: '2026-01-15', metric: 'voice_seconds', value: 300 },
+    ]);
+    expect(communityActivityChannelDaily.findMany).not.toHaveBeenCalled();
+    const args = communityActivityDaily.findMany.mock.calls[0]![0];
+    expect(args.where.activityDate.gte).toEqual(new Date('2026-01-01T00:00:00.000Z'));
+    expect(args.where.activityDate.lte).toEqual(new Date('2026-01-31T00:00:00.000Z'));
+  });
+});
+
+describe('pushActivityDailyRowsInChunks (backfill)', () => {
+  it('backfill: true を付け、chunkSizeごとに分割し、全成功でtrueを返す', async () => {
+    const many: ActivityDailyRow[] = Array.from({ length: 5 }, (_, i) => ({
+      discordUserId: 'u1',
+      activityDate: '2026-01-01',
+      metric: 'voice_seconds' as const,
+      value: i,
+    }));
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      pushActivityDailyRowsInChunks(config, many, silentLogger(), { chunkSize: 2 }),
+    ).resolves.toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const firstBody = JSON.parse((fetchMock.mock.calls[0]![1] as { body: string }).body) as {
+      backfill?: boolean;
+      rows: unknown[];
+    };
+    expect(firstBody.backfill).toBe(true);
+    expect(firstBody.rows).toHaveLength(2);
+    vi.unstubAllGlobals();
+  });
+
+  it('404はtreatNotFoundAsFailureで失敗扱いにする', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 404 })));
+    await expect(
+      pushActivityDailyRowsInChunks(config, rows, silentLogger(), { treatNotFoundAsFailure: true }),
+    ).resolves.toBe(false);
+    vi.unstubAllGlobals();
+  });
+
+  it('buildActivityDailySyncRequestはbackfill指定時のみフラグを付ける', () => {
+    const ts = '2026-12-11T10:00:01.000Z';
+    const plain = buildActivityDailySyncRequest(config, 'evt', rows, ts);
+    expect(JSON.parse(plain.init.body).backfill).toBeUndefined();
+    const bf = buildActivityDailySyncRequest(config, 'evt', rows, ts, { backfill: true });
+    expect(JSON.parse(bf.init.body).backfill).toBe(true);
   });
 });
