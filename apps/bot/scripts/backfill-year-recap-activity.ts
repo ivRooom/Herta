@@ -78,6 +78,8 @@ async function main(): Promise<void> {
       );
       const activityOk = await pushActivityDailyRowsInChunks(config, activityRows, logger, {
         backfill: true,
+        rangeStart: window.fromKey,
+        rangeEnd: window.toKey,
         treatNotFoundAsFailure: true,
       });
       console.log(
@@ -95,6 +97,8 @@ async function main(): Promise<void> {
       );
       const gameOk = await pushGameActivityDailyToIvrmWeb(config, gameRows, logger, {
         backfill: true,
+        rangeStart: window.fromKey,
+        rangeEnd: window.toKey,
         treatNotFoundAsFailure: true,
       });
       console.log(`${label} game-activity-daily: ${gameRows.length}行 ${gameOk ? 'OK' : '失敗'}`);

@@ -55,6 +55,14 @@ export interface GameActivityDailySyncRequest {
 export interface GameActivityDailySyncRequestOptions {
   /** 年範囲バックフィル送信時に true (受信側の backfill モード用)。 */
   backfill?: boolean;
+  /**
+   * バックフィル対象期間の開始日 (YYYY-MM-DD、両端含む)。受信側は
+   * backfill 時に必須とし、全行が [rangeStart, rangeEnd] の閉区間内に
+   * あることを検証する。backfill 時のみ rangeEnd と対で送る。
+   */
+  rangeStart?: string;
+  /** バックフィル対象期間の終了日 (YYYY-MM-DD、両端含む)。 */
+  rangeEnd?: string;
 }
 
 /** `community_game_activity_daily.activity_date` の格納形 (JST 日付キーを UTC 0時として持つ)。 */
@@ -151,7 +159,13 @@ export function buildGameActivityDailySyncRequest(
     schemaVersion: 1,
     eventId,
     guildId: config.guildId,
-    ...(options.backfill ? { backfill: true } : {}),
+    ...(options.backfill
+      ? {
+          backfill: true,
+          ...(options.rangeStart ? { rangeStart: options.rangeStart } : {}),
+          ...(options.rangeEnd ? { rangeEnd: options.rangeEnd } : {}),
+        }
+      : {}),
     rows: rows.map((row) => ({
       discordUserId: row.discordUserId,
       activityDate: row.activityDate,
@@ -212,7 +226,11 @@ export async function pushGameActivityDailyToIvrmWeb(
       eventId,
       chunk,
       new Date().toISOString(),
-      { backfill: options.backfill },
+      {
+        backfill: options.backfill,
+        rangeStart: options.rangeStart,
+        rangeEnd: options.rangeEnd,
+      },
     );
     try {
       const response = await fetch(request.url, {

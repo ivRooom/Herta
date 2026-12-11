@@ -362,6 +362,14 @@ export interface ActivityDailySyncRequestOptions {
    * 8日窓同期では付けない。
    */
   backfill?: boolean;
+  /**
+   * バックフィル対象期間の開始日 (YYYY-MM-DD、両端含む)。受信側は
+   * backfill 時に必須とし、全行が [rangeStart, rangeEnd] の閉区間内に
+   * あることを検証する。backfill 時のみ rangeEnd と対で送る。
+   */
+  rangeStart?: string;
+  /** バックフィル対象期間の終了日 (YYYY-MM-DD、両端含む)。 */
+  rangeEnd?: string;
 }
 
 export function buildActivityDailySyncRequest(
@@ -375,7 +383,13 @@ export function buildActivityDailySyncRequest(
     schemaVersion: 1,
     eventId,
     guildId: config.guildId,
-    ...(options.backfill ? { backfill: true } : {}),
+    ...(options.backfill
+      ? {
+          backfill: true,
+          ...(options.rangeStart ? { rangeStart: options.rangeStart } : {}),
+          ...(options.rangeEnd ? { rangeEnd: options.rangeEnd } : {}),
+        }
+      : {}),
     rows: rows.map((row) => ({
       discordUserId: row.discordUserId,
       activityDate: row.activityDate,
@@ -470,6 +484,8 @@ export async function pushActivityDailyRowsInChunks(
       new Date().toISOString(),
       {
         backfill: options.backfill ?? true,
+        rangeStart: options.rangeStart,
+        rangeEnd: options.rangeEnd,
       },
     );
     try {
