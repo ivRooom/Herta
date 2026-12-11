@@ -19,6 +19,10 @@ import type { Logger } from '@herta/logger';
  * - `reactions_received`: アチーブメント T5b-4 (ivrm-web #1583 / #1956) 向けに
  *   同じ日次集計から追加した metric。reactions_given と同じ日次 count で、
  *   ivrm-web 側は given + received の合算 (reactions_total) で判定する。
+ * - `voice_seconds` / `messages` / `message_char_units`: Year Recap
+ *   (ivrm-web #2568) 向けに 2026-12-11 追加した metric。いずれも
+ *   `community_activity_daily` の既存日次集計をそのまま送る (VC滞在秒数 /
+ *   発言数 / 文字ポイント単位)。
  * - `channels_total`: 同じく T5b-4 向けの **gauge** (日次 count ではない)。
  *   `community_activity_channel_daily` の messages 内訳から、全期間の
  *   発言チャンネル distinct 数を毎回再計算し、JST 当日の行として送る。
@@ -41,11 +45,29 @@ export const ACTIVITY_DAILY_METRICS = [
   'commands',
   'reactions_received',
   'channels_total',
+  'voice_seconds',
+  'messages',
+  'message_char_units',
 ] as const;
 export type ActivityDailyMetric = (typeof ACTIVITY_DAILY_METRICS)[number];
 
 const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
 const DAY_MS = 86_400_000;
+
+/**
+ * `community_activity_daily` からそのまま読む metric (commands は
+ * command_execution_events、channels_total は gauge が正本のため除く)。
+ */
+export const STORED_ACTIVITY_DAILY_METRICS = [
+  'reactions_given',
+  'reactions_received',
+  'voice_seconds',
+  'messages',
+  'message_char_units',
+] as const;
+
+/** バックフィル送信時の1リクエストあたりの最大行数。 */
+export const ACTIVITY_DAILY_PUSH_CHUNK_SIZE = 500;
 
 export interface ActivityDailySyncConfig {
   /** ivrm-web apps/api のベースURL (末尾スラッシュなし)。例: https://api.ivrm.jp */
@@ -112,6 +134,38 @@ export function activityDailyDateKeys(
     keys.push(new Date(todayUtcMidnightMs - i * DAY_MS).toISOString().slice(0, 10));
   }
   return keys;
+}
+
+/** `fromKey`〜`toKey` (両端含む) の日付キー一覧 (古い順)。逆転・不正な日付では空配列。 */
+export function activityDailyRangeDateKeys(fromKey: string, toKey: string): string[] {
+  const startMs = storedActivityDate(fromKey).getTime();
+  const endMs = storedActivityDate(toKey).getTime();
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs > endMs) return [];
+  const keys: string[] = [];
+  for (let ms = startMs; ms <= endMs; ms += DAY_MS) {
+    keys.push(new Date(ms).toISOString().slice(0, 10));
+  }
+  return keys;
+}
+
+/**
+ * バックフィル対象期間を最大 `windowDays` 日の窓へ分割する (古い順)。
+ * 各窓は [fromKey, toKey] (両端含む) で、窓単位で collect→push することで
+ * 中断しても窓の先頭から再実行できる (受信側は置換 upsert で冪等)。
+ */
+export function splitActivityDailyRangeIntoWindows(
+  fromKey: string,
+  toKey: string,
+  windowDays: number,
+): { fromKey: string; toKey: string }[] {
+  const keys = activityDailyRangeDateKeys(fromKey, toKey);
+  const size = Math.max(1, Math.trunc(windowDays) || 1);
+  const windows: { fromKey: string; toKey: string }[] = [];
+  for (let i = 0; i < keys.length; i += size) {
+    const chunk = keys.slice(i, i + size);
+    windows.push({ fromKey: chunk[0]!, toKey: chunk[chunk.length - 1]! });
+  }
+  return windows;
 }
 
 /** `community_activity_daily.activity_date` の格納形 (JST 日付キーを UTC 0時として持つ)。 */
@@ -206,14 +260,43 @@ export async function collectActivityDailyRows(
   guildId: string,
   now: Date,
 ): Promise<ActivityDailyRow[]> {
-  const dateKeys = activityDailyDateKeys(now);
+  return collectActivityDailyRowsForKeys(prisma, guildId, activityDailyDateKeys(now), true);
+}
+
+/**
+ * 任意期間 (両端含む) のバックフィル用 collect。channels_total gauge は
+ * 「現在の distinct 数」を当日行として送る性質のため、過去日へ誤って
+ * 刻むことを避けて範囲 collect からは除外する (gauge は通常の8日窓
+ * 同期が常に最新化する)。
+ */
+export async function collectActivityDailyRowsForRange(
+  prisma: PrismaClient,
+  guildId: string,
+  fromKey: string,
+  toKey: string,
+): Promise<ActivityDailyRow[]> {
+  return collectActivityDailyRowsForKeys(
+    prisma,
+    guildId,
+    activityDailyRangeDateKeys(fromKey, toKey),
+    false,
+  );
+}
+
+async function collectActivityDailyRowsForKeys(
+  prisma: PrismaClient,
+  guildId: string,
+  dateKeys: readonly string[],
+  includeChannelGauge: boolean,
+): Promise<ActivityDailyRow[]> {
+  if (dateKeys.length === 0) return [];
   const firstKey = dateKeys[0]!;
   const lastKey = dateKeys[dateKeys.length - 1]!;
 
   const reactionRows = await prisma.communityActivityDaily.findMany({
     where: {
       guildId,
-      metric: { in: ['reactions_given', 'reactions_received'] },
+      metric: { in: [...STORED_ACTIVITY_DAILY_METRICS] },
       activityDate: {
         gte: storedActivityDate(firstKey),
         lte: storedActivityDate(lastKey),
@@ -224,7 +307,7 @@ export async function collectActivityDailyRows(
 
   const rows: ActivityDailyRow[] = [];
   for (const row of reactionRows) {
-    if (row.metric !== 'reactions_given' && row.metric !== 'reactions_received') {
+    if (!(STORED_ACTIVITY_DAILY_METRICS as readonly string[]).includes(row.metric)) {
       continue;
     }
     const value = Number(row.value);
@@ -232,21 +315,23 @@ export async function collectActivityDailyRows(
     rows.push({
       discordUserId: row.userId,
       activityDate: row.activityDate.toISOString().slice(0, 10),
-      metric: row.metric,
+      metric: row.metric as ActivityDailyMetric,
       value,
     });
   }
 
-  try {
-    const channelPairs = await prisma.communityActivityChannelDaily.findMany({
-      where: { guildId, metric: 'messages' },
-      select: { userId: true, channelId: true },
-      distinct: ['userId', 'channelId'],
-    });
-    rows.push(...foldChannelPairsToGaugeRows(channelPairs, lastKey));
-  } catch {
-    // gauge は追加 metric: 内訳テーブルを読めなくても既存の
-    // count 系 (reactions / commands) の送信は継続する。
+  if (includeChannelGauge) {
+    try {
+      const channelPairs = await prisma.communityActivityChannelDaily.findMany({
+        where: { guildId, metric: 'messages' },
+        select: { userId: true, channelId: true },
+        distinct: ['userId', 'channelId'],
+      });
+      rows.push(...foldChannelPairsToGaugeRows(channelPairs, lastKey));
+    } catch {
+      // gauge は追加 metric: 内訳テーブルを読めなくても既存の
+      // count 系 (reactions / commands) の送信は継続する。
+    }
   }
 
   const commandEvents = await prisma.commandExecutionEvent.findMany({
@@ -270,16 +355,41 @@ export async function collectActivityDailyRows(
  * (`POST\nPATH\nTIMESTAMP\nEVENT_ID\nBODY`) で署名する。ネットワークI/Oを
  * 含まないため単体テストで検証できる。
  */
+export interface ActivityDailySyncRequestOptions {
+  /**
+   * 年範囲バックフィル送信時に true。受信側 (ivrm-web) の backfill
+   * モード (年範囲の置換 upsert) を有効化するためのフラグで、通常の
+   * 8日窓同期では付けない。
+   */
+  backfill?: boolean;
+  /**
+   * バックフィル対象期間の開始日 (YYYY-MM-DD、両端含む)。受信側は
+   * backfill 時に必須とし、全行が [rangeStart, rangeEnd] の閉区間内に
+   * あることを検証する。backfill 時のみ rangeEnd と対で送る。
+   */
+  rangeStart?: string;
+  /** バックフィル対象期間の終了日 (YYYY-MM-DD、両端含む)。 */
+  rangeEnd?: string;
+}
+
 export function buildActivityDailySyncRequest(
   config: ActivityDailySyncConfig,
   eventId: string,
   rows: readonly ActivityDailyRow[],
   timestamp: string,
+  options: ActivityDailySyncRequestOptions = {},
 ): ActivityDailySyncRequest {
   const body = JSON.stringify({
     schemaVersion: 1,
     eventId,
     guildId: config.guildId,
+    ...(options.backfill
+      ? {
+          backfill: true,
+          ...(options.rangeStart ? { rangeStart: options.rangeStart } : {}),
+          ...(options.rangeEnd ? { rangeEnd: options.rangeEnd } : {}),
+        }
+      : {}),
     rows: rows.map((row) => ({
       discordUserId: row.discordUserId,
       activityDate: row.activityDate,
@@ -337,4 +447,66 @@ export async function pushActivityDailyToIvrmWeb(
       'ivrm-webへの日次活動集計同期でリクエストに失敗しました',
     );
   }
+}
+
+export interface ActivityDailyChunkedPushOptions extends ActivityDailySyncRequestOptions {
+  /** 1リクエストあたりの最大行数 (既定 ACTIVITY_DAILY_PUSH_CHUNK_SIZE)。 */
+  chunkSize?: number;
+  /**
+   * true の場合、404 (受信側未着地) も失敗として扱う。バックフィルは
+   * 未着地のまま「完了」扱いになることを防ぐためこちらを使う。
+   */
+  treatNotFoundAsFailure?: boolean;
+}
+
+/**
+ * バックフィル用の chunk 分割 push。行を chunkSize ごとに分け、各 chunk を
+ * 独立した eventId で `backfill: true` 付きで送る。全 chunk が受理
+ * (2xx、または通常モードでの 404) された場合のみ true を返す。失敗した
+ * chunk があっても残りは送り切り、呼び出し側は false の場合に同じ範囲を
+ * 再実行すればよい (受信側は置換 upsert で冪等)。
+ */
+export async function pushActivityDailyRowsInChunks(
+  config: ActivityDailySyncConfig,
+  rows: readonly ActivityDailyRow[],
+  logger: Logger,
+  options: ActivityDailyChunkedPushOptions = {},
+): Promise<boolean> {
+  const chunkSize = Math.max(1, Math.trunc(options.chunkSize ?? ACTIVITY_DAILY_PUSH_CHUNK_SIZE));
+  let allOk = true;
+  for (let i = 0; i < rows.length; i += chunkSize) {
+    const chunk = rows.slice(i, i + chunkSize);
+    const eventId = randomUUID();
+    const request = buildActivityDailySyncRequest(
+      config,
+      eventId,
+      chunk,
+      new Date().toISOString(),
+      {
+        backfill: options.backfill ?? true,
+        rangeStart: options.rangeStart,
+        rangeEnd: options.rangeEnd,
+      },
+    );
+    try {
+      const response = await fetch(request.url, {
+        ...request.init,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      if (!response.ok && (response.status !== 404 || options.treatNotFoundAsFailure)) {
+        allOk = false;
+        logger.warn(
+          { status: response.status, eventId, rowCount: chunk.length },
+          'ivrm-webへの日次活動集計バックフィル同期が失敗しました',
+        );
+      }
+    } catch (error) {
+      allOk = false;
+      logger.warn(
+        { err: error, eventId, rowCount: chunk.length },
+        'ivrm-webへの日次活動集計バックフィル同期でリクエストに失敗しました',
+      );
+    }
+  }
+  return allOk;
 }
