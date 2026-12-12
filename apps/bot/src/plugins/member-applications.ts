@@ -11,15 +11,19 @@ import {
   buildDailyQuizSubmissionFields,
   buildMemberApplicationsPanelEmbed,
   callMemberApplicationsApi,
+  callMemberApplicationsSubmitApi,
   formatMemberApplicationApiError,
   formatMemberApplicationSubmitApiError,
+  formatTodayHistoryApiError,
   isMemberApplicationKind,
+  isTodayHistoryDuplicateResult,
   isUserNotRegisteredResult,
   isValidMinecraftUsername,
   memberApplicationKindLabel,
   memberApplicationSubmissionKey,
   normalizeMemberApplicationsConfig,
   parseSubmitBotDailyQuizEnabled,
+  parseTodayHistoryDateInput,
   resolveMemberApplicationsApiConfig,
   resolveMemberApplicationsSubmitApiConfig,
   MemberApplicationSubmissionGuard,
@@ -30,6 +34,11 @@ import {
   MEMBER_APPLICATIONS_SUBMIT_UNAVAILABLE_MESSAGE,
   MEMBER_APPLICATIONS_UNAVAILABLE_MESSAGE,
   MINECRAFT_LINK_SUCCESS_MESSAGE,
+  TODAY_HISTORY_DATE_FORMAT_MESSAGE,
+  TODAY_HISTORY_DUPLICATE_MESSAGE,
+  TODAY_HISTORY_SUBMIT_PATH,
+  TODAY_HISTORY_SUCCESS_MESSAGE,
+  TODAY_HISTORY_UNAVAILABLE_MESSAGE,
   type MemberApplicationEmbed,
   type MemberApplicationKind,
   type MemberApplicationsConfig,
@@ -246,6 +255,59 @@ export function buildDailyQuizModal(): ModalBuilder {
     );
 }
 
+export function buildTodayHistoryModal(): ModalBuilder {
+  return new ModalBuilder()
+    .setCustomId(`${CUSTOM_ID_PREFIX}modal:today-history`)
+    .setTitle('今日は何の日を投稿')
+    .addComponents(
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('date')
+          .setLabel('日付（MM-DD は毎年 / YYYY-MM-DD は単発）')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+          .setMinLength(5)
+          .setMaxLength(10)
+          .setPlaceholder('例: 12-25 または 2026-12-25'),
+      ),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('title')
+          .setLabel('タイトル')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+          .setMaxLength(200)
+          .setPlaceholder('例: ○○が発売された日'),
+      ),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('summary')
+          .setLabel('概要')
+          .setStyle(TextInputStyle.Paragraph)
+          .setRequired(true)
+          .setMaxLength(2000),
+      ),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('category')
+          .setLabel('カテゴリ')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+          .setMaxLength(64)
+          .setPlaceholder('例: ゲーム'),
+      ),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('sourceUrl')
+          .setLabel('出典URL（https://…）')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+          .setMaxLength(500)
+          .setPlaceholder('https://'),
+      ),
+    );
+}
+
 async function executeApplicationCommand(
   context: MemberApplicationsContext,
   interaction: CommandInteraction,
@@ -325,6 +387,10 @@ async function handleApplicationComponent(
     }
     if (kind === 'daily-quiz') {
       await handleDailyQuizButton(context, interaction);
+      return;
+    }
+    if (kind === 'today-history') {
+      await interaction.showModal(buildTodayHistoryModal());
     }
   }
 }
@@ -389,6 +455,10 @@ async function handleApplicationModalSubmit(
 ): Promise<void> {
   if (kind === 'daily-quiz') {
     await handleDailyQuizModalSubmit(context, config, interaction);
+    return;
+  }
+  if (kind === 'today-history') {
+    await handleTodayHistoryModalSubmit(context, config, interaction);
     return;
   }
   if (kind !== 'minecraft-link') return;
@@ -519,6 +589,93 @@ async function handleDailyQuizModalSubmit(
     );
     await interaction.editReply({
       content: formatMemberApplicationSubmitApiError(result),
+      allowedMentions: { parse: [] },
+    });
+  } finally {
+    submissionGuard.release(guardKey);
+  }
+}
+
+/**
+ * 今日は何の日のモーダル送信 (#2603 S3)。日付欄の形式から recurrence を
+ * 推定し、Submit Bot API へ作成＋提出を1リクエストで送る。アカウント
+ * 判定と入力検証は API 側 (Web と同じサービス層) が担い、エラー文面は
+ * WL と同じ作法 (ephemeral＋誘導) で返す。
+ */
+async function handleTodayHistoryModalSubmit(
+  context: MemberApplicationsContext,
+  config: MemberApplicationsConfig,
+  interaction: ComponentInteraction,
+): Promise<void> {
+  const kind: MemberApplicationKind = 'today-history';
+  if (!config.enabledKinds.includes(kind)) {
+    await replyEphemeral(interaction, 'その申請は現在受け付けていません。');
+    return;
+  }
+  const dateInput = parseTodayHistoryDateInput(interaction.fields?.getTextInputValue('date') ?? '');
+  if (!dateInput) {
+    await replyEphemeral(interaction, TODAY_HISTORY_DATE_FORMAT_MESSAGE);
+    return;
+  }
+  const entry: Record<string, unknown> = {
+    title: interaction.fields?.getTextInputValue('title')?.trim() ?? '',
+    summary: interaction.fields?.getTextInputValue('summary')?.trim() ?? '',
+    category: interaction.fields?.getTextInputValue('category')?.trim() ?? '',
+    sourceUrl: interaction.fields?.getTextInputValue('sourceUrl')?.trim() ?? '',
+    recurrence: dateInput.recurrence,
+    monthDay: dateInput.monthDay,
+    exactDate: dateInput.exactDate,
+  };
+  const api = resolveMemberApplicationsSubmitApiConfig(process.env);
+  if (!api) {
+    await replyEphemeral(interaction, TODAY_HISTORY_UNAVAILABLE_MESSAGE);
+    return;
+  }
+  // 二重送信・再タップの抑止 (interaction 単位)。API 側にも冪等キーがある。
+  const guardKey = memberApplicationSubmissionKey(interaction.guildId!, interaction.user.id, kind);
+  if (!submissionGuard.tryAcquire(guardKey)) {
+    await replyEphemeral(interaction, '申請を処理中です。少し待ってから再度お試しください。');
+    return;
+  }
+  try {
+    // Bot API の応答待ちで応答期限 (約3秒) を切らないよう、先に defer する
+    await interaction.deferReply({ flags: EPHEMERAL_FLAG });
+    const result = await callMemberApplicationsSubmitApi(
+      api,
+      TODAY_HISTORY_SUBMIT_PATH,
+      {
+        discordUserId: interaction.user.id,
+        guildId: interaction.guildId,
+        entry,
+      },
+      // interaction id を event id に使うことで、API 側の冪等キーが
+      // 同じ interaction の再配送を同一提出として扱う
+      interaction.id ? { eventId: `mapp-th-${interaction.id}` } : {},
+    );
+    if (result.ok) {
+      await interaction.editReply({
+        content: isTodayHistoryDuplicateResult(result)
+          ? TODAY_HISTORY_DUPLICATE_MESSAGE
+          : TODAY_HISTORY_SUCCESS_MESSAGE,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (isUserNotRegisteredResult(result)) {
+      // アカウント無しは誘導文＋ポータル登録へのリンクボタンで返す (K3、WL と同じ作法)
+      await interaction.editReply({
+        content: MEMBER_APPLICATIONS_NOT_REGISTERED_MESSAGE,
+        components: [{ type: 1, components: [portalLinkButton('Webポータルで登録する')] }],
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    context.logger.warn(
+      { status: result.status, kind },
+      '今日は何の日のBot API呼び出しが失敗しました',
+    );
+    await interaction.editReply({
+      content: formatTodayHistoryApiError(result),
       allowedMentions: { parse: [] },
     });
   } finally {

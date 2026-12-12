@@ -9,6 +9,9 @@ import { createHmac, randomUUID } from 'node:crypto';
  * で、署名形式・エラー文面は minecraft-status の precedent と一致させる。
  * デイリー問題の提出先は Submit Bot API (`POST /submit/bot/daily-quiz`) で、
  * 署名形式は同じだが共有鍵は系統別の `HERTA_SUBMIT_BOT_SECRET` を使う。
+ * 今日は何の日の提出先は Submit Bot API (`POST /submit/bot/today-history`、
+ * ivrm-web #2603 S3) で、署名形式は同じだがシークレットは系統別の
+ * `HERTA_SUBMIT_BOT_SECRET` を使う (ivrm-web 側と同名・同値)。
  * アカウント判定は API 側の認証段 (`users.discord_user_id` を引き、無ければ
  * 404 `user_not_registered`) が担うため、このプラグイン側に判定は持たない。
  */
@@ -16,10 +19,14 @@ import { createHmac, randomUUID } from 'node:crypto';
 export const MEMBER_APPLICATIONS_PORTAL_URL = 'https://member.ivrm.jp';
 export const MEMBER_APPLICATIONS_MINECRAFT_PORTAL_URL = 'https://member.ivrm.jp/minecraft';
 
-/** 申請種別。後続スライス (今日は何の日/プロフィール/記念日) で追加する。 */
-export type MemberApplicationKind = 'minecraft-link' | 'daily-quiz';
+/** 申請種別。後続スライス (プロフィール/記念日) で追加する。 */
+export type MemberApplicationKind = 'minecraft-link' | 'daily-quiz' | 'today-history';
 
-const MEMBER_APPLICATION_KINDS: readonly MemberApplicationKind[] = ['minecraft-link', 'daily-quiz'];
+const MEMBER_APPLICATION_KINDS: readonly MemberApplicationKind[] = [
+  'minecraft-link',
+  'daily-quiz',
+  'today-history',
+];
 
 export function isMemberApplicationKind(value: unknown): value is MemberApplicationKind {
   return (
@@ -33,6 +40,8 @@ export function memberApplicationKindLabel(kind: MemberApplicationKind): string 
       return 'Minecraft連携申請';
     case 'daily-quiz':
       return 'デイリー問題を投稿';
+    case 'today-history':
+      return '今日は何の日を投稿';
   }
 }
 
@@ -42,6 +51,8 @@ export function memberApplicationKindDescription(kind: MemberApplicationKind): s
       return 'Minecraftアカウントの連携（ホワイトリスト登録）を申請します。承認されると自動でホワイトリストへ反映されます。';
     case 'daily-quiz':
       return 'デイリー問題（クイズ／なぞなぞ）を投稿します。運営の審査を経て採用されるとデイリー問題として出題されます。画像を付けたい問題は Web ポータルから提出してください。';
+    case 'today-history':
+      return '「今日は何の日」に載せたい記念日・出来事を投稿します。運営の審査後に掲載されます。出典URLが必須です。';
   }
 }
 
@@ -77,6 +88,10 @@ export function normalizeMemberApplicationsConfig(value: unknown): MemberApplica
   const kindFlags: Array<[MemberApplicationKind, unknown, boolean]> = [
     ['minecraft-link', source.minecraftLinkEnabled, true],
     ['daily-quiz', source.dailyQuizEnabled, true],
+    // 今日は何の日は Submit Bot API 側の配線 (シークレット共有と
+    // TODAY_IN_HISTORY_ENABLED) が前提のため、Studio 設定で明示的に
+    // 有効化するまでボタンを出さない (opt-in)。
+    ['today-history', source.todayHistoryEnabled, false],
   ];
   return {
     enabled: source.enabled === undefined ? true : source.enabled === true,
@@ -259,8 +274,8 @@ export function formatMemberApplicationApiError(result: MemberApplicationsApiRes
 }
 
 // ---------------------------------------------------------------------------
-// Submit Bot API クライアント (デイリー問題など。署名形式は Minecraft 系と
-// 同じだが、共有鍵は系統別の HERTA_SUBMIT_BOT_SECRET を使う)
+// Submit Bot API クライアント (デイリー問題・今日は何の日。署名形式は
+// Minecraft 系と同じだが、共有鍵は系統別の HERTA_SUBMIT_BOT_SECRET を使う)
 // ---------------------------------------------------------------------------
 
 /** IVRM_WEB_API_BASE_URL / HERTA_SUBMIT_BOT_SECRET が揃わない場合は null (機能は不活性) */
@@ -276,6 +291,31 @@ export function resolveMemberApplicationsSubmitApiConfig(
     return { apiBaseUrl: rawUrl.replace(/\/+$/, ''), secret };
   } catch {
     return null;
+  }
+}
+
+/**
+ * Submit Bot API 呼び出し。eventId を呼び出し側 (interaction id 由来) で
+ * 指定できるのが Minecraft 系との違いで、API 側はこの event id を
+ * 冪等キーとして使うため、同じ interaction の再配送では二重提出に
+ * ならない。
+ */
+export async function callMemberApplicationsSubmitApi(
+  config: MemberApplicationsApiConfig,
+  path: string,
+  fields: Record<string, unknown>,
+  options: { eventId?: string } = {},
+): Promise<MemberApplicationsApiResult> {
+  const request = buildMemberApplicationsApiRequest(config, path, fields, options);
+  try {
+    const response = await fetch(request.url, {
+      ...request.init,
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+    const data = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+    return { ok: response.ok, status: response.status, data };
+  } catch {
+    return { ok: false, status: 0, data: null };
   }
 }
 
@@ -407,6 +447,138 @@ export function buildDailyQuizSubmissionFields(
       category,
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// 今日は何の日 (Submit Bot API `POST /submit/bot/today-history`、#2603 S3)
+// ---------------------------------------------------------------------------
+
+export const TODAY_HISTORY_SUBMIT_PATH = '/submit/bot/today-history';
+
+export const TODAY_HISTORY_SUCCESS_MESSAGE =
+  '今日は何の日の投稿を受け付けました。運営の審査後に「今日は何の日」へ掲載されます。';
+
+export const TODAY_HISTORY_DUPLICATE_MESSAGE =
+  'その投稿は既に受け付け済みです（再送信として処理されました）。運営の審査後に「今日は何の日」へ掲載されます。';
+
+export const TODAY_HISTORY_UNAVAILABLE_MESSAGE =
+  '今日は何の日の投稿は現在利用できません（運営側の設定待ちです）。Web ポータルから投稿できます: https://member.ivrm.jp';
+
+export const TODAY_HISTORY_DATE_FORMAT_MESSAGE =
+  '日付は MM-DD（毎年）または YYYY-MM-DD（単発）の形式で入力してください（例: 12-25 / 2026-12-25）。';
+
+export type TodayHistoryDateInput =
+  | { recurrence: 'annual'; monthDay: string; exactDate: null }
+  | { recurrence: 'once'; monthDay: null; exactDate: string };
+
+const MONTH_DAY_PATTERN = /^(\d{2})-(\d{2})$/;
+const EXACT_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+// 2月は29日まで許す (うるう年に発火する記念日。Web 側 isValidMonthDay と同じ前提)
+const DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+function isRealMonthDay(month: number, day: number): boolean {
+  return month >= 1 && month <= 12 && day >= 1 && day <= (DAYS_IN_MONTH[month - 1] ?? 0);
+}
+
+function isRealDate(year: number, month: number, day: number): boolean {
+  if (!isRealMonthDay(month, day)) return false;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+  );
+}
+
+/**
+ * モーダルの日付欄を API の recurrence 形へ変換する (Issue #2603 の
+ * 「recurrence は日付形式から推定する」)。MM-DD は毎年、YYYY-MM-DD は
+ * 単発。実在しない日付や形式違いは null を返し、呼び出し側が形式
+ * エラーを返す。最終検証は API 側 (Web と同じ検証) が担う。
+ */
+export function parseTodayHistoryDateInput(value: string): TodayHistoryDateInput | null {
+  const trimmed = value.trim();
+  const monthDay = MONTH_DAY_PATTERN.exec(trimmed);
+  if (monthDay) {
+    if (!isRealMonthDay(Number(monthDay[1]), Number(monthDay[2]))) return null;
+    return { recurrence: 'annual', monthDay: trimmed, exactDate: null };
+  }
+  const exactDate = EXACT_DATE_PATTERN.exec(trimmed);
+  if (exactDate) {
+    if (!isRealDate(Number(exactDate[1]), Number(exactDate[2]), Number(exactDate[3]))) {
+      return null;
+    }
+    return { recurrence: 'once', monthDay: null, exactDate: trimmed };
+  }
+  return null;
+}
+
+const TODAY_HISTORY_FIELD_LABELS: Record<string, string> = {
+  entry: '入力内容',
+  title: 'タイトル',
+  summary: '概要',
+  category: 'カテゴリ',
+  sourceUrl: '出典URL',
+  recurrence: '日付',
+  monthDay: '日付',
+  exactDate: '日付',
+  originYear: '年代',
+  sourceLabel: '出典名',
+  seriesKey: 'シリーズ',
+  tagNames: 'タグ',
+};
+
+/**
+ * API の検証エラー (invalid_entry の details.errors) から、該当項目を
+ * 日本語ラベルで明示する文面を作る (再入力の促進が目的。API 側の
+ * メッセージ自体は英語のため載せない)。
+ */
+export function formatTodayHistoryValidationError(result: MemberApplicationsApiResult): string {
+  const details = result.data?.['details'];
+  const errors =
+    typeof details === 'object' && details !== null && !Array.isArray(details)
+      ? (details as Record<string, unknown>)['errors']
+      : undefined;
+  const labels: string[] = [];
+  if (Array.isArray(errors)) {
+    for (const error of errors) {
+      if (typeof error !== 'object' || error === null) continue;
+      const field = (error as Record<string, unknown>)['field'];
+      if (typeof field !== 'string') continue;
+      const label = TODAY_HISTORY_FIELD_LABELS[field] ?? field;
+      if (!labels.includes(label)) labels.push(label);
+    }
+  }
+  if (labels.length === 0) {
+    return '入力内容に問題があります。内容を確認してもう一度お試しください。';
+  }
+  return `入力内容を確認してください：${labels.join('、')}\n出典URLは https:// で始まるURLが必須です。修正してもう一度お試しください。`;
+}
+
+/** Submit Bot API のエラーコードを今日は何の日向けの文面にする */
+export function formatTodayHistoryApiError(result: MemberApplicationsApiResult): string {
+  const code = memberApplicationApiErrorCode(result);
+  switch (code) {
+    case 'user_not_registered':
+      return MEMBER_APPLICATIONS_NOT_REGISTERED_MESSAGE;
+    case 'bot_api_disabled':
+      return 'Bot連携は現在有効化されていません（運営側の設定待ちです）。Web ポータルから投稿できます: https://member.ivrm.jp';
+    case 'today_history_unavailable':
+      return TODAY_HISTORY_UNAVAILABLE_MESSAGE;
+    case 'invalid_entry':
+      return formatTodayHistoryValidationError(result);
+    case 'today_history_transition_conflict':
+      return 'その投稿は既に処理中です。少し待ってから再度お試しください。';
+    default:
+      break;
+  }
+  if (result.status === 0) {
+    return '投稿APIへ接続できませんでした。時間を置いて再度お試しください。';
+  }
+  return `エラーが発生しました（${code ?? `HTTP ${result.status}`}）。時間を置いて再度お試しください。`;
+}
+
+export function isTodayHistoryDuplicateResult(result: MemberApplicationsApiResult): boolean {
+  return result.data?.['duplicate'] === true;
 }
 
 // ---------------------------------------------------------------------------
