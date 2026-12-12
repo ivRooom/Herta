@@ -1,5 +1,6 @@
-import { ChannelType, EmbedBuilder, PermissionFlagsBits } from 'discord.js';
+import { AttachmentBuilder, ChannelType, EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import type { Logger } from 'pino';
+import { renderValorantTrollCard, VALORANT_TROLL_CARD_FILENAME } from './valorant-troll-card.js';
 import type {
   ValorantPortalMemberInfo,
   ValorantPortalTrollAssignment,
@@ -30,6 +31,11 @@ import type {
  * - チャンネルが Guild 外・テキストでない・Bot が投稿不可の場合は
  *   fail-closed でエラーに倒す。送信そのものの失敗は記録せず、
  *   同じ冪等キーで再試行できるようにする
+ * - S9-4 (Herta #1131) で結果カード画像の添付を追加した。Bot に
+ *   ファイル添付 (AttachFiles) の権限がある場合だけ生成 PNG を
+ *   Embed へ添付し、権限がない場合と生成に失敗した場合は Embed
+ *   のみで投稿を成功させる (fail-soft。投稿可否の判定には影響
+ *   しない)
  */
 
 export interface ValorantPortalTrollDeps {
@@ -39,6 +45,8 @@ export interface ValorantPortalTrollDeps {
   logger: Logger;
   /** テスト用の時刻差し替え (既定は Date.now) */
   now?: () => number;
+  /** テスト用の結果カード描画の差し替え (既定は実描画) */
+  renderCard?: (assignments: readonly ValorantPortalTrollAssignment[]) => Promise<Buffer>;
 }
 
 /** 冪等キーの保持期間。再送の二重投稿を防ぐための短期保持のみ */
@@ -156,7 +164,7 @@ export function createValorantPortalTrollOperations(
   async function resolvePostableChannel(
     channelId: string,
   ): Promise<
-    | { status: 'ok'; channel: TrollPostChannelLike }
+    | { status: 'ok'; channel: TrollPostChannelLike; canAttach: boolean }
     | { status: 'channel_not_found' | 'channel_not_postable' | 'unavailable' }
   > {
     const candidate = deps.client as TrollPostClientLike | null;
@@ -188,7 +196,10 @@ export function createValorantPortalTrollOperations(
     ) {
       return { status: 'channel_not_postable' };
     }
-    return { status: 'ok', channel };
+    // ファイル添付は投稿可否とは分けて判定する。権限が無くても
+    // Embed のみの投稿は成功させる (S9-4 の fail-soft)
+    const canAttach = permissions.has(PermissionFlagsBits.AttachFiles);
+    return { status: 'ok', channel, canAttach };
   }
 
   return {
@@ -205,16 +216,38 @@ export function createValorantPortalTrollOperations(
       const resolved = await resolvePostableChannel(input.channelId);
       if (resolved.status !== 'ok') return { status: resolved.status };
       const embed = buildValorantTrollResultEmbed(input.assignments);
+      const embedBuilder = new EmbedBuilder()
+        .setTitle(embed.title)
+        .setColor(embed.color)
+        .addFields(embed.fields)
+        .setTimestamp(new Date(now()));
+      // 結果カード画像 (S9-4)。生成に失敗しても Embed のみで
+      // 投稿する fail-soft とし、投稿自体の成否には影響させない
+      let card: Buffer | null = null;
+      if (resolved.canAttach) {
+        try {
+          card = await (deps.renderCard ?? renderValorantTrollCard)(input.assignments);
+          embedBuilder.setImage(`attachment://${VALORANT_TROLL_CARD_FILENAME}`);
+        } catch (error) {
+          deps.logger.warn(
+            {
+              guildId: deps.guildId,
+              channelId: input.channelId,
+              errorName: error instanceof Error ? error.name : 'UnknownError',
+            },
+            'VALORANT縛りガチャ結果カードの生成に失敗したためEmbedのみで投稿する',
+          );
+        }
+      }
       let messageId: string;
       try {
         const message = await resolved.channel.send({
-          embeds: [
-            new EmbedBuilder()
-              .setTitle(embed.title)
-              .setColor(embed.color)
-              .addFields(embed.fields)
-              .setTimestamp(new Date(now())),
-          ],
+          embeds: [embedBuilder],
+          ...(card
+            ? {
+                files: [new AttachmentBuilder(card, { name: VALORANT_TROLL_CARD_FILENAME })],
+              }
+            : {}),
           // 名前表示のみでメンションは飛ばさない (確定判断)
           allowedMentions: { parse: [] },
         });

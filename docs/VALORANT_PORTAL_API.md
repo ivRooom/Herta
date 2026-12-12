@@ -11,7 +11,7 @@ ivrm-web のメンバー API から VALORANT ランダムピックのセッシ�
 一覧・詳細・履歴・統計からは引き続き除外する。S9-2 (Herta #1122)
 で VC スナップショット (`/voice-members`) を追加し、S9-3
 (Herta #1127) で縛りガチャ結果の投稿 (`/troll/post-result`) を
-追加した。
+追加し、S9-4 (Herta #1131) で結果カード画像の添付を追加した。
 
 ## 起動と有効化
 
@@ -243,6 +243,13 @@ Embed で投稿する (ivrm-web #2453)。抽選の実行・記録・本人の
   を返す。永続化はしない (Bot 再起動で保持は消える)。
 - 成功応答は `{ status: "ok", channelId, messageId }`。
   投稿は利用者のボタン操作起点のみで、自動投稿の経路はない。
+- S9-4 (Herta #1131): Bot にファイル添付 (AttachFiles) の権限が
+  ある場合、縛り専用の生成 PNG カード (`valorant-troll-result.png`、
+  レアリティ色 + カテゴリ + 縛り文、参加者 1〜5 人) を生成して
+  Embed へ添付する (`attachment://` 参照)。リクエストの形は
+  S9-3 から不変。AttachFiles 権限がない場合とカード生成に失敗
+  した場合は Embed のみで投稿を成功させる (fail-soft で、投稿
+  可否の判定には影響しない)。
 
 ## 統計の定義とドリフト防止
 
@@ -268,6 +275,7 @@ Embed で投稿する (ivrm-web #2453)。抽選の実行・記録・本人の
 | `apps/bot/src/plugins/valorant-portal-operations.ts` | 操作系の実体 (repository 委譲 + Discord 反映)             |
 | `apps/bot/src/plugins/valorant-portal-werewolf.ts`   | 人狼操作系の実体 (S4 サービス委譲 + view 組立 + 遅延締切) |
 | `apps/bot/src/plugins/valorant-portal-troll.ts`      | 縛りガチャ結果の投稿の実体 (Embed 組立 + 冪等キー保持)    |
+| `apps/bot/src/plugins/valorant-troll-card.ts`        | 縛りガチャ結果カード画像の生成 (sharp + SVG、S9-4)        |
 | `apps/bot/src/plugins/valorant-portal-server.ts`     | node:http リスナー (fail-soft 起動)                       |
 | `apps/bot/src/plugins/valorant-stats.ts`             | `aggregateValorantStats` の Bot 側移植                    |
 | `apps/bot/src/bot.ts`                                | Guild メンバー/チャンネル/表示名の解決メソッド            |
