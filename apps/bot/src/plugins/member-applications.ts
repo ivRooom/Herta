@@ -8,19 +8,26 @@ import {
   type PluginRuntimeContext,
 } from '@herta/plugin-sdk';
 import {
+  buildDailyQuizSubmissionFields,
   buildMemberApplicationsPanelEmbed,
   callMemberApplicationsApi,
   formatMemberApplicationApiError,
+  formatMemberApplicationSubmitApiError,
   isMemberApplicationKind,
   isUserNotRegisteredResult,
   isValidMinecraftUsername,
   memberApplicationKindLabel,
   memberApplicationSubmissionKey,
   normalizeMemberApplicationsConfig,
+  parseSubmitBotDailyQuizEnabled,
   resolveMemberApplicationsApiConfig,
+  resolveMemberApplicationsSubmitApiConfig,
   MemberApplicationSubmissionGuard,
+  DAILY_QUIZ_NOT_ENABLED_MESSAGE,
+  DAILY_QUIZ_SUCCESS_MESSAGE,
   MEMBER_APPLICATIONS_NOT_REGISTERED_MESSAGE,
   MEMBER_APPLICATIONS_PORTAL_URL,
+  MEMBER_APPLICATIONS_SUBMIT_UNAVAILABLE_MESSAGE,
   MEMBER_APPLICATIONS_UNAVAILABLE_MESSAGE,
   MINECRAFT_LINK_SUCCESS_MESSAGE,
   type MemberApplicationEmbed,
@@ -32,6 +39,9 @@ const EPHEMERAL_FLAG = 64;
 const CUSTOM_ID_PREFIX = 'herta:member-applications:v1:';
 /** WL 申請の提出先 (既存の Minecraft Bot API。新規 Submit Bot API には依存しない) */
 const MINECRAFT_LINK_REQUEST_PATH = '/minecraft/bot/link/request';
+/** Submit Bot API (デイリー問題などの提出系。アカウント照会と提出) */
+const SUBMIT_BOT_ACCOUNT_PATH = '/submit/bot/account';
+const SUBMIT_BOT_DAILY_QUIZ_PATH = '/submit/bot/daily-quiz';
 
 const submissionGuard = new MemberApplicationSubmissionGuard();
 
@@ -74,6 +84,7 @@ interface CommandInteraction {
 }
 
 interface ComponentInteraction {
+  id: string;
   guildId: string | null;
   channelId: string | null;
   customId?: string;
@@ -177,6 +188,64 @@ export function buildMinecraftLinkModal(): ModalBuilder {
     );
 }
 
+/**
+ * デイリー問題モーダル (K6 案A: 1モーダル5欄で完結)。
+ * 上限は API 側の共有検証 (問題文300字/選択肢各80字/解説300字) に合わせる。
+ * 添付メディアは Discord から付けられないため、画像が必要な問題は
+ * パネル説明と送信後の応答で Web へ誘導する。
+ */
+export function buildDailyQuizModal(): ModalBuilder {
+  return new ModalBuilder()
+    .setCustomId(`${CUSTOM_ID_PREFIX}modal:daily-quiz`)
+    .setTitle('デイリー問題を投稿')
+    .addComponents(
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('question')
+          .setLabel('問題文')
+          .setStyle(TextInputStyle.Paragraph)
+          .setRequired(true)
+          .setMaxLength(300)
+          .setPlaceholder('例: 日本の首都はどこでしょう？'),
+      ),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('choices')
+          .setLabel('選択肢（4つを改行で区切って入力）')
+          .setStyle(TextInputStyle.Paragraph)
+          .setRequired(true)
+          .setMaxLength(400)
+          .setPlaceholder('東京\n大阪\n京都\n札幌'),
+      ),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('correctAnswer')
+          .setLabel('正解番号（1〜4）')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+          .setMaxLength(2)
+          .setPlaceholder('例: 1'),
+      ),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('explanation')
+          .setLabel('解説（任意）')
+          .setStyle(TextInputStyle.Paragraph)
+          .setRequired(false)
+          .setMaxLength(300),
+      ),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('category')
+          .setLabel('カテゴリ（quiz=クイズ / riddle=なぞなぞ）')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+          .setMaxLength(10)
+          .setPlaceholder('quiz'),
+      ),
+    );
+}
+
 async function executeApplicationCommand(
   context: MemberApplicationsContext,
   interaction: CommandInteraction,
@@ -252,8 +321,64 @@ async function handleApplicationComponent(
     }
     if (kind === 'minecraft-link') {
       await interaction.showModal(buildMinecraftLinkModal());
+      return;
+    }
+    if (kind === 'daily-quiz') {
+      await handleDailyQuizButton(context, interaction);
     }
   }
+}
+
+/**
+ * デイリー問題ボタン: まず Submit Bot API でアカウント照会をし、
+ * 登録が無ければ誘導、種別が無効ならその旨を返し、問題なければ
+ * モーダルを開く (Issue #2602 のフロー)。
+ */
+async function handleDailyQuizButton(
+  context: MemberApplicationsContext,
+  interaction: ComponentInteraction,
+): Promise<void> {
+  const api = resolveMemberApplicationsSubmitApiConfig(process.env);
+  if (!api) {
+    await replyEphemeral(interaction, MEMBER_APPLICATIONS_SUBMIT_UNAVAILABLE_MESSAGE);
+    return;
+  }
+  const result = await callMemberApplicationsApi(api, SUBMIT_BOT_ACCOUNT_PATH, {
+    discordUserId: interaction.user.id,
+    guildId: interaction.guildId,
+  });
+  if (isUserNotRegisteredResult(result)) {
+    await replyNotRegistered(interaction);
+    return;
+  }
+  if (!result.ok) {
+    context.logger.warn(
+      { status: result.status, kind: 'daily-quiz' },
+      'デイリー問題のアカウント照会が失敗しました',
+    );
+    await replyEphemeral(interaction, formatMemberApplicationSubmitApiError(result));
+    return;
+  }
+  const dailyQuizEnabled = parseSubmitBotDailyQuizEnabled(result.data);
+  if (dailyQuizEnabled === null) {
+    await replyEphemeral(interaction, MEMBER_APPLICATIONS_SUBMIT_UNAVAILABLE_MESSAGE);
+    return;
+  }
+  if (!dailyQuizEnabled) {
+    await replyEphemeral(interaction, DAILY_QUIZ_NOT_ENABLED_MESSAGE);
+    return;
+  }
+  await interaction.showModal(buildDailyQuizModal());
+}
+
+/** アカウント無しユーザーへの誘導 (ephemeral＋ポータル登録リンクボタン、K3) */
+async function replyNotRegistered(interaction: ComponentInteraction): Promise<void> {
+  await interaction.reply({
+    content: MEMBER_APPLICATIONS_NOT_REGISTERED_MESSAGE,
+    components: [{ type: 1, components: [portalLinkButton('Webポータルで登録する')] }],
+    flags: EPHEMERAL_FLAG,
+    allowedMentions: { parse: [] },
+  });
 }
 
 async function handleApplicationModalSubmit(
@@ -262,6 +387,10 @@ async function handleApplicationModalSubmit(
   interaction: ComponentInteraction,
   kind: MemberApplicationKind,
 ): Promise<void> {
+  if (kind === 'daily-quiz') {
+    await handleDailyQuizModalSubmit(context, config, interaction);
+    return;
+  }
   if (kind !== 'minecraft-link') return;
   if (!config.enabledKinds.includes(kind)) {
     await replyEphemeral(interaction, 'その申請は現在受け付けていません。');
@@ -316,6 +445,80 @@ async function handleApplicationModalSubmit(
     );
     await interaction.editReply({
       content: formatMemberApplicationApiError(result),
+      allowedMentions: { parse: [] },
+    });
+  } finally {
+    submissionGuard.release(guardKey);
+  }
+}
+
+async function handleDailyQuizModalSubmit(
+  context: MemberApplicationsContext,
+  config: MemberApplicationsConfig,
+  interaction: ComponentInteraction,
+): Promise<void> {
+  const kind: MemberApplicationKind = 'daily-quiz';
+  if (!config.enabledKinds.includes(kind)) {
+    await replyEphemeral(interaction, 'その申請は現在受け付けていません。');
+    return;
+  }
+  const built = buildDailyQuizSubmissionFields({
+    question: interaction.fields?.getTextInputValue('question') ?? '',
+    choicesText: interaction.fields?.getTextInputValue('choices') ?? '',
+    correctAnswer: interaction.fields?.getTextInputValue('correctAnswer') ?? '',
+    explanation: interaction.fields?.getTextInputValue('explanation') ?? '',
+    category: interaction.fields?.getTextInputValue('category') ?? '',
+  });
+  if (!built.ok) {
+    // 構造エラーは項目名を明示して再入力を促す (API は呼ばない)
+    await replyEphemeral(interaction, built.error);
+    return;
+  }
+  const api = resolveMemberApplicationsSubmitApiConfig(process.env);
+  if (!api) {
+    await replyEphemeral(interaction, MEMBER_APPLICATIONS_SUBMIT_UNAVAILABLE_MESSAGE);
+    return;
+  }
+  const guardKey = memberApplicationSubmissionKey(interaction.guildId!, interaction.user.id, kind);
+  if (!submissionGuard.tryAcquire(guardKey)) {
+    await replyEphemeral(interaction, '申請を処理中です。少し待ってから再度お試しください。');
+    return;
+  }
+  try {
+    await interaction.deferReply({ flags: EPHEMERAL_FLAG });
+    const result = await callMemberApplicationsApi(
+      api,
+      SUBMIT_BOT_DAILY_QUIZ_PATH,
+      {
+        discordUserId: interaction.user.id,
+        guildId: interaction.guildId,
+        ...built.fields,
+      },
+      // モーダル送信 interaction の id を冪等キーにし、応答喪失時の
+      // 再送でも API 側で同じ提出に解決されるようにする
+      { idempotencyKey: interaction.id },
+    );
+    if (result.ok) {
+      await interaction.editReply({
+        content: DAILY_QUIZ_SUCCESS_MESSAGE,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (isUserNotRegisteredResult(result)) {
+      await interaction.editReply({
+        content: MEMBER_APPLICATIONS_NOT_REGISTERED_MESSAGE,
+        components: [{ type: 1, components: [portalLinkButton('Webポータルで登録する')] }],
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    context.logger.warn(
+      { status: result.status, kind },
+      'デイリー問題のBot API呼び出しが失敗しました',
+    );
+    await interaction.editReply({
+      content: formatMemberApplicationSubmitApiError(result),
       allowedMentions: { parse: [] },
     });
   } finally {

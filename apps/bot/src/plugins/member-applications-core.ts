@@ -7,6 +7,8 @@ import { createHmac, randomUUID } from 'node:crypto';
  *
  * WL 申請の提出先は既存の Minecraft Bot API (`POST /minecraft/bot/link/request`)
  * で、署名形式・エラー文面は minecraft-status の precedent と一致させる。
+ * デイリー問題の提出先は Submit Bot API (`POST /submit/bot/daily-quiz`) で、
+ * 署名形式は同じだが共有鍵は系統別の `HERTA_SUBMIT_BOT_SECRET` を使う。
  * アカウント判定は API 側の認証段 (`users.discord_user_id` を引き、無ければ
  * 404 `user_not_registered`) が担うため、このプラグイン側に判定は持たない。
  */
@@ -14,10 +16,10 @@ import { createHmac, randomUUID } from 'node:crypto';
 export const MEMBER_APPLICATIONS_PORTAL_URL = 'https://member.ivrm.jp';
 export const MEMBER_APPLICATIONS_MINECRAFT_PORTAL_URL = 'https://member.ivrm.jp/minecraft';
 
-/** 申請種別。後続スライス (デイリー問題/今日は何の日/プロフィール/記念日) で追加する。 */
-export type MemberApplicationKind = 'minecraft-link';
+/** 申請種別。後続スライス (今日は何の日/プロフィール/記念日) で追加する。 */
+export type MemberApplicationKind = 'minecraft-link' | 'daily-quiz';
 
-const MEMBER_APPLICATION_KINDS: readonly MemberApplicationKind[] = ['minecraft-link'];
+const MEMBER_APPLICATION_KINDS: readonly MemberApplicationKind[] = ['minecraft-link', 'daily-quiz'];
 
 export function isMemberApplicationKind(value: unknown): value is MemberApplicationKind {
   return (
@@ -29,6 +31,8 @@ export function memberApplicationKindLabel(kind: MemberApplicationKind): string 
   switch (kind) {
     case 'minecraft-link':
       return 'Minecraft連携申請';
+    case 'daily-quiz':
+      return 'デイリー問題を投稿';
   }
 }
 
@@ -36,6 +40,8 @@ export function memberApplicationKindDescription(kind: MemberApplicationKind): s
   switch (kind) {
     case 'minecraft-link':
       return 'Minecraftアカウントの連携（ホワイトリスト登録）を申請します。承認されると自動でホワイトリストへ反映されます。';
+    case 'daily-quiz':
+      return 'デイリー問題（クイズ／なぞなぞ）を投稿します。運営の審査を経て採用されるとデイリー問題として出題されます。画像を付けたい問題は Web ポータルから提出してください。';
   }
 }
 
@@ -70,6 +76,7 @@ export function normalizeMemberApplicationsConfig(value: unknown): MemberApplica
   const source = isRecord(value) ? value : {};
   const kindFlags: Array<[MemberApplicationKind, unknown, boolean]> = [
     ['minecraft-link', source.minecraftLinkEnabled, true],
+    ['daily-quiz', source.dailyQuizEnabled, true],
   ];
   return {
     enabled: source.enabled === undefined ? true : source.enabled === true,
@@ -151,7 +158,7 @@ export function buildMemberApplicationsApiRequest(
   config: MemberApplicationsApiConfig,
   path: string,
   fields: Record<string, unknown>,
-  options: { timestamp?: string; eventId?: string } = {},
+  options: { timestamp?: string; eventId?: string; idempotencyKey?: string } = {},
 ): MemberApplicationsApiRequest {
   const timestamp = options.timestamp ?? String(Date.now());
   const eventId = options.eventId ?? `mapp-${randomUUID()}`;
@@ -159,16 +166,18 @@ export function buildMemberApplicationsApiRequest(
   const signature = createHmac('sha256', config.secret)
     .update(`${timestamp}.${eventId}.POST.${path}.${body}`)
     .digest('hex');
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-IVRM-Timestamp': timestamp,
+    'X-IVRM-Event-Id': eventId,
+    'X-IVRM-Signature': signature,
+  };
+  if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
   return {
     url: `${config.apiBaseUrl}${path}`,
     init: {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-IVRM-Timestamp': timestamp,
-        'X-IVRM-Event-Id': eventId,
-        'X-IVRM-Signature': signature,
-      },
+      headers,
       body,
     },
   };
@@ -186,8 +195,9 @@ export async function callMemberApplicationsApi(
   config: MemberApplicationsApiConfig,
   path: string,
   fields: Record<string, unknown>,
+  options: { idempotencyKey?: string } = {},
 ): Promise<MemberApplicationsApiResult> {
-  const request = buildMemberApplicationsApiRequest(config, path, fields);
+  const request = buildMemberApplicationsApiRequest(config, path, fields, options);
   try {
     const response = await fetch(request.url, {
       ...request.init,
@@ -246,6 +256,157 @@ export function formatMemberApplicationApiError(result: MemberApplicationsApiRes
     return '連携APIへ接続できませんでした。時間を置いて再度お試しください。';
   }
   return `エラーが発生しました（${code ?? `HTTP ${result.status}`}）。時間を置いて再度お試しください。`;
+}
+
+// ---------------------------------------------------------------------------
+// Submit Bot API クライアント (デイリー問題など。署名形式は Minecraft 系と
+// 同じだが、共有鍵は系統別の HERTA_SUBMIT_BOT_SECRET を使う)
+// ---------------------------------------------------------------------------
+
+/** IVRM_WEB_API_BASE_URL / HERTA_SUBMIT_BOT_SECRET が揃わない場合は null (機能は不活性) */
+export function resolveMemberApplicationsSubmitApiConfig(
+  env: Partial<Record<string, string | undefined>>,
+): MemberApplicationsApiConfig | null {
+  const rawUrl = env['IVRM_WEB_API_BASE_URL']?.trim();
+  const secret = env['HERTA_SUBMIT_BOT_SECRET']?.trim();
+  if (!rawUrl || !secret) return null;
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol !== 'https:' && url.hostname !== 'localhost') return null;
+    return { apiBaseUrl: rawUrl.replace(/\/+$/, ''), secret };
+  } catch {
+    return null;
+  }
+}
+
+export const MEMBER_APPLICATIONS_SUBMIT_UNAVAILABLE_MESSAGE =
+  'その申請機能は現在利用できません（運営側の設定待ちです）。Web ポータルから申請できます: https://member.ivrm.jp';
+
+export const DAILY_QUIZ_SUCCESS_MESSAGE =
+  'デイリー問題を受け付けました。運営の審査を経て、採用されるとデイリー問題として出題されます。';
+
+export const DAILY_QUIZ_NOT_ENABLED_MESSAGE =
+  'デイリー問題の投稿は現在受け付けていません。Web ポータルから提出できます: https://member.ivrm.jp';
+
+/** /submit/bot/account の応答からデイリー問題の有効化状態を読む。不明な形なら null。 */
+export function parseSubmitBotDailyQuizEnabled(
+  data: Record<string, unknown> | null,
+): boolean | null {
+  if (!data || data['registered'] !== true) return null;
+  const submissions = data['submissions'];
+  if (typeof submissions !== 'object' || submissions === null || Array.isArray(submissions)) {
+    return null;
+  }
+  const dailyQuiz = (submissions as Record<string, unknown>)['dailyQuiz'];
+  return typeof dailyQuiz === 'boolean' ? dailyQuiz : null;
+}
+
+/** Submit Bot API のエラーコードを Discord 向けの文面にする */
+export function formatMemberApplicationSubmitApiError(result: MemberApplicationsApiResult): string {
+  const code = memberApplicationApiErrorCode(result);
+  switch (code) {
+    case 'user_not_registered':
+      return MEMBER_APPLICATIONS_NOT_REGISTERED_MESSAGE;
+    case 'bot_api_disabled':
+      return 'Bot連携は現在有効化されていません（運営側の設定待ちです）。Web ポータルから申請できます: https://member.ivrm.jp';
+    case 'submissions_not_enabled':
+      return DAILY_QUIZ_NOT_ENABLED_MESSAGE;
+    case 'invalid_quiz':
+      return '問題の内容を確認してください。問題文（300字まで）／選択肢は4つ（各80字まで・重複なし）／正解番号は1〜4／解説（300字まで）／カテゴリは quiz（クイズ）または riddle（なぞなぞ）です。';
+    case 'media_requires_web':
+      return '画像付きの問題は Discord から提出できません。Web ポータルから提出してください: https://member.ivrm.jp';
+    case 'duplicate_submission':
+      return '同じ内容の申請がすでにあります。時間を置いて再度お試しください。';
+    default:
+      break;
+  }
+  if (result.status === 0) {
+    return '申請APIへ接続できませんでした。時間を置いて再度お試しください。';
+  }
+  return `エラーが発生しました（${code ?? `HTTP ${result.status}`}）。時間を置いて再度お試しください。`;
+}
+
+// ---------------------------------------------------------------------------
+// デイリー問題モーダルの入力整形 (K6 案A: 選択肢は改行区切り1欄)
+// ---------------------------------------------------------------------------
+
+export interface DailyQuizModalInput {
+  question: string;
+  choicesText: string;
+  correctAnswer: string;
+  explanation: string;
+  category: string;
+}
+
+export type DailyQuizSubmissionFields =
+  | {
+      ok: true;
+      fields: {
+        question: string;
+        choices: string[];
+        correctChoiceIndex: number;
+        explanation: string;
+        category: 'quiz' | 'riddle';
+      };
+    }
+  | { ok: false; error: string };
+
+const FULLWIDTH_DIGITS = '１２３４５６７８９０';
+
+function normalizeAnswerNumber(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[１-９０]/g, (char) => String((FULLWIDTH_DIGITS.indexOf(char) + 1) % 10))
+    .replace(/\s+/g, '');
+}
+
+/**
+ * モーダルの5欄を API の下書き形へ整形する。構造の問題 (選択肢の数・
+ * 正解番号・カテゴリ) は項目名を明示してここで弾き、内容の検証
+ * (文字数・重複など) は API 側の共有検証に委ねる。
+ */
+export function buildDailyQuizSubmissionFields(
+  input: DailyQuizModalInput,
+): DailyQuizSubmissionFields {
+  const question = input.question.trim();
+  if (!question) return { ok: false, error: '問題文を入力してください。' };
+  const choices = input.choicesText
+    .split(/\r?\n/)
+    .map((choice) => choice.trim())
+    .filter((choice) => choice.length > 0);
+  if (choices.length !== 4) {
+    return {
+      ok: false,
+      error: `選択肢は4つを改行で区切って入力してください（現在 ${choices.length} 個です）。`,
+    };
+  }
+  const answer = normalizeAnswerNumber(input.correctAnswer);
+  if (!/^[1-4]$/.test(answer)) {
+    return { ok: false, error: '正解番号は1〜4で入力してください。' };
+  }
+  const categoryRaw = input.category.trim().toLowerCase();
+  const category =
+    categoryRaw === 'quiz' || categoryRaw === 'クイズ'
+      ? 'quiz'
+      : categoryRaw === 'riddle' || categoryRaw === 'なぞなぞ'
+        ? 'riddle'
+        : null;
+  if (!category) {
+    return {
+      ok: false,
+      error: 'カテゴリは quiz（クイズ）または riddle（なぞなぞ）で入力してください。',
+    };
+  }
+  return {
+    ok: true,
+    fields: {
+      question,
+      choices,
+      correctChoiceIndex: Number(answer) - 1,
+      explanation: input.explanation.trim(),
+      category,
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------

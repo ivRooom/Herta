@@ -1,9 +1,11 @@
 import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
+  buildDailyQuizSubmissionFields,
   buildMemberApplicationsApiRequest,
   buildMemberApplicationsPanelEmbed,
   formatMemberApplicationApiError,
+  formatMemberApplicationSubmitApiError,
   isMemberApplicationKind,
   isUserNotRegisteredResult,
   isValidMinecraftUsername,
@@ -11,8 +13,11 @@ import {
   memberApplicationKindLabel,
   memberApplicationSubmissionKey,
   normalizeMemberApplicationsConfig,
+  parseSubmitBotDailyQuizEnabled,
   resolveMemberApplicationsApiConfig,
+  resolveMemberApplicationsSubmitApiConfig,
   MemberApplicationSubmissionGuard,
+  DAILY_QUIZ_NOT_ENABLED_MESSAGE,
   MEMBER_APPLICATIONS_MINECRAFT_PORTAL_URL,
   MEMBER_APPLICATIONS_NOT_REGISTERED_MESSAGE,
   MEMBER_APPLICATIONS_PORTAL_URL,
@@ -23,18 +28,28 @@ import {
 const apiConfig = { apiBaseUrl: 'https://api.example.test', secret: 'test-secret' };
 
 describe('normalizeMemberApplicationsConfig', () => {
-  it('未設定では既定値 (有効・WL申請有効・パネル未設定) になる', () => {
+  it('未設定では既定値 (有効・全種別有効・パネル未設定) になる', () => {
     expect(normalizeMemberApplicationsConfig(undefined)).toEqual({
       enabled: true,
       panelChannelId: null,
       staffRoleIds: [],
-      enabledKinds: ['minecraft-link'],
+      enabledKinds: ['minecraft-link', 'daily-quiz'],
     });
   });
 
   it('種別フラグ OFF で enabledKinds から外れる', () => {
-    const config = normalizeMemberApplicationsConfig({ minecraftLinkEnabled: false });
-    expect(config.enabledKinds).toEqual([]);
+    expect(normalizeMemberApplicationsConfig({ minecraftLinkEnabled: false }).enabledKinds).toEqual(
+      ['daily-quiz'],
+    );
+    expect(normalizeMemberApplicationsConfig({ dailyQuizEnabled: false }).enabledKinds).toEqual([
+      'minecraft-link',
+    ]);
+    expect(
+      normalizeMemberApplicationsConfig({
+        minecraftLinkEnabled: false,
+        dailyQuizEnabled: false,
+      }).enabledKinds,
+    ).toEqual([]);
   });
 
   it('不正な値は落とし、staffRoleIds は重複除去と上限が効く', () => {
@@ -60,6 +75,9 @@ describe('buildMemberApplicationsPanelEmbed', () => {
     const embed = buildMemberApplicationsPanelEmbed(normalizeMemberApplicationsConfig({}));
     const fields = embed.fields ?? [];
     expect(fields.map((field) => field.name)).toContain('Minecraft連携申請');
+    expect(fields.map((field) => field.name)).toContain('デイリー問題を投稿');
+    const dailyQuiz = fields.find((field) => field.name === 'デイリー問題を投稿')!;
+    expect(dailyQuiz.value).toContain('Web ポータルから提出してください');
     const last = fields[fields.length - 1]!;
     expect(last.name).toBe('ポータル未登録の方');
     expect(last.value).toContain(MEMBER_APPLICATIONS_PORTAL_URL);
@@ -67,10 +85,11 @@ describe('buildMemberApplicationsPanelEmbed', () => {
 
   it('種別が無効ならそのフィールドは出ないが登録リンクは残る', () => {
     const embed = buildMemberApplicationsPanelEmbed(
-      normalizeMemberApplicationsConfig({ minecraftLinkEnabled: false }),
+      normalizeMemberApplicationsConfig({ minecraftLinkEnabled: false, dailyQuizEnabled: false }),
     );
     const names = (embed.fields ?? []).map((field) => field.name);
     expect(names).not.toContain('Minecraft連携申請');
+    expect(names).not.toContain('デイリー問題を投稿');
     expect(names).toContain('ポータル未登録の方');
   });
 });
@@ -122,6 +141,23 @@ describe('buildMemberApplicationsApiRequest', () => {
     expect(request.init.headers['X-IVRM-Timestamp']).toBe('1735689600000');
     expect(request.init.headers['X-IVRM-Event-Id']).toBe('mapp-test-event');
     expect(request.init.headers['X-IVRM-Signature']).toBe(expected);
+  });
+
+  it('idempotencyKey を渡すと Idempotency-Key ヘッダが付く (署名対象は body のみで不変)', () => {
+    const request = buildMemberApplicationsApiRequest(
+      apiConfig,
+      '/submit/bot/daily-quiz',
+      { discordUserId: '111', guildId: '222' },
+      { timestamp: '1735689600000', eventId: 'mapp-test-event', idempotencyKey: 'interaction-1' },
+    );
+    expect(request.init.headers['Idempotency-Key']).toBe('interaction-1');
+    const without = buildMemberApplicationsApiRequest(
+      apiConfig,
+      '/submit/bot/daily-quiz',
+      { discordUserId: '111', guildId: '222' },
+      { timestamp: '1735689600000', eventId: 'mapp-test-event' },
+    );
+    expect(without.init.headers['Idempotency-Key']).toBeUndefined();
   });
 });
 
@@ -218,8 +254,138 @@ describe('MemberApplicationSubmissionGuard', () => {
 describe('isMemberApplicationKind / memberApplicationKindLabel', () => {
   it('既知の種別だけを通す', () => {
     expect(isMemberApplicationKind('minecraft-link')).toBe(true);
-    expect(isMemberApplicationKind('daily-quiz')).toBe(false);
+    expect(isMemberApplicationKind('daily-quiz')).toBe(true);
+    expect(isMemberApplicationKind('today-history')).toBe(false);
     expect(isMemberApplicationKind(undefined)).toBe(false);
     expect(memberApplicationKindLabel('minecraft-link')).toBe('Minecraft連携申請');
+    expect(memberApplicationKindLabel('daily-quiz')).toBe('デイリー問題を投稿');
+  });
+});
+
+describe('resolveMemberApplicationsSubmitApiConfig', () => {
+  it('Submit Bot API の共有鍵 (HERTA_SUBMIT_BOT_SECRET) を使う', () => {
+    expect(
+      resolveMemberApplicationsSubmitApiConfig({
+        IVRM_WEB_API_BASE_URL: 'https://api.example.test/',
+        HERTA_SUBMIT_BOT_SECRET: 'submit-secret',
+        HERTA_MINECRAFT_SYNC_SECRET: 'other-secret',
+      }),
+    ).toEqual({ apiBaseUrl: 'https://api.example.test', secret: 'submit-secret' });
+  });
+
+  it('Minecraft 系の鍵だけでは null (系統別シークレット)', () => {
+    expect(
+      resolveMemberApplicationsSubmitApiConfig({
+        IVRM_WEB_API_BASE_URL: 'https://api.example.test',
+        HERTA_MINECRAFT_SYNC_SECRET: 'other-secret',
+      }),
+    ).toBeNull();
+  });
+});
+
+describe('buildDailyQuizSubmissionFields', () => {
+  const base = {
+    question: '日本の首都はどこでしょう？',
+    choicesText: '東京\n大阪\n京都\n札幌',
+    correctAnswer: '1',
+    explanation: '日本の首都は東京です。',
+    category: 'quiz',
+  };
+
+  it('5欄を API の下書き形へ変換する (正解番号は 0 始まり)', () => {
+    expect(buildDailyQuizSubmissionFields(base)).toEqual({
+      ok: true,
+      fields: {
+        question: '日本の首都はどこでしょう？',
+        choices: ['東京', '大阪', '京都', '札幌'],
+        correctChoiceIndex: 0,
+        explanation: '日本の首都は東京です。',
+        category: 'quiz',
+      },
+    });
+  });
+
+  it('全角の正解番号と日本語カテゴリを正規化する', () => {
+    const built = buildDailyQuizSubmissionFields({
+      ...base,
+      correctAnswer: '３',
+      category: 'なぞなぞ',
+    });
+    expect(built).toMatchObject({
+      ok: true,
+      fields: { correctChoiceIndex: 2, category: 'riddle' },
+    });
+  });
+
+  it('選択肢が4つでなければ個数を明示して弾く', () => {
+    const built = buildDailyQuizSubmissionFields({ ...base, choicesText: '東京\n大阪\n京都' });
+    expect(built.ok).toBe(false);
+    if (!built.ok) expect(built.error).toContain('現在 3 個');
+  });
+
+  it('正解番号とカテゴリの不正を項目名付きで弾く', () => {
+    const badAnswer = buildDailyQuizSubmissionFields({ ...base, correctAnswer: '5' });
+    expect(badAnswer.ok).toBe(false);
+    if (!badAnswer.ok) expect(badAnswer.error).toContain('正解番号');
+    const badCategory = buildDailyQuizSubmissionFields({ ...base, category: 'trivia' });
+    expect(badCategory.ok).toBe(false);
+    if (!badCategory.ok) expect(badCategory.error).toContain('カテゴリ');
+  });
+
+  it('末尾の空行は選択肢として数えない', () => {
+    const built = buildDailyQuizSubmissionFields({
+      ...base,
+      choicesText: '東京\n大阪\n京都\n札幌\n',
+    });
+    expect(built.ok).toBe(true);
+  });
+});
+
+describe('parseSubmitBotDailyQuizEnabled', () => {
+  it('account 応答の submissions.dailyQuiz を読む', () => {
+    expect(
+      parseSubmitBotDailyQuizEnabled({ registered: true, submissions: { dailyQuiz: true } }),
+    ).toBe(true);
+    expect(
+      parseSubmitBotDailyQuizEnabled({ registered: true, submissions: { dailyQuiz: false } }),
+    ).toBe(false);
+  });
+
+  it('形が不明なら null', () => {
+    expect(parseSubmitBotDailyQuizEnabled(null)).toBeNull();
+    expect(parseSubmitBotDailyQuizEnabled({ registered: false })).toBeNull();
+    expect(parseSubmitBotDailyQuizEnabled({ registered: true, submissions: {} })).toBeNull();
+  });
+});
+
+describe('formatMemberApplicationSubmitApiError', () => {
+  const result = (status: number, code?: string): MemberApplicationsApiResult => ({
+    ok: false,
+    status,
+    data: code ? { code } : null,
+  });
+
+  it('submissions_not_enabled は受付停止の文面になる', () => {
+    expect(formatMemberApplicationSubmitApiError(result(503, 'submissions_not_enabled'))).toBe(
+      DAILY_QUIZ_NOT_ENABLED_MESSAGE,
+    );
+  });
+
+  it('invalid_quiz は確認すべき項目を列挙する', () => {
+    const message = formatMemberApplicationSubmitApiError(result(422, 'invalid_quiz'));
+    expect(message).toContain('選択肢は4つ');
+    expect(message).toContain('riddle');
+  });
+
+  it('media_requires_web は Web 提出へ誘導する', () => {
+    expect(formatMemberApplicationSubmitApiError(result(422, 'media_requires_web'))).toContain(
+      'Web ポータルから提出してください',
+    );
+  });
+
+  it('user_not_registered は precedent の誘導文になる', () => {
+    expect(formatMemberApplicationSubmitApiError(result(404, 'user_not_registered'))).toBe(
+      MEMBER_APPLICATIONS_NOT_REGISTERED_MESSAGE,
+    );
   });
 });
