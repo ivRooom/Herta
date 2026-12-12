@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ChannelType, type EmbedBuilder } from 'discord.js';
+import { ChannelType, PermissionFlagsBits, type EmbedBuilder } from 'discord.js';
 import type { Logger } from 'pino';
 import {
   buildValorantTrollResultEmbed,
@@ -56,6 +56,7 @@ function postInput(
 
 interface SentOptions {
   embeds: EmbedBuilder[];
+  files?: { name?: string }[];
   allowedMentions: { parse: string[] };
 }
 
@@ -64,7 +65,7 @@ interface FakeChannel {
   guildId: string;
   type: number;
   isTextBased: () => boolean;
-  permissionsFor: () => { has: () => boolean } | null;
+  permissionsFor: () => { has: (permissions?: unknown) => boolean } | null;
   send: (options: SentOptions) => Promise<{ id: string }>;
 }
 
@@ -303,5 +304,74 @@ describe('createValorantPortalTrollOperations', () => {
     const retried = await operations.postResult(actor, postInput());
     expect(retried).toEqual({ status: 'ok', messageId: 'msg-retry' });
     expect(attempts).toBe(2);
+  });
+
+  it('attaches the generated result card when the bot may attach files (S9-4)', async () => {
+    const { channel, sent } = createFakeChannel();
+    const card = Buffer.from('fake-png');
+    const operations = createValorantPortalTrollOperations({
+      client: createFakeClient(channel),
+      guildId: GUILD_ID,
+      logger,
+      renderCard: async () => card,
+    });
+    const outcome = await operations.postResult(actor, postInput());
+    expect(outcome).toEqual({ status: 'ok', messageId: 'msg-1' });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.files).toHaveLength(1);
+    expect(sent[0]?.files?.[0]?.name).toBe('valorant-troll-result.png');
+    expect(sent[0]?.embeds[0]?.toJSON().image?.url).toBe('attachment://valorant-troll-result.png');
+  });
+
+  it('posts the embed only when the bot cannot attach files (S9-4 fail-soft)', async () => {
+    const granted = new Set<bigint>([
+      PermissionFlagsBits.ViewChannel,
+      PermissionFlagsBits.SendMessages,
+      PermissionFlagsBits.EmbedLinks,
+    ]);
+    const { channel, sent } = createFakeChannel({
+      permissionsFor: () => ({
+        has: (permissions?: unknown) => {
+          const list = Array.isArray(permissions) ? permissions : [permissions];
+          return list.every((flag) => granted.has(flag as bigint));
+        },
+      }),
+    });
+    let renderCalls = 0;
+    const operations = createValorantPortalTrollOperations({
+      client: createFakeClient(channel),
+      guildId: GUILD_ID,
+      logger,
+      renderCard: async () => {
+        renderCalls += 1;
+        return Buffer.from('fake-png');
+      },
+    });
+    const outcome = await operations.postResult(actor, postInput());
+    expect(outcome).toEqual({ status: 'ok', messageId: 'msg-1' });
+    expect(renderCalls).toBe(0);
+    expect(sent[0]?.files).toBeUndefined();
+    expect(sent[0]?.embeds[0]?.toJSON().image).toBeUndefined();
+  });
+
+  it('posts the embed only when card generation fails (S9-4 fail-soft)', async () => {
+    const { channel, sent } = createFakeChannel();
+    const operations = createValorantPortalTrollOperations({
+      client: createFakeClient(channel),
+      guildId: GUILD_ID,
+      logger,
+      renderCard: async () => {
+        throw new Error('render boom');
+      },
+    });
+    const outcome = await operations.postResult(actor, postInput());
+    expect(outcome).toEqual({ status: 'ok', messageId: 'msg-1' });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.files).toBeUndefined();
+    expect(sent[0]?.embeds[0]?.toJSON().image).toBeUndefined();
+    // 生成失敗でも冪等キーは通常どおり消費され、再送は alreadyPosted になる
+    const second = await operations.postResult(actor, postInput());
+    expect(second).toEqual({ status: 'ok', messageId: 'msg-1', alreadyPosted: true });
+    expect(sent).toHaveLength(1);
   });
 });
