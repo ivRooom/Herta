@@ -27,6 +27,7 @@ import { dailyBonusPlugin } from './daily-bonus.js';
 import { dailyQuizPlugin } from './daily-quiz.js';
 import { decoGachaPlugin } from './deco-gacha.js';
 import { mbtiPlugin } from './mbti.js';
+import { memberApplicationsPlugin } from './member-applications.js';
 import { miniGamesPlugin } from './mini-games.js';
 import { minecraftStatusPlugin } from './minecraft-status.js';
 import { onboardingPlugin } from './onboarding.js';
@@ -268,6 +269,7 @@ const officialPluginIds = [
   'quest-board',
   'mini-games',
   'minecraft-status',
+  'member-applications',
   'moderation',
   'onboarding',
   'poll',
@@ -823,6 +825,23 @@ function createOfficialEntries(deps?: DefaultPluginRegistryDeps): RuntimePluginE
           }) as Parameters<NonNullable<typeof minecraftStatusPlugin.onEnable>>[0],
       )
     : undefined;
+  const memberApplicationsEntry = deps
+    ? toRuntimePluginEntry(
+        memberApplicationsPlugin,
+        (plugin, guildId, config) =>
+          createPluginContext({
+            client: deps.client,
+            prisma: deps.prisma,
+            logger: deps.logger,
+            guildId,
+            config,
+            manifest: plugin.manifest,
+            onCommunityAction: deps.onCommunityAction
+              ? (metric: string, userId: string) => deps.onCommunityAction!(guildId, metric, userId)
+              : undefined,
+          }) as Parameters<NonNullable<typeof memberApplicationsPlugin.onEnable>>[0],
+      )
+    : undefined;
   const submissionReviewEntry = deps
     ? toRuntimePluginEntry(
         submissionReviewPlugin,
@@ -926,6 +945,8 @@ function createOfficialEntries(deps?: DefaultPluginRegistryDeps): RuntimePluginE
     if (pluginId === 'suggestion' && suggestionEntry) return [suggestionEntry];
     if (pluginId === 'server-stats' && serverStatsEntry) return [serverStatsEntry];
     if (pluginId === 'minecraft-status' && minecraftStatusEntry) return [minecraftStatusEntry];
+    if (pluginId === 'member-applications' && memberApplicationsEntry)
+      return [memberApplicationsEntry];
     if (pluginId === 'team-split' && teamSplitEntry) return [teamSplitEntry];
     if (pluginId === 'tickets' && ticketsEntry) return [ticketsEntry];
     if (pluginId === 'valorant' && valorantEntry) return [valorantEntry];

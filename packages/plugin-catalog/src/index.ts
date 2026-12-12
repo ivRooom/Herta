@@ -29,6 +29,8 @@ export { dailyQuizManifest } from './manifests/daily-quiz.js';
 import { decoGachaManifest } from './manifests/deco-gacha.js';
 export { decoGachaManifest } from './manifests/deco-gacha.js';
 import { mbtiManifest } from './manifests/mbti.js';
+import { memberApplicationsManifest } from './manifests/member-applications.js';
+export { memberApplicationsManifest } from './manifests/member-applications.js';
 import { miniGamesManifest } from './manifests/mini-games.js';
 import { minecraftStatusManifest } from './manifests/minecraft-status.js';
 import { onboardingManifest } from './manifests/onboarding.js';
@@ -176,6 +178,7 @@ const rawPluginManifests: PluginManifest[] = [
   dailyBonusManifest,
   dailyQuizManifest,
   decoGachaManifest,
+  memberApplicationsManifest,
   miniGamesManifest,
   minecraftStatusManifest,
   moderationManifest,
