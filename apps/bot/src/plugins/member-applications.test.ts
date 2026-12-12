@@ -4,6 +4,7 @@ import {
   buildDailyQuizModal,
   buildMemberApplicationsPanelMessage,
   buildMinecraftLinkModal,
+  buildProfileModal,
   buildTodayHistoryModal,
   memberApplicationsPlugin,
 } from './member-applications.js';
@@ -11,6 +12,8 @@ import {
   normalizeMemberApplicationsConfig,
   DAILY_QUIZ_SUCCESS_MESSAGE,
   MEMBER_APPLICATIONS_NOT_REGISTERED_MESSAGE,
+  PROFILE_NOT_ENABLED_MESSAGE,
+  PROFILE_SUCCESS_MESSAGE,
   TODAY_HISTORY_SUCCESS_MESSAGE,
 } from './member-applications-core.js';
 
@@ -552,5 +555,293 @@ describe('今日は何の日のモーダル送信', () => {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
     }
+  });
+});
+
+describe('プロフィール申請 (S4)', () => {
+  it('profileEnabled のときだけパネルにプロフィール申請ボタンが出る', () => {
+    const enabled = buildMemberApplicationsPanelMessage(
+      normalizeMemberApplicationsConfig({ profileEnabled: true }),
+    );
+    const enabledButtons = (
+      (enabled.components ?? []) as Array<{ components: Array<Record<string, unknown>> }>
+    ).flatMap((row) => row.components);
+    const button = enabledButtons.find(
+      (candidate) => candidate['custom_id'] === 'herta:member-applications:v1:apply:profile',
+    );
+    expect(button).toMatchObject({ type: 2, style: 1, label: 'プロフィール申請' });
+
+    const disabled = buildMemberApplicationsPanelMessage(normalizeMemberApplicationsConfig({}));
+    const disabledButtons = (
+      (disabled.components ?? []) as Array<{ components: Array<Record<string, unknown>> }>
+    ).flatMap((row) => row.components);
+    expect(
+      disabledButtons.some(
+        (candidate) => candidate['custom_id'] === 'herta:member-applications:v1:apply:profile',
+      ),
+    ).toBe(false);
+  });
+
+  it('モーダルは必須5欄 (表示名/slug/誕生日/好きなゲーム/自己紹介) で上限は Web 検証に一致する', () => {
+    const json = buildProfileModal().toJSON();
+    expect(json.custom_id).toBe('herta:member-applications:v1:modal:profile');
+    expect(json.title).toBe('プロフィール申請');
+    const components = (json.components ?? []) as unknown as Array<{
+      components?: Array<Record<string, unknown>>;
+    }>;
+    expect(components).toHaveLength(5);
+    const inputs = components.map((row) => row.components?.[0] ?? {});
+    expect(inputs.map((input) => input['custom_id'])).toEqual([
+      'displayName',
+      'slug',
+      'birthday',
+      'favoriteGame',
+      'shortBio',
+    ]);
+    for (const input of inputs) expect(input['required']).toBe(true);
+    expect(inputs.map((input) => input['max_length'])).toEqual([80, 40, 10, 100, 500]);
+    expect(inputs.find((input) => input['custom_id'] === 'slug')?.['min_length']).toBe(3);
+    expect(inputs.find((input) => input['custom_id'] === 'birthday')?.['min_length']).toBe(10);
+  });
+});
+
+describe('プロフィール申請のボタンとモーダル送信', () => {
+  const ACCOUNT_OK = { registered: true, submissions: { profile: true } };
+
+  function stubFetch(handler: (url: string) => { ok: boolean; status: number; data: unknown }) {
+    const calls: Array<{ url: string; init: { headers: Record<string, string>; body: string } }> =
+      [];
+    vi.stubGlobal(
+      'fetch',
+      async (url: string, init: { headers: Record<string, string>; body: string }) => {
+        calls.push({ url, init });
+        const result = handler(url);
+        return {
+          ok: result.ok,
+          status: result.status,
+          json: async () => result.data,
+        };
+      },
+    );
+    return calls;
+  }
+
+  function createContext(config: Record<string, unknown> = { profileEnabled: true }) {
+    return {
+      config,
+      client: { channels: { fetch: async () => null } },
+      logger: { warn: () => undefined, info: () => undefined, error: () => undefined },
+    };
+  }
+
+  async function dispatch(context: unknown, interaction: unknown): Promise<void> {
+    const events = memberApplicationsPlugin.provideEvents?.({} as never) ?? [];
+    const entry = events.find((event) => event.event === 'interactionCreate')!;
+    await entry.handler(context as never, interaction as never);
+  }
+
+  function baseInteraction(overrides: Record<string, unknown>) {
+    return {
+      id: 'interaction-1',
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      user: { id: 'user-1', username: 'tester' },
+      memberPermissions: { has: () => false },
+      member: { roles: { cache: { has: () => false } } },
+      reply: async () => undefined,
+      deferReply: async () => undefined,
+      editReply: async () => undefined,
+      showModal: async () => undefined,
+      ...overrides,
+    };
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete process.env['IVRM_WEB_API_BASE_URL'];
+    delete process.env['HERTA_SUBMIT_BOT_SECRET'];
+  });
+
+  function enableSubmitApi(): void {
+    process.env['IVRM_WEB_API_BASE_URL'] = 'https://api.example.test';
+    process.env['HERTA_SUBMIT_BOT_SECRET'] = 'submit-secret';
+  }
+
+  it('ボタン押下でアカウント照会をし、問題なければモーダルを開く', async () => {
+    enableSubmitApi();
+    const calls = stubFetch(() => ({ ok: true, status: 200, data: ACCOUNT_OK }));
+    const shown: unknown[] = [];
+    const interaction = baseInteraction({
+      customId: 'herta:member-applications:v1:apply:profile',
+      isButton: () => true,
+      isModalSubmit: () => false,
+      showModal: async (modal: unknown) => {
+        shown.push(modal);
+      },
+    });
+    await dispatch(createContext(), interaction);
+    expect(calls.map((call) => call.url)).toEqual(['https://api.example.test/submit/bot/account']);
+    expect(shown).toHaveLength(1);
+    const modalJson = (shown[0] as { toJSON(): { custom_id: string } }).toJSON();
+    expect(modalJson.custom_id).toBe('herta:member-applications:v1:modal:profile');
+  });
+
+  it('アカウントが無ければ誘導文と登録リンクボタンを返し、モーダルは開かない', async () => {
+    enableSubmitApi();
+    stubFetch(() => ({ ok: false, status: 404, data: { code: 'user_not_registered' } }));
+    const replies: Array<Record<string, unknown>> = [];
+    let modalShown = false;
+    const interaction = baseInteraction({
+      customId: 'herta:member-applications:v1:apply:profile',
+      isButton: () => true,
+      isModalSubmit: () => false,
+      reply: async (message: Record<string, unknown>) => {
+        replies.push(message);
+      },
+      showModal: async () => {
+        modalShown = true;
+      },
+    });
+    await dispatch(createContext(), interaction);
+    expect(modalShown).toBe(false);
+    expect(replies).toHaveLength(1);
+    expect(replies[0]?.['content']).toBe(MEMBER_APPLICATIONS_NOT_REGISTERED_MESSAGE);
+    expect(replies[0]?.['flags']).toBe(64);
+    const components = (replies[0]?.['components'] ?? []) as Array<{
+      components: Array<Record<string, unknown>>;
+    }>;
+    expect(components[0]?.components[0]).toMatchObject({ style: 5, url: 'https://member.ivrm.jp' });
+  });
+
+  it('API 側で profile が無効なら受付停止の文面を返し、モーダルは開かない', async () => {
+    enableSubmitApi();
+    stubFetch(() => ({
+      ok: true,
+      status: 200,
+      data: { registered: true, submissions: { profile: false } },
+    }));
+    const replies: Array<Record<string, unknown>> = [];
+    let modalShown = false;
+    const interaction = baseInteraction({
+      customId: 'herta:member-applications:v1:apply:profile',
+      isButton: () => true,
+      isModalSubmit: () => false,
+      reply: async (message: Record<string, unknown>) => {
+        replies.push(message);
+      },
+      showModal: async () => {
+        modalShown = true;
+      },
+    });
+    await dispatch(createContext(), interaction);
+    expect(modalShown).toBe(false);
+    expect(replies).toHaveLength(1);
+    expect(replies[0]?.['content']).toBe(PROFILE_NOT_ENABLED_MESSAGE);
+  });
+
+  it('モーダル送信で必須5項目を profile として送り、成功文に Web 追記案内が含まれる', async () => {
+    enableSubmitApi();
+    const calls = stubFetch(() => ({
+      ok: true,
+      status: 201,
+      data: { status: 'ok', state: 'pending_review' },
+    }));
+    const edits: Array<Record<string, unknown>> = [];
+    const defers: Array<Record<string, unknown>> = [];
+    const values: Record<string, string> = {
+      displayName: 'テスト太郎',
+      slug: 'Test-Taro',
+      birthday: '2000-01-01',
+      favoriteGame: '原神',
+      shortBio: 'よろしくお願いします。',
+    };
+    const interaction = baseInteraction({
+      id: 'interaction-pf-1',
+      customId: 'herta:member-applications:v1:modal:profile',
+      isButton: () => false,
+      isModalSubmit: () => true,
+      fields: { getTextInputValue: (id: string) => values[id] ?? '' },
+      deferReply: async (message: Record<string, unknown>) => {
+        defers.push(message);
+      },
+      editReply: async (message: Record<string, unknown>) => {
+        edits.push(message);
+      },
+    });
+    await dispatch(createContext(), interaction);
+    expect(defers).toEqual([{ flags: 64 }]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe('https://api.example.test/submit/bot/profile');
+    expect(calls[0]?.init.headers['X-IVRM-Event-Id']).toBe('mapp-pf-interaction-pf-1');
+    const sent = JSON.parse(calls[0]?.init.body ?? '{}') as Record<string, unknown>;
+    expect(sent).toEqual({
+      discordUserId: 'user-1',
+      guildId: 'guild-1',
+      profile: {
+        displayName: 'テスト太郎',
+        slug: 'test-taro',
+        birthday: '2000-01-01',
+        favoriteGame: '原神',
+        shortBio: 'よろしくお願いします。',
+      },
+    });
+    expect(edits).toEqual([{ content: PROFILE_SUCCESS_MESSAGE, allowedMentions: { parse: [] } }]);
+    expect(PROFILE_SUCCESS_MESSAGE).toContain('Web ポータルで追記できます');
+  });
+
+  it('slug の形式が違えば API を呼ばず、項目名付きのエラーを返す', async () => {
+    enableSubmitApi();
+    const calls = stubFetch(() => ({ ok: true, status: 200, data: ACCOUNT_OK }));
+    const replies: Array<Record<string, unknown>> = [];
+    const values: Record<string, string> = {
+      displayName: 'テスト太郎',
+      slug: 'a--b',
+      birthday: '2000-01-01',
+      favoriteGame: '原神',
+      shortBio: 'よろしく。',
+    };
+    const interaction = baseInteraction({
+      customId: 'herta:member-applications:v1:modal:profile',
+      isButton: () => false,
+      isModalSubmit: () => true,
+      fields: { getTextInputValue: (id: string) => values[id] ?? '' },
+      reply: async (message: Record<string, unknown>) => {
+        replies.push(message);
+      },
+    });
+    await dispatch(createContext(), interaction);
+    expect(calls).toHaveLength(0);
+    expect(replies).toHaveLength(1);
+    expect(String(replies[0]?.['content'])).toContain('slug');
+  });
+
+  it('アカウント無しのモーダル送信は誘導文＋登録リンクボタンで返す', async () => {
+    enableSubmitApi();
+    stubFetch(() => ({ ok: false, status: 404, data: { code: 'user_not_registered' } }));
+    const edits: Array<Record<string, unknown>> = [];
+    const values: Record<string, string> = {
+      displayName: 'テスト太郎',
+      slug: 'test-taro',
+      birthday: '2000-01-01',
+      favoriteGame: '原神',
+      shortBio: 'よろしく。',
+    };
+    const interaction = baseInteraction({
+      id: 'interaction-pf-2',
+      customId: 'herta:member-applications:v1:modal:profile',
+      isButton: () => false,
+      isModalSubmit: () => true,
+      fields: { getTextInputValue: (id: string) => values[id] ?? '' },
+      editReply: async (message: Record<string, unknown>) => {
+        edits.push(message);
+      },
+    });
+    await dispatch(createContext(), interaction);
+    expect(edits).toHaveLength(1);
+    expect(edits[0]?.['content']).toBe(MEMBER_APPLICATIONS_NOT_REGISTERED_MESSAGE);
+    const components = (edits[0]?.['components'] ?? []) as Array<{
+      components: Array<Record<string, unknown>>;
+    }>;
+    expect(components[0]?.components[0]).toMatchObject({ style: 5, url: 'https://member.ivrm.jp' });
   });
 });

@@ -3,9 +3,9 @@ import type { PluginManifest } from '@herta/shared';
 export const memberApplicationsManifest: PluginManifest = {
   id: 'member-applications',
   name: 'Member Applications',
-  version: '1.1.0',
+  version: '1.2.0',
   description:
-    'メンバーポータルの申請（Minecraft連携、デイリー問題など）をDiscordのパネルとモーダルから提出できるようにします',
+    'メンバーポータルの申請（Minecraft連携、デイリー問題、今日は何の日、プロフィールなど）をDiscordのパネルとモーダルから提出できるようにします',
   author: { name: 'Herta' },
   category: 'utility',
   permissions: [
@@ -71,6 +71,12 @@ export const memberApplicationsManifest: PluginManifest = {
         default: false,
         'x-herta-ui': { section: '申請種別' },
       },
+      profileEnabled: {
+        type: 'boolean',
+        title: '申請種別「プロフィール申請」を有効化する',
+        default: false,
+        'x-herta-ui': { section: '申請種別' },
+      },
     },
     required: [
       'enabled',
@@ -79,6 +85,7 @@ export const memberApplicationsManifest: PluginManifest = {
       'minecraftLinkEnabled',
       'dailyQuizEnabled',
       'todayHistoryEnabled',
+      'profileEnabled',
     ],
   },
   events: ['interactionCreate'],

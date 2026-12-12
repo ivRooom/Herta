@@ -10,10 +10,12 @@ import {
 import {
   buildDailyQuizSubmissionFields,
   buildMemberApplicationsPanelEmbed,
+  buildProfileSubmissionFields,
   callMemberApplicationsApi,
   callMemberApplicationsSubmitApi,
   formatMemberApplicationApiError,
   formatMemberApplicationSubmitApiError,
+  formatProfileApiError,
   formatTodayHistoryApiError,
   isMemberApplicationKind,
   isTodayHistoryDuplicateResult,
@@ -23,6 +25,7 @@ import {
   memberApplicationSubmissionKey,
   normalizeMemberApplicationsConfig,
   parseSubmitBotDailyQuizEnabled,
+  parseSubmitBotProfileEnabled,
   parseTodayHistoryDateInput,
   resolveMemberApplicationsApiConfig,
   resolveMemberApplicationsSubmitApiConfig,
@@ -34,6 +37,10 @@ import {
   MEMBER_APPLICATIONS_SUBMIT_UNAVAILABLE_MESSAGE,
   MEMBER_APPLICATIONS_UNAVAILABLE_MESSAGE,
   MINECRAFT_LINK_SUCCESS_MESSAGE,
+  PROFILE_NOT_ENABLED_MESSAGE,
+  PROFILE_SUBMIT_PATH,
+  PROFILE_SUCCESS_MESSAGE,
+  PROFILE_UNAVAILABLE_MESSAGE,
   TODAY_HISTORY_DATE_FORMAT_MESSAGE,
   TODAY_HISTORY_DUPLICATE_MESSAGE,
   TODAY_HISTORY_SUBMIT_PATH,
@@ -308,6 +315,64 @@ export function buildTodayHistoryModal(): ModalBuilder {
     );
 }
 
+/**
+ * プロフィール申請モーダル (K2: 必須5欄のみ)。上限は API 側の共有検証
+ * (validateMemberProfileDraft: 表示名80字/slug40字/好きなゲーム100字/
+ * 自己紹介500字) に合わせる。任意7群はモーダルで表現困難なため受けず、
+ * 提出完了時に Web 追記を案内する。
+ */
+export function buildProfileModal(): ModalBuilder {
+  return new ModalBuilder()
+    .setCustomId(`${CUSTOM_ID_PREFIX}modal:profile`)
+    .setTitle('プロフィール申請')
+    .addComponents(
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('displayName')
+          .setLabel('表示名')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+          .setMaxLength(80),
+      ),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('slug')
+          .setLabel('slug（プロフィールURLの末尾）')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+          .setMinLength(3)
+          .setMaxLength(40)
+          .setPlaceholder('例: your-name（小文字英数字とハイフン）'),
+      ),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('birthday')
+          .setLabel('誕生日（YYYY-MM-DD）')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+          .setMinLength(10)
+          .setMaxLength(10)
+          .setPlaceholder('例: 2000-01-01'),
+      ),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('favoriteGame')
+          .setLabel('好きなゲーム')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+          .setMaxLength(100),
+      ),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('shortBio')
+          .setLabel('自己紹介')
+          .setStyle(TextInputStyle.Paragraph)
+          .setRequired(true)
+          .setMaxLength(500),
+      ),
+    );
+}
+
 async function executeApplicationCommand(
   context: MemberApplicationsContext,
   interaction: CommandInteraction,
@@ -391,8 +456,54 @@ async function handleApplicationComponent(
     }
     if (kind === 'today-history') {
       await interaction.showModal(buildTodayHistoryModal());
+      return;
+    }
+    if (kind === 'profile') {
+      await handleProfileButton(context, interaction);
     }
   }
+}
+
+/**
+ * プロフィール申請ボタン: デイリー問題と同じく、まず Submit Bot API で
+ * アカウント照会をし、登録が無ければ誘導、種別が無効ならその旨を
+ * 返し、問題なければモーダルを開く (Issue #2604 のフロー)。
+ */
+async function handleProfileButton(
+  context: MemberApplicationsContext,
+  interaction: ComponentInteraction,
+): Promise<void> {
+  const api = resolveMemberApplicationsSubmitApiConfig(process.env);
+  if (!api) {
+    await replyEphemeral(interaction, PROFILE_UNAVAILABLE_MESSAGE);
+    return;
+  }
+  const result = await callMemberApplicationsApi(api, SUBMIT_BOT_ACCOUNT_PATH, {
+    discordUserId: interaction.user.id,
+    guildId: interaction.guildId,
+  });
+  if (isUserNotRegisteredResult(result)) {
+    await replyNotRegistered(interaction);
+    return;
+  }
+  if (!result.ok) {
+    context.logger.warn(
+      { status: result.status, kind: 'profile' },
+      'プロフィール申請のアカウント照会が失敗しました',
+    );
+    await replyEphemeral(interaction, formatProfileApiError(result));
+    return;
+  }
+  const profileEnabled = parseSubmitBotProfileEnabled(result.data);
+  if (profileEnabled === null) {
+    await replyEphemeral(interaction, PROFILE_UNAVAILABLE_MESSAGE);
+    return;
+  }
+  if (!profileEnabled) {
+    await replyEphemeral(interaction, PROFILE_NOT_ENABLED_MESSAGE);
+    return;
+  }
+  await interaction.showModal(buildProfileModal());
 }
 
 /**
@@ -459,6 +570,10 @@ async function handleApplicationModalSubmit(
   }
   if (kind === 'today-history') {
     await handleTodayHistoryModalSubmit(context, config, interaction);
+    return;
+  }
+  if (kind === 'profile') {
+    await handleProfileModalSubmit(context, config, interaction);
     return;
   }
   if (kind !== 'minecraft-link') return;
@@ -676,6 +791,89 @@ async function handleTodayHistoryModalSubmit(
     );
     await interaction.editReply({
       content: formatTodayHistoryApiError(result),
+      allowedMentions: { parse: [] },
+    });
+  } finally {
+    submissionGuard.release(guardKey);
+  }
+}
+
+/**
+ * プロフィール申請のモーダル送信 (#2604 S4)。必須5項目のみを下書き形に
+ * 整形し、Submit Bot API へ保存＋提出を1リクエストで送る。任意7群は
+ * 送らず、成功文で Web 追記を案内する (K2)。アカウント判定と内容の
+ * 最終検証は API 側 (Web と同じ検証) が担う。
+ */
+async function handleProfileModalSubmit(
+  context: MemberApplicationsContext,
+  config: MemberApplicationsConfig,
+  interaction: ComponentInteraction,
+): Promise<void> {
+  const kind: MemberApplicationKind = 'profile';
+  if (!config.enabledKinds.includes(kind)) {
+    await replyEphemeral(interaction, 'その申請は現在受け付けていません。');
+    return;
+  }
+  const built = buildProfileSubmissionFields({
+    displayName: interaction.fields?.getTextInputValue('displayName') ?? '',
+    slug: interaction.fields?.getTextInputValue('slug') ?? '',
+    birthday: interaction.fields?.getTextInputValue('birthday') ?? '',
+    favoriteGame: interaction.fields?.getTextInputValue('favoriteGame') ?? '',
+    shortBio: interaction.fields?.getTextInputValue('shortBio') ?? '',
+  });
+  if (!built.ok) {
+    // 形式エラーは項目名を明示して再入力を促す (API は呼ばない)
+    await replyEphemeral(interaction, built.error);
+    return;
+  }
+  const api = resolveMemberApplicationsSubmitApiConfig(process.env);
+  if (!api) {
+    await replyEphemeral(interaction, PROFILE_UNAVAILABLE_MESSAGE);
+    return;
+  }
+  // 二重送信・再タップの抑止 (interaction 単位)。API 側にも冪等キーがある。
+  const guardKey = memberApplicationSubmissionKey(interaction.guildId!, interaction.user.id, kind);
+  if (!submissionGuard.tryAcquire(guardKey)) {
+    await replyEphemeral(interaction, '申請を処理中です。少し待ってから再度お試しください。');
+    return;
+  }
+  try {
+    // Bot API の応答待ちで応答期限 (約3秒) を切らないよう、先に defer する
+    await interaction.deferReply({ flags: EPHEMERAL_FLAG });
+    const result = await callMemberApplicationsSubmitApi(
+      api,
+      PROFILE_SUBMIT_PATH,
+      {
+        discordUserId: interaction.user.id,
+        guildId: interaction.guildId,
+        profile: built.fields,
+      },
+      // interaction id を event id に使うことで、API 側の冪等キーが
+      // 同じ interaction の再配送を同一提出として扱う
+      interaction.id ? { eventId: `mapp-pf-${interaction.id}` } : {},
+    );
+    if (result.ok) {
+      await interaction.editReply({
+        content: PROFILE_SUCCESS_MESSAGE,
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    if (isUserNotRegisteredResult(result)) {
+      // アカウント無しは誘導文＋ポータル登録へのリンクボタンで返す (K3、他種別と同じ作法)
+      await interaction.editReply({
+        content: MEMBER_APPLICATIONS_NOT_REGISTERED_MESSAGE,
+        components: [{ type: 1, components: [portalLinkButton('Webポータルで登録する')] }],
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
+    context.logger.warn(
+      { status: result.status, kind },
+      'プロフィール申請のBot API呼び出しが失敗しました',
+    );
+    await interaction.editReply({
+      content: formatProfileApiError(result),
       allowedMentions: { parse: [] },
     });
   } finally {

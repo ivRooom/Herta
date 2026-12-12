@@ -12,6 +12,9 @@ import { createHmac, randomUUID } from 'node:crypto';
  * 今日は何の日の提出先は Submit Bot API (`POST /submit/bot/today-history`、
  * ivrm-web #2603 S3) で、署名形式は同じだがシークレットは系統別の
  * `HERTA_SUBMIT_BOT_SECRET` を使う (ivrm-web 側と同名・同値)。
+ * プロフィール申請の提出先は Submit Bot API (`POST /submit/bot/profile`、
+ * ivrm-web #2604 S4) で、必須5項目のみを送り、任意7群は Web で追記する
+ * (K2)。
  * アカウント判定は API 側の認証段 (`users.discord_user_id` を引き、無ければ
  * 404 `user_not_registered`) が担うため、このプラグイン側に判定は持たない。
  */
@@ -19,13 +22,14 @@ import { createHmac, randomUUID } from 'node:crypto';
 export const MEMBER_APPLICATIONS_PORTAL_URL = 'https://member.ivrm.jp';
 export const MEMBER_APPLICATIONS_MINECRAFT_PORTAL_URL = 'https://member.ivrm.jp/minecraft';
 
-/** 申請種別。後続スライス (プロフィール/記念日) で追加する。 */
-export type MemberApplicationKind = 'minecraft-link' | 'daily-quiz' | 'today-history';
+/** 申請種別。後続スライス (記念日) で追加する。 */
+export type MemberApplicationKind = 'minecraft-link' | 'daily-quiz' | 'today-history' | 'profile';
 
 const MEMBER_APPLICATION_KINDS: readonly MemberApplicationKind[] = [
   'minecraft-link',
   'daily-quiz',
   'today-history',
+  'profile',
 ];
 
 export function isMemberApplicationKind(value: unknown): value is MemberApplicationKind {
@@ -42,6 +46,8 @@ export function memberApplicationKindLabel(kind: MemberApplicationKind): string 
       return 'デイリー問題を投稿';
     case 'today-history':
       return '今日は何の日を投稿';
+    case 'profile':
+      return 'プロフィール申請';
   }
 }
 
@@ -53,6 +59,8 @@ export function memberApplicationKindDescription(kind: MemberApplicationKind): s
       return 'デイリー問題（クイズ／なぞなぞ）を投稿します。運営の審査を経て採用されるとデイリー問題として出題されます。画像を付けたい問題は Web ポータルから提出してください。';
     case 'today-history':
       return '「今日は何の日」に載せたい記念日・出来事を投稿します。運営の審査後に掲載されます。出典URLが必須です。';
+    case 'profile':
+      return 'プロフィールの新規/更新を申請します。必須5項目（表示名／slug／誕生日／好きなゲーム／自己紹介）のみ Discord から提出でき、任意項目は Web ポータルで追記できます。運営の審査後に公開されます。';
   }
 }
 
@@ -92,6 +100,10 @@ export function normalizeMemberApplicationsConfig(value: unknown): MemberApplica
     // TODAY_IN_HISTORY_ENABLED) が前提のため、Studio 設定で明示的に
     // 有効化するまでボタンを出さない (opt-in)。
     ['today-history', source.todayHistoryEnabled, false],
+    // プロフィールも Submit Bot API 側の配線 (シークレット共有と
+    // API 側の profile 受け口) が前提のため、今日は何の日と同じく
+    // Studio 設定で明示的に有効化するまでボタンを出さない (opt-in)。
+    ['profile', source.profileEnabled, false],
   ];
   return {
     enabled: source.enabled === undefined ? true : source.enabled === true,
@@ -579,6 +591,155 @@ export function formatTodayHistoryApiError(result: MemberApplicationsApiResult):
 
 export function isTodayHistoryDuplicateResult(result: MemberApplicationsApiResult): boolean {
   return result.data?.['duplicate'] === true;
+}
+
+// ---------------------------------------------------------------------------
+// プロフィール申請 (Submit Bot API `POST /submit/bot/profile`、#2604 S4)
+// ---------------------------------------------------------------------------
+
+export const PROFILE_SUBMIT_PATH = '/submit/bot/profile';
+
+/** 任意7群の Web 追記案内 (K2)。提出完了時に必ず添える。 */
+export const PROFILE_OPTIONAL_FIELDS_NOTICE =
+  '任意項目（好きな音楽・ジャンル・タグ・プレイスタイル・活動時間・使用デバイス・SNSアカウント）は Discord からは入力できません。提出後に Web ポータルで追記できます: https://member.ivrm.jp';
+
+export const PROFILE_SUCCESS_MESSAGE = `プロフィール申請を受け付けました。運営の審査後にプロフィールが公開されます。\n${PROFILE_OPTIONAL_FIELDS_NOTICE}`;
+
+export const PROFILE_NOT_ENABLED_MESSAGE =
+  'プロフィール申請は現在受け付けていません。Web ポータルから申請できます: https://member.ivrm.jp';
+
+export const PROFILE_UNAVAILABLE_MESSAGE =
+  'プロフィール申請は現在利用できません（運営側の設定待ちです）。Web ポータルから申請できます: https://member.ivrm.jp';
+
+/** /submit/bot/account の応答からプロフィール申請の有効化状態を読む。不明な形なら null。 */
+export function parseSubmitBotProfileEnabled(data: Record<string, unknown> | null): boolean | null {
+  if (!data || data['registered'] !== true) return null;
+  const submissions = data['submissions'];
+  if (typeof submissions !== 'object' || submissions === null || Array.isArray(submissions)) {
+    return null;
+  }
+  const profile = (submissions as Record<string, unknown>)['profile'];
+  return typeof profile === 'boolean' ? profile : null;
+}
+
+export interface ProfileModalInput {
+  displayName: string;
+  slug: string;
+  birthday: string;
+  favoriteGame: string;
+  shortBio: string;
+}
+
+export type ProfileSubmissionFields =
+  | {
+      ok: true;
+      fields: {
+        displayName: string;
+        slug: string;
+        birthday: string;
+        favoriteGame: string;
+        shortBio: string;
+      };
+    }
+  | { ok: false; error: string };
+
+/** Web 側 validateMemberProfileDraft と同じ slug 形式 (小文字化してから判定する) */
+const PROFILE_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const PROFILE_BIRTHDAY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+export const PROFILE_SLUG_MESSAGE =
+  'slug は3〜40文字の小文字英数字とハイフンで入力してください（ハイフンの連続・先頭・末尾は不可）。';
+
+export const PROFILE_BIRTHDAY_MESSAGE =
+  '誕生日は YYYY-MM-DD の形式で、未来でない実在する日付を入力してください（例: 2000-01-01）。';
+
+/**
+ * モーダルの必須5欄を API の下書き形へ整形する。slug と誕生日は形式
+ * ミスが起きやすいため項目名を明示してここで弾き、文字数や予約語など
+ * 内容の最終検証は API 側 (Web と同じ validateMemberProfileDraft) に
+ * 委ねる。slug は Web と同じく小文字化して送る。
+ */
+export function buildProfileSubmissionFields(input: ProfileModalInput): ProfileSubmissionFields {
+  const displayName = input.displayName.trim();
+  if (!displayName) return { ok: false, error: '表示名を入力してください。' };
+  const slug = input.slug.trim().toLowerCase();
+  if (slug.length < 3 || slug.length > 40 || !PROFILE_SLUG_PATTERN.test(slug)) {
+    return { ok: false, error: PROFILE_SLUG_MESSAGE };
+  }
+  const birthday = input.birthday.trim();
+  const birthdayMatch = PROFILE_BIRTHDAY_PATTERN.exec(birthday);
+  if (
+    !birthdayMatch ||
+    !isRealDate(Number(birthdayMatch[1]), Number(birthdayMatch[2]), Number(birthdayMatch[3])) ||
+    birthday > new Date().toISOString().slice(0, 10)
+  ) {
+    return { ok: false, error: PROFILE_BIRTHDAY_MESSAGE };
+  }
+  const favoriteGame = input.favoriteGame.trim();
+  if (!favoriteGame) return { ok: false, error: '好きなゲームを入力してください。' };
+  const shortBio = input.shortBio.trim();
+  if (!shortBio) return { ok: false, error: '自己紹介を入力してください。' };
+  return { ok: true, fields: { displayName, slug, birthday, favoriteGame, shortBio } };
+}
+
+const PROFILE_FIELD_LABELS: Record<string, string> = {
+  body: '入力内容',
+  displayName: '表示名',
+  slug: 'slug',
+  birthday: '誕生日',
+  favoriteGame: '好きなゲーム',
+  shortBio: '自己紹介',
+};
+
+/**
+ * API の検証エラー (details.errors) から、該当項目を日本語ラベルで
+ * 明示する文面を作る (今日は何の日と同じ作法。API 側の英語メッセージ
+ * 自体は載せない)。
+ */
+export function formatProfileValidationError(result: MemberApplicationsApiResult): string {
+  const details = result.data?.['details'];
+  const errors =
+    typeof details === 'object' && details !== null && !Array.isArray(details)
+      ? (details as Record<string, unknown>)['errors']
+      : undefined;
+  const labels: string[] = [];
+  if (Array.isArray(errors)) {
+    for (const error of errors) {
+      if (typeof error !== 'object' || error === null) continue;
+      const field = (error as Record<string, unknown>)['field'];
+      if (typeof field !== 'string') continue;
+      const label = PROFILE_FIELD_LABELS[field] ?? field;
+      if (!labels.includes(label)) labels.push(label);
+    }
+  }
+  if (labels.length === 0) {
+    return '入力内容に問題があります。内容を確認してもう一度お試しください。';
+  }
+  return `入力内容を確認してください：${labels.join('、')}\n表示名（80字まで）／slug（3〜40文字の小文字英数字とハイフン）／誕生日（YYYY-MM-DD・未来不可）／好きなゲーム（100字まで）／自己紹介（500字まで）です。修正してもう一度お試しください。`;
+}
+
+/** Submit Bot API のエラーコードをプロフィール申請向けの文面にする */
+export function formatProfileApiError(result: MemberApplicationsApiResult): string {
+  const code = memberApplicationApiErrorCode(result);
+  switch (code) {
+    case 'user_not_registered':
+      return MEMBER_APPLICATIONS_NOT_REGISTERED_MESSAGE;
+    case 'bot_api_disabled':
+      return 'Bot連携は現在有効化されていません（運営側の設定待ちです）。Web ポータルから申請できます: https://member.ivrm.jp';
+    case 'submissions_not_enabled':
+      return PROFILE_NOT_ENABLED_MESSAGE;
+    case 'profile_unavailable':
+      return PROFILE_UNAVAILABLE_MESSAGE;
+    case 'invalid_profile':
+    case 'invalid_draft':
+      return formatProfileValidationError(result);
+    default:
+      break;
+  }
+  if (result.status === 0) {
+    return '申請APIへ接続できませんでした。時間を置いて再度お試しください。';
+  }
+  return `エラーが発生しました（${code ?? `HTTP ${result.status}`}）。時間を置いて再度お試しください。`;
 }
 
 // ---------------------------------------------------------------------------
