@@ -216,8 +216,7 @@ export const MEMBER_APPLICATIONS_NOT_REGISTERED_MESSAGE =
 export const MEMBER_APPLICATIONS_UNAVAILABLE_MESSAGE =
   'Minecraft連携機能は現在利用できません（運営側の設定待ちです）。Web ポータルから申請できます: https://member.ivrm.jp/minecraft';
 
-export const MINECRAFT_LINK_SUCCESS_MESSAGE =
-  '連携申請を受け付けました。審査が終わると自動でホワイトリストへ反映されます。状態は /mc link の status で確認できます。';
+export const MINECRAFT_LINK_SUCCESS_MESSAGE = `連携申請を受け付けました。審査が終わると自動でホワイトリストへ反映されます。状態は Web ポータル（${MEMBER_APPLICATIONS_MINECRAFT_PORTAL_URL}）で確認できます（/mc link の status でも確認できます）。`;
 
 /** Bot API のエラーコードを Discord 向けの文面にする (minecraft-status の precedent と同文面) */
 export function formatMemberApplicationApiError(result: MemberApplicationsApiResult): string {
@@ -231,7 +230,7 @@ export function formatMemberApplicationApiError(result: MemberApplicationsApiRes
       return 'すでにMinecraftアカウントと連携済みです。';
     case 'pending_user_request_exists':
     case 'pending_request_exists':
-      return 'すでに連携申請中です。状態は /mc link の status で確認できます。';
+      return `すでに連携申請中です。状態は Web ポータル（${MEMBER_APPLICATIONS_MINECRAFT_PORTAL_URL}）で確認できます（/mc link の status でも確認できます）。`;
     case 'approved_uuid_link_exists':
       return 'そのMinecraftアカウントは別のユーザーに連携済みです。';
     case 'pending_uuid_request_exists':

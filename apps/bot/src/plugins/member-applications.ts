@@ -44,6 +44,7 @@ interface MemberApplicationMessageOptions {
 
 interface MemberApplicationChannel {
   id: string;
+  guildId: string | null;
   isTextBased(): boolean;
   send(options: MemberApplicationMessageOptions): Promise<{ id: string }>;
 }
@@ -62,6 +63,13 @@ interface CommandInteraction {
     getSubcommand(): string;
   };
   reply(options: MemberApplicationMessageOptions & { flags?: number }): Promise<unknown>;
+  deferReply(options: { flags?: number }): Promise<unknown>;
+  editReply(options: {
+    content?: string;
+    embeds?: MemberApplicationEmbed[];
+    components?: Array<Record<string, unknown>>;
+    allowedMentions?: MemberApplicationMessageOptions['allowedMentions'];
+  }): Promise<unknown>;
   showModal(modal: ModalBuilder): Promise<unknown>;
 }
 
@@ -191,19 +199,29 @@ async function executeApplicationCommand(
       );
       return;
     }
+    // チャンネル取得と送信で初回応答の期限 (約3秒) を切らないよう、認可後に先に defer する
+    await interaction.deferReply({ flags: EPHEMERAL_FLAG });
     const channelId = config.panelChannelId ?? interaction.channelId;
     const channel = channelId
       ? await context.client.channels.fetch(channelId).catch(() => null)
       : null;
     if (!channel?.isTextBased()) {
-      await replyEphemeral(
+      await editEphemeral(
         interaction,
         'パネル設置先チャンネルを利用できません。Studio設定とBot権限を確認してください。',
       );
       return;
     }
+    // Studio設定で他サーバーのチャンネルが指定されても投稿しないよう、ギルド一致を必須にする
+    if (channel.guildId !== interaction.guildId) {
+      await editEphemeral(
+        interaction,
+        'パネル設置先チャンネルがこのサーバーのチャンネルではありません。Studio設定を確認してください。',
+      );
+      return;
+    }
     await channel.send(buildMemberApplicationsPanelMessage(config));
-    await replyEphemeral(interaction, '申請パネルを設置しました。');
+    await editEphemeral(interaction, '申請パネルを設置しました。');
     return;
   }
   await replyEphemeral(interaction, '不明な申請操作です。');
@@ -320,4 +338,9 @@ async function replyEphemeral(
   content: string,
 ): Promise<void> {
   await interaction.reply({ content, flags: EPHEMERAL_FLAG, allowedMentions: { parse: [] } });
+}
+
+/** deferReply 済みの interaction への ephemeral 応答 (editReply 版) */
+async function editEphemeral(interaction: CommandInteraction, content: string): Promise<void> {
+  await interaction.editReply({ content, allowedMentions: { parse: [] } });
 }

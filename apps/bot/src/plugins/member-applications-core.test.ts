@@ -13,8 +13,10 @@ import {
   normalizeMemberApplicationsConfig,
   resolveMemberApplicationsApiConfig,
   MemberApplicationSubmissionGuard,
+  MEMBER_APPLICATIONS_MINECRAFT_PORTAL_URL,
   MEMBER_APPLICATIONS_NOT_REGISTERED_MESSAGE,
   MEMBER_APPLICATIONS_PORTAL_URL,
+  MINECRAFT_LINK_SUCCESS_MESSAGE,
   type MemberApplicationsApiResult,
 } from './member-applications-core.js';
 
@@ -146,6 +148,12 @@ describe('formatMemberApplicationApiError', () => {
     );
   });
 
+  it('pending 重複の文面には状態確認用に Minecraft ポータル URL が併記される', () => {
+    const message = formatMemberApplicationApiError(result(409, 'pending_request_exists'));
+    expect(message).toContain(MEMBER_APPLICATIONS_MINECRAFT_PORTAL_URL);
+    expect(message).toContain('/mc link');
+  });
+
   it('プロフィール未検出と接続不能を区別する', () => {
     expect(formatMemberApplicationApiError(result(404, 'minecraft_profile_not_found'))).toContain(
       '見つかりませんでした',
@@ -158,6 +166,14 @@ describe('formatMemberApplicationApiError', () => {
       'something_new',
     );
     expect(formatMemberApplicationApiError(result(503))).toContain('HTTP 503');
+  });
+});
+
+describe('MINECRAFT_LINK_SUCCESS_MESSAGE', () => {
+  it('状態確認用に Minecraft ポータル URL が併記され、/mc link は選択肢として残る', () => {
+    expect(MINECRAFT_LINK_SUCCESS_MESSAGE).toContain(MEMBER_APPLICATIONS_MINECRAFT_PORTAL_URL);
+    expect(MEMBER_APPLICATIONS_MINECRAFT_PORTAL_URL).toBe('https://member.ivrm.jp/minecraft');
+    expect(MINECRAFT_LINK_SUCCESS_MESSAGE).toContain('/mc link');
   });
 });
 

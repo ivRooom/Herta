@@ -50,6 +50,89 @@ describe('buildMemberApplicationsPanelMessage', () => {
   });
 });
 
+describe('/application panel コマンド', () => {
+  const PANEL_CHANNEL_ID = '123456789012345678';
+
+  function createPanelHarness(
+    channelGuildId: string | null,
+    options: { textBased?: boolean } = {},
+  ) {
+    const sent: unknown[] = [];
+    const replies: Array<Record<string, unknown>> = [];
+    const defers: Array<Record<string, unknown>> = [];
+    const edits: Array<Record<string, unknown>> = [];
+    const channel = {
+      id: PANEL_CHANNEL_ID,
+      guildId: channelGuildId,
+      isTextBased: () => options.textBased ?? true,
+      send: async (message: unknown) => {
+        sent.push(message);
+        return { id: 'panel-message-1' };
+      },
+    };
+    const context = {
+      config: { panelChannelId: PANEL_CHANNEL_ID },
+      client: { channels: { fetch: async () => channel } },
+      logger: { warn: () => undefined, info: () => undefined, error: () => undefined },
+    };
+    const interaction = {
+      guildId: 'guild-1',
+      channelId: '999999999999999999',
+      user: { id: 'user-1', username: 'tester' },
+      memberPermissions: { has: () => true },
+      member: { roles: { cache: { has: () => false } } },
+      options: { getSubcommand: () => 'panel' },
+      reply: async (message: Record<string, unknown>) => {
+        replies.push(message);
+      },
+      deferReply: async (message: Record<string, unknown>) => {
+        defers.push(message);
+      },
+      editReply: async (message: Record<string, unknown>) => {
+        edits.push(message);
+      },
+      showModal: async () => undefined,
+    };
+    return { sent, replies, defers, edits, context, interaction };
+  }
+
+  async function executePanel(harness: ReturnType<typeof createPanelHarness>): Promise<void> {
+    const commands = memberApplicationsPlugin.provideCommands?.(harness.context as never) ?? [];
+    await commands[0]!.execute(harness.interaction as never);
+  }
+
+  it('ギルドが一致すれば defer 後にパネルを送信し、editReply で完了を返す', async () => {
+    const harness = createPanelHarness('guild-1');
+    await executePanel(harness);
+    expect(harness.sent).toHaveLength(1);
+    expect(harness.defers).toEqual([{ flags: 64 }]);
+    expect(harness.replies).toHaveLength(0);
+    expect(harness.edits).toEqual([
+      { content: '申請パネルを設置しました。', allowedMentions: { parse: [] } },
+    ]);
+  });
+
+  it('ギルドが不一致ならパネルを送信せず、editReply でエラーを返す', async () => {
+    const harness = createPanelHarness('other-guild');
+    await executePanel(harness);
+    expect(harness.sent).toHaveLength(0);
+    expect(harness.defers).toEqual([{ flags: 64 }]);
+    expect(harness.replies).toHaveLength(0);
+    expect(harness.edits).toHaveLength(1);
+    expect(String(harness.edits[0]?.['content'])).toContain(
+      'このサーバーのチャンネルではありません',
+    );
+  });
+
+  it('テキストチャンネルでなければ送信せず、editReply でエラーを返す', async () => {
+    const harness = createPanelHarness('guild-1', { textBased: false });
+    await executePanel(harness);
+    expect(harness.sent).toHaveLength(0);
+    expect(harness.edits).toHaveLength(1);
+    expect(String(harness.edits[0]?.['content'])).toContain('利用できません');
+  });
+});
+
 describe('buildMinecraftLinkModal', () => {
   it('customId が modal:minecraft-link で、ユーザー名1欄 (3〜16文字) のモーダルになる', () => {
     const json = buildMinecraftLinkModal().toJSON();
