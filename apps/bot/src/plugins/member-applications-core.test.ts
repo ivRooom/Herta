@@ -4,9 +4,11 @@ import {
   buildDailyQuizSubmissionFields,
   buildMemberApplicationsApiRequest,
   buildMemberApplicationsPanelEmbed,
+  buildProfileSubmissionFields,
   callMemberApplicationsSubmitApi,
   formatMemberApplicationApiError,
   formatMemberApplicationSubmitApiError,
+  formatProfileApiError,
   formatTodayHistoryApiError,
   isMemberApplicationKind,
   isTodayHistoryDuplicateResult,
@@ -17,6 +19,7 @@ import {
   memberApplicationSubmissionKey,
   normalizeMemberApplicationsConfig,
   parseSubmitBotDailyQuizEnabled,
+  parseSubmitBotProfileEnabled,
   parseTodayHistoryDateInput,
   resolveMemberApplicationsApiConfig,
   resolveMemberApplicationsSubmitApiConfig,
@@ -26,6 +29,10 @@ import {
   MEMBER_APPLICATIONS_NOT_REGISTERED_MESSAGE,
   MEMBER_APPLICATIONS_PORTAL_URL,
   MINECRAFT_LINK_SUCCESS_MESSAGE,
+  PROFILE_NOT_ENABLED_MESSAGE,
+  PROFILE_OPTIONAL_FIELDS_NOTICE,
+  PROFILE_SUBMIT_PATH,
+  PROFILE_UNAVAILABLE_MESSAGE,
   TODAY_HISTORY_SUBMIT_PATH,
   TODAY_HISTORY_UNAVAILABLE_MESSAGE,
   type MemberApplicationsApiResult,
@@ -573,5 +580,160 @@ describe('formatTodayHistoryApiError', () => {
       isTodayHistoryDuplicateResult({ ok: true, status: 200, data: { duplicate: true } }),
     ).toBe(true);
     expect(isTodayHistoryDuplicateResult({ ok: true, status: 201, data: {} })).toBe(false);
+  });
+});
+
+describe('プロフィール申請 (S4)', () => {
+  it('種別として認識され、ラベルが返る', () => {
+    expect(isMemberApplicationKind('profile')).toBe(true);
+    expect(memberApplicationKindLabel('profile')).toBe('プロフィール申請');
+  });
+
+  it('既定では無効 (opt-in) で、profileEnabled=true で有効になる', () => {
+    expect(normalizeMemberApplicationsConfig({}).enabledKinds).not.toContain('profile');
+    expect(normalizeMemberApplicationsConfig({ profileEnabled: true }).enabledKinds).toEqual([
+      'minecraft-link',
+      'daily-quiz',
+      'profile',
+    ]);
+    expect(normalizeMemberApplicationsConfig({ profileEnabled: false }).enabledKinds).not.toContain(
+      'profile',
+    );
+  });
+
+  it('パネル Embed にプロフィール申請のフィールドと Web 追記案内が並ぶ', () => {
+    const embed = buildMemberApplicationsPanelEmbed(
+      normalizeMemberApplicationsConfig({ profileEnabled: true }),
+    );
+    const profile = (embed.fields ?? []).find((field) => field.name === 'プロフィール申請');
+    expect(profile).toBeDefined();
+    expect(profile!.value).toContain('Web ポータルで追記できます');
+    const names = (embed.fields ?? []).map((field) => field.name);
+    expect(names[names.length - 1]).toBe('ポータル未登録の方');
+  });
+});
+
+describe('parseSubmitBotProfileEnabled', () => {
+  it('account 応答の submissions.profile を読む', () => {
+    expect(parseSubmitBotProfileEnabled({ registered: true, submissions: { profile: true } })).toBe(
+      true,
+    );
+    expect(
+      parseSubmitBotProfileEnabled({ registered: true, submissions: { profile: false } }),
+    ).toBe(false);
+  });
+
+  it('形が不明なら null', () => {
+    expect(parseSubmitBotProfileEnabled(null)).toBeNull();
+    expect(parseSubmitBotProfileEnabled({ registered: false })).toBeNull();
+    expect(parseSubmitBotProfileEnabled({ registered: true, submissions: {} })).toBeNull();
+    expect(
+      parseSubmitBotProfileEnabled({ registered: true, submissions: { dailyQuiz: true } }),
+    ).toBeNull();
+  });
+});
+
+describe('buildProfileSubmissionFields', () => {
+  const base = {
+    displayName: 'テスト太郎',
+    slug: 'test-taro',
+    birthday: '2000-01-01',
+    favoriteGame: '原神',
+    shortBio: 'よろしくお願いします。',
+  };
+
+  it('必須5欄を下書き形へ変換する (前後空白は除去)', () => {
+    expect(buildProfileSubmissionFields({ ...base, displayName: ' テスト太郎 ' })).toEqual({
+      ok: true,
+      fields: base,
+    });
+  });
+
+  it('slug は Web と同じく小文字化して送る', () => {
+    const built = buildProfileSubmissionFields({ ...base, slug: 'Test-Taro' });
+    expect(built).toMatchObject({ ok: true, fields: { slug: 'test-taro' } });
+  });
+
+  it('slug の形式不正 (短すぎ・連続ハイフン・記号) は項目名付きで弾く', () => {
+    for (const slug of ['ab', 'a--b', '-abc', 'abc-', 'a_b', 'a'.repeat(41)]) {
+      const built = buildProfileSubmissionFields({ ...base, slug });
+      expect(built.ok).toBe(false);
+      if (!built.ok) expect(built.error).toContain('slug');
+    }
+  });
+
+  it('誕生日は形式違い・実在しない日付・未来日を弾く', () => {
+    for (const birthday of ['2000/01/01', '2000-1-1', '2001-02-29', '2999-01-01', '']) {
+      const built = buildProfileSubmissionFields({ ...base, birthday });
+      expect(built.ok).toBe(false);
+      if (!built.ok) expect(built.error).toContain('誕生日');
+    }
+    expect(buildProfileSubmissionFields({ ...base, birthday: '2000-02-29' }).ok).toBe(true);
+  });
+
+  it('空欄は項目名付きで弾く', () => {
+    const noName = buildProfileSubmissionFields({ ...base, displayName: ' ' });
+    expect(noName.ok).toBe(false);
+    if (!noName.ok) expect(noName.error).toContain('表示名');
+    const noGame = buildProfileSubmissionFields({ ...base, favoriteGame: '' });
+    expect(noGame.ok).toBe(false);
+    if (!noGame.ok) expect(noGame.error).toContain('好きなゲーム');
+    const noBio = buildProfileSubmissionFields({ ...base, shortBio: '' });
+    expect(noBio.ok).toBe(false);
+    if (!noBio.ok) expect(noBio.error).toContain('自己紹介');
+  });
+});
+
+describe('formatProfileApiError', () => {
+  const result = (
+    status: number,
+    code?: string,
+    extra?: Record<string, unknown>,
+  ): MemberApplicationsApiResult => ({
+    ok: false,
+    status,
+    data: { ...(code ? { code } : {}), ...extra },
+  });
+
+  it('user_not_registered は他種別と同じ誘導文になる', () => {
+    expect(formatProfileApiError(result(404, 'user_not_registered'))).toBe(
+      MEMBER_APPLICATIONS_NOT_REGISTERED_MESSAGE,
+    );
+  });
+
+  it('submissions_not_enabled / profile_unavailable はそれぞれの文面になる', () => {
+    expect(formatProfileApiError(result(503, 'submissions_not_enabled'))).toBe(
+      PROFILE_NOT_ENABLED_MESSAGE,
+    );
+    expect(formatProfileApiError(result(503, 'profile_unavailable'))).toBe(
+      PROFILE_UNAVAILABLE_MESSAGE,
+    );
+  });
+
+  it('invalid_profile は該当項目を日本語ラベルで明示する', () => {
+    const message = formatProfileApiError(
+      result(422, 'invalid_profile', {
+        details: {
+          errors: [
+            { field: 'slug', message: 'slug must be 3-40 lowercase letters...' },
+            { field: 'birthday', message: 'birthday must be a valid YYYY-MM-DD date...' },
+          ],
+        },
+      }),
+    );
+    expect(message).toContain('slug');
+    expect(message).toContain('誕生日');
+    expect(message).not.toContain('must be');
+  });
+
+  it('接続不能と未知コードを区別する', () => {
+    expect(formatProfileApiError(result(0))).toContain('接続できませんでした');
+    expect(formatProfileApiError(result(500, 'something_new'))).toContain('something_new');
+  });
+
+  it('提出パスと任意項目の案内文が想定どおりである', () => {
+    expect(PROFILE_SUBMIT_PATH).toBe('/submit/bot/profile');
+    expect(PROFILE_OPTIONAL_FIELDS_NOTICE).toContain('Web ポータルで追記できます');
+    expect(PROFILE_OPTIONAL_FIELDS_NOTICE).toContain(MEMBER_APPLICATIONS_PORTAL_URL);
   });
 });
