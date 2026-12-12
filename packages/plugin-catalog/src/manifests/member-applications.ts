@@ -59,8 +59,20 @@ export const memberApplicationsManifest: PluginManifest = {
         default: true,
         'x-herta-ui': { section: '申請種別' },
       },
+      todayHistoryEnabled: {
+        type: 'boolean',
+        title: '申請種別「今日は何の日を投稿」を有効化する',
+        default: false,
+        'x-herta-ui': { section: '申請種別' },
+      },
     },
-    required: ['enabled', 'panelChannelId', 'staffRoleIds', 'minecraftLinkEnabled'],
+    required: [
+      'enabled',
+      'panelChannelId',
+      'staffRoleIds',
+      'minecraftLinkEnabled',
+      'todayHistoryEnabled',
+    ],
   },
   events: ['interactionCreate'],
   commands: [

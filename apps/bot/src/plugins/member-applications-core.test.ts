@@ -1,22 +1,29 @@
 import { createHmac } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildMemberApplicationsApiRequest,
   buildMemberApplicationsPanelEmbed,
+  callMemberApplicationsSubmitApi,
   formatMemberApplicationApiError,
+  formatTodayHistoryApiError,
   isMemberApplicationKind,
+  isTodayHistoryDuplicateResult,
   isUserNotRegisteredResult,
   isValidMinecraftUsername,
   memberApplicationApiErrorCode,
   memberApplicationKindLabel,
   memberApplicationSubmissionKey,
   normalizeMemberApplicationsConfig,
+  parseTodayHistoryDateInput,
   resolveMemberApplicationsApiConfig,
+  resolveMemberApplicationsSubmitApiConfig,
   MemberApplicationSubmissionGuard,
   MEMBER_APPLICATIONS_MINECRAFT_PORTAL_URL,
   MEMBER_APPLICATIONS_NOT_REGISTERED_MESSAGE,
   MEMBER_APPLICATIONS_PORTAL_URL,
   MINECRAFT_LINK_SUCCESS_MESSAGE,
+  TODAY_HISTORY_SUBMIT_PATH,
+  TODAY_HISTORY_UNAVAILABLE_MESSAGE,
   type MemberApplicationsApiResult,
 } from './member-applications-core.js';
 
@@ -221,5 +228,179 @@ describe('isMemberApplicationKind / memberApplicationKindLabel', () => {
     expect(isMemberApplicationKind('daily-quiz')).toBe(false);
     expect(isMemberApplicationKind(undefined)).toBe(false);
     expect(memberApplicationKindLabel('minecraft-link')).toBe('Minecraft連携申請');
+  });
+});
+
+describe('今日は何の日 (S3)', () => {
+  it('種別として認識され、ラベルが返る', () => {
+    expect(isMemberApplicationKind('today-history')).toBe(true);
+    expect(memberApplicationKindLabel('today-history')).toBe('今日は何の日を投稿');
+  });
+
+  it('既定では無効 (opt-in) で、todayHistoryEnabled=true で有効になる', () => {
+    expect(normalizeMemberApplicationsConfig({}).enabledKinds).toEqual(['minecraft-link']);
+    expect(normalizeMemberApplicationsConfig({ todayHistoryEnabled: true }).enabledKinds).toEqual([
+      'minecraft-link',
+      'today-history',
+    ]);
+    expect(normalizeMemberApplicationsConfig({ todayHistoryEnabled: false }).enabledKinds).toEqual([
+      'minecraft-link',
+    ]);
+  });
+
+  it('パネル Embed に今日は何の日のフィールドが並ぶ', () => {
+    const embed = buildMemberApplicationsPanelEmbed(
+      normalizeMemberApplicationsConfig({ todayHistoryEnabled: true }),
+    );
+    const names = (embed.fields ?? []).map((field) => field.name);
+    expect(names).toContain('今日は何の日を投稿');
+    expect(names[names.length - 1]).toBe('ポータル未登録の方');
+  });
+});
+
+describe('resolveMemberApplicationsSubmitApiConfig', () => {
+  it('URL と Submit 用シークレットが揃えば返す', () => {
+    expect(
+      resolveMemberApplicationsSubmitApiConfig({
+        IVRM_WEB_API_BASE_URL: 'https://api.example.test/',
+        HERTA_SUBMIT_BOT_SECRET: 'submit-secret',
+      }),
+    ).toEqual({ apiBaseUrl: 'https://api.example.test', secret: 'submit-secret' });
+  });
+
+  it('Minecraft 系のシークレットでは代替できない (系統別シークレット)', () => {
+    expect(
+      resolveMemberApplicationsSubmitApiConfig({
+        IVRM_WEB_API_BASE_URL: 'https://api.example.test',
+        HERTA_MINECRAFT_SYNC_SECRET: 'mc-secret',
+      }),
+    ).toBeNull();
+    expect(resolveMemberApplicationsSubmitApiConfig({})).toBeNull();
+  });
+});
+
+describe('parseTodayHistoryDateInput', () => {
+  it('MM-DD は毎年 (annual) として解釈する', () => {
+    expect(parseTodayHistoryDateInput('12-25')).toEqual({
+      recurrence: 'annual',
+      monthDay: '12-25',
+      exactDate: null,
+    });
+    expect(parseTodayHistoryDateInput(' 02-29 ')).toEqual({
+      recurrence: 'annual',
+      monthDay: '02-29',
+      exactDate: null,
+    });
+  });
+
+  it('YYYY-MM-DD は単発 (once) として解釈する', () => {
+    expect(parseTodayHistoryDateInput('2026-12-25')).toEqual({
+      recurrence: 'once',
+      monthDay: null,
+      exactDate: '2026-12-25',
+    });
+    expect(parseTodayHistoryDateInput('2024-02-29')).toEqual({
+      recurrence: 'once',
+      monthDay: null,
+      exactDate: '2024-02-29',
+    });
+  });
+
+  it('形式違いと実在しない日付は null', () => {
+    expect(parseTodayHistoryDateInput('')).toBeNull();
+    expect(parseTodayHistoryDateInput('12/25')).toBeNull();
+    expect(parseTodayHistoryDateInput('2026-1-5')).toBeNull();
+    expect(parseTodayHistoryDateInput('13-01')).toBeNull();
+    expect(parseTodayHistoryDateInput('02-30')).toBeNull();
+    expect(parseTodayHistoryDateInput('2026-02-29')).toBeNull();
+    expect(parseTodayHistoryDateInput('2026-13-01')).toBeNull();
+  });
+});
+
+describe('callMemberApplicationsSubmitApi', () => {
+  it('指定した eventId がヘッダと署名に使われる (API 側の冪等キー)', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 201,
+      json: async () => ({ status: 'ok' }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const result = await callMemberApplicationsSubmitApi(
+        apiConfig,
+        TODAY_HISTORY_SUBMIT_PATH,
+        { discordUserId: '111', guildId: '222', entry: { title: 't' } },
+        { eventId: 'mapp-th-interaction-1' },
+      );
+      expect(result.ok).toBe(true);
+      const [url, init] = fetchMock.mock.calls[0] as unknown as [
+        string,
+        { headers: Record<string, string>; body: string },
+      ];
+      expect(url).toBe('https://api.example.test/submit/bot/today-history');
+      expect(init.headers['X-IVRM-Event-Id']).toBe('mapp-th-interaction-1');
+      const expected = createHmac('sha256', 'test-secret')
+        .update(
+          `${init.headers['X-IVRM-Timestamp']}.mapp-th-interaction-1.POST./submit/bot/today-history.${init.body}`,
+        )
+        .digest('hex');
+      expect(init.headers['X-IVRM-Signature']).toBe(expected);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('formatTodayHistoryApiError', () => {
+  const result = (
+    status: number,
+    code?: string,
+    extra?: Record<string, unknown>,
+  ): MemberApplicationsApiResult => ({
+    ok: false,
+    status,
+    data: { ...(code ? { code } : {}), ...extra },
+  });
+
+  it('user_not_registered は WL と同じ誘導文になる', () => {
+    expect(formatTodayHistoryApiError(result(404, 'user_not_registered'))).toBe(
+      MEMBER_APPLICATIONS_NOT_REGISTERED_MESSAGE,
+    );
+  });
+
+  it('today_history_unavailable は設定待ちの文面になる', () => {
+    expect(formatTodayHistoryApiError(result(503, 'today_history_unavailable'))).toBe(
+      TODAY_HISTORY_UNAVAILABLE_MESSAGE,
+    );
+  });
+
+  it('invalid_entry は該当項目を日本語ラベルで明示する', () => {
+    const message = formatTodayHistoryApiError(
+      result(422, 'invalid_entry', {
+        details: {
+          errors: [
+            { field: 'sourceUrl', message: 'Source URL must be a valid https URL.' },
+            { field: 'monthDay', message: 'Annual entries need a valid MM-DD monthDay.' },
+          ],
+        },
+      }),
+    );
+    expect(message).toContain('出典URL');
+    expect(message).toContain('日付');
+    expect(message).not.toContain('Source URL must be');
+  });
+
+  it('競合と接続不能を区別する', () => {
+    expect(formatTodayHistoryApiError(result(409, 'today_history_transition_conflict'))).toContain(
+      '処理中です',
+    );
+    expect(formatTodayHistoryApiError(result(0))).toContain('接続できませんでした');
+  });
+
+  it('duplicate フラグを検出できる', () => {
+    expect(
+      isTodayHistoryDuplicateResult({ ok: true, status: 200, data: { duplicate: true } }),
+    ).toBe(true);
+    expect(isTodayHistoryDuplicateResult({ ok: true, status: 201, data: {} })).toBe(false);
   });
 });
