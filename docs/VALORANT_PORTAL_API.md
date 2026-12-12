@@ -251,6 +251,59 @@ Embed で投稿する (ivrm-web #2453)。抽選の実行・記録・本人の
   した場合は Embed のみで投稿を成功させる (fail-soft で、投稿
   可否の判定には影響しない)。
 
+## エンドポイント (S5b-1: 新春ストーリーまとめ投稿)
+
+新春ストーリー 2027 のまとめ画像を、ivrm-web の Admin 投稿操作を
+起点に固定チャンネルへ投稿する (ivrm-web #2627)。同じリスナーへ
+相乗りするが、prefix・秘密・フラグは S6 と分離する。投稿文と
+画像は ivrm-web 側で生成・確定し、Herta 側は検証と投稿だけを
+行う (Admin プレビューとの同一性は sha256 照合で担保する)。
+
+| env                             | 役割                                                         |
+| ------------------------------- | ------------------------------------------------------------ |
+| `NEW_YEAR_SUMMARY_POST_ENABLED` | 有効化フラグ (既定 OFF)                                      |
+| `HERTA_NEW_YEAR_POST_SECRET`    | 用途専用の HMAC 秘密。S6 の `HERTA_PORTAL_API_SECRET` とは分ける |
+| `IVRM_INTEGRATION_GUILD_ID`     | 対象 Guild (S6 と同じ env)                                   |
+
+- フラグ OFF または秘密未設定のときはルート自体を配線せず、
+  `/portal/new-year` 配下は一律 404 (fail-closed)。署名は S6 と
+  同じ HMAC 方式だが検証は専用秘密で行い、S6 の秘密では通らない。
+- body 上限は当該ルートのみ 8MB (S6 の 8KB は変更しない)。
+  nginx 側も `location ^~ /portal/new-year/` で
+  `client_max_body_size 9m` を設定する。
+
+| エンドポイント                          | 内容                                                                                          |
+| --------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `POST /portal/new-year/summary/post`    | まとめ投稿。body: `actorDiscordUserId`、`channelId`、`year`、`idempotencyKey`、`content`、`images` (下記) |
+
+- `channelId` は固定値 `1042846508309020782` と一致しなければ
+  `400 invalid_request` (任意チャンネルへは送れない)。
+- `content` は投稿文 (ヘルタの一言 + ボード URL を ivrm-web 側で
+  組み立て済み) で、空でなく最大 2,000 字。送信は
+  `allowedMentions: { parse: [] }` 固定でメンションは飛ばさない。
+- `images` は 1〜10 件で、構成は `cover` (先頭・1 枚) → `board`
+  (ページ 1..n 昇順) → `picks` (末尾・1 枚) の順序が必須。
+  各要素は `{ kind, page, filename, pngBase64, sha256 }` で、
+  PNG であることと sha256 が実バイト列と一致することを検証し、
+  不一致は `400 image_checksum_mismatch` で拒否する。
+- `idempotencyKey` は `new-year-summary:{year}:{sha256}` の形が
+  必須で、末尾の sha256 は画像 sha256 を順序どおり連結したものの
+  sha256 と一致しなければならない (内容が変われば別キー = 別
+  投稿として扱える)。
+- 投稿時は対象チャンネルを再検証し、Guild 外・テキストでない
+  場合は `404 channel_not_found`、Bot が閲覧・投稿・埋め込み・
+  **添付**できない場合は `403 channel_not_postable` で
+  fail-closed に倒す (画像が本体のため、縛りガチャのような
+  添付なしの fail-soft は採用しない)。送信そのものの失敗は
+  `503 unavailable` で、冪等キーへは記録しない。
+- 二重投稿防止は冪等キーのみ。Bot プロセスのメモリに actor 単位
+  で名前空間化して保持 (TTL 7 日) し、再送には投稿せず
+  `{ status: "ok", channelId, messageId, alreadyPosted: true }`
+  を返す。永続化はしない (Bot 再起動で保持は消えるため、投稿後
+  の再押下禁止は運用手順で担保する)。
+- 成功応答は `{ status: "ok", channelId, messageId }`。
+  投稿は Admin のボタン操作起点のみで、自動投稿の経路はない。
+
 ## 統計の定義とドリフト防止
 
 - 集計の定義の正本は Studio の `apps/studio/src/lib/valorant-stats.ts`
@@ -276,6 +329,8 @@ Embed で投稿する (ivrm-web #2453)。抽選の実行・記録・本人の
 | `apps/bot/src/plugins/valorant-portal-werewolf.ts`   | 人狼操作系の実体 (S4 サービス委譲 + view 組立 + 遅延締切) |
 | `apps/bot/src/plugins/valorant-portal-troll.ts`      | 縛りガチャ結果の投稿の実体 (Embed 組立 + 冪等キー保持)    |
 | `apps/bot/src/plugins/valorant-troll-card.ts`        | 縛りガチャ結果カード画像の生成 (sharp + SVG、S9-4)        |
+| `apps/bot/src/plugins/new-year-portal-api.ts`        | 新春まとめ投稿の設定・入力検証・ハンドラ (S5b-1)          |
+| `apps/bot/src/plugins/new-year-summary-post.ts`      | 新春まとめ投稿の実体 (チャンネル検証 + 冪等キー保持)      |
 | `apps/bot/src/plugins/valorant-portal-server.ts`     | node:http リスナー (fail-soft 起動)                       |
 | `apps/bot/src/plugins/valorant-stats.ts`             | `aggregateValorantStats` の Bot 側移植                    |
 | `apps/bot/src/bot.ts`                                | Guild メンバー/チャンネル/表示名の解決メソッド            |
