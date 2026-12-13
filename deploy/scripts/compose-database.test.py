@@ -84,6 +84,8 @@ with tempfile.TemporaryDirectory(prefix='herta-compose-') as temp:
     assert local['services']['bot']['environment'].pop('HERTA_DECO_BOT_SECRET') == values.get('HERTA_DECO_BOT_SECRET', '')
     # Valorant troll gacha bot API secret is not a database topology change.
     assert local['services']['bot']['environment'].pop('HERTA_TROLL_BOT_SECRET') == values.get('HERTA_TROLL_BOT_SECRET', '')
+    # Submit bot API secret (member-applications) is not a database topology change.
+    assert local['services']['bot']['environment'].pop('HERTA_SUBMIT_BOT_SECRET') == values.get('HERTA_SUBMIT_BOT_SECRET', '')
     # Valorant portal API settings (S6) are not a database topology change.
     # The listener stays off by default; only an explicit env-file value
     # enables it. The listen host is fixed to 0.0.0.0 so nginx on the
