@@ -593,6 +593,27 @@ model CommunityGameActivityDaily {
   @@map("community_game_activity_daily")
 }
 
+// CommunityGameActivityDailyと同じ設計(sparse)で、JSTの時間帯(hour 0〜23)
+// の次元を足した内訳 (#1139)。セッション終了時の按分は従来の日次集計では
+// 日付境界でしか割られず日内分布が残らなかったため、時間帯別の傾向
+// (community-game-stats 契約v11のhourSeconds)はこのテーブルから供給する。
+// 書き手はfinishGameSessionのみで、日次側と同一トランザクションで加算
+// されるため合計は日次と一致する。収集開始前の期間は行が無く遡及できない。
+model CommunityGameActivityHourlyDaily {
+  guildId       String   @map("guild_id")
+  userId        String   @map("user_id")
+  activityName  String   @map("activity_name") @db.VarChar(128)
+  applicationId String   @default("") @map("application_id")
+  activityDate  DateTime @map("activity_date") @db.Date
+  hour          Int      @db.SmallInt
+  value         BigInt   @default(0)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@id([guildId, userId, activityName, applicationId, activityDate, hour])
+  @@index([guildId, userId, activityDate])
+  @@map("community_game_activity_hourly_daily")
+}
+
 // guildの現在メンバー(在籍スナップショット)。BotがGuildMemberAdd/Removeの
 // イベント駆動更新と、起動時・日次のフル同期(guild.members.fetchの結果での
 // 全量置換)で維持する。read API(community-game-stats)がランキング系から

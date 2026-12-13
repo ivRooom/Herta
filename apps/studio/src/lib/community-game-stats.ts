@@ -48,12 +48,18 @@ export type CommunityGameStatsMode = 'overview' | 'user' | 'game' | 'channel';
  * profiles (display name / avatar) of the discordUserIds
  * appearing in the response, read from the
  * community_member_profiles snapshot the bot maintains
- * (#1111).
+ * (#1111); 11 returns the v10 responses with an
+ * `hourSeconds` array (24 entries, JST hour of day) added
+ * to the user mode's insights, read from the
+ * community_game_activity_hourly_daily rollup the bot
+ * accumulates alongside the daily one (#1139). The hourly
+ * rollup only exists from the day the collecting bot
+ * landed, so older ranges answer with zeroes.
  * Signing is unchanged across versions
  * (the v1 purpose string stays the key-derivation domain
  * separator).
  */
-export type CommunityGameStatsVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
+export type CommunityGameStatsVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
 export interface CommunityGameStatsInput {
   guildId: string;
   from: string;
@@ -631,6 +637,16 @@ export interface CommunityInsightsUser {
   dailySeries: CommunityGameDailyPoint[];
   weekdaySeconds: number[];
 }
+/**
+ * v11 user insights (#1139): the v3 user insights plus the
+ * play seconds per JST hour of day (24 entries, index =
+ * hour), read from community_game_activity_hourly_daily.
+ * Only version 11 user responses carry the field; v10 and
+ * below keep the exact v3 shape.
+ */
+export interface CommunityInsightsUserV11 extends CommunityInsightsUser {
+  hourSeconds: number[];
+}
 export interface CommunityGameDetail {
   name: string;
   totalSeconds: number;
@@ -754,6 +770,37 @@ export function buildCommunityWeekdaySeconds(
     if (seen.has(row.isoDow)) throw new Error('InvalidCommunityWeekday');
     seen.add(row.isoDow);
     seconds[row.isoDow - 1] = row.totalSeconds;
+  }
+  return seconds;
+}
+export function projectCommunityHourSecondsRow(row: { hour: unknown; totalSeconds: unknown }): {
+  hour: number;
+  totalSeconds: number;
+} {
+  if (
+    typeof row.hour !== 'number' ||
+    !Number.isSafeInteger(row.hour) ||
+    row.hour < 0 ||
+    row.hour > 23
+  )
+    throw new Error('InvalidCommunityHour');
+  return { hour: row.hour, totalSeconds: toCommunityGameSeconds(row.totalSeconds) };
+}
+/**
+ * Zero-fills the 24-entry JST hour array from the grouped
+ * rows; a duplicated hour is a query bug, not data. The
+ * hourly rollup starts empty, so an all-zero answer is the
+ * normal shape for ranges before collection began (#1139).
+ */
+export function buildCommunityHourSeconds(
+  rows: Array<{ hour: number; totalSeconds: number }>,
+): number[] {
+  const seconds = new Array<number>(24).fill(0);
+  const seen = new Set<number>();
+  for (const row of rows) {
+    if (seen.has(row.hour)) throw new Error('InvalidCommunityHour');
+    seen.add(row.hour);
+    seconds[row.hour] = row.totalSeconds;
   }
   return seconds;
 }
@@ -1950,7 +1997,8 @@ export async function authorizeCommunityGameStatsRead(
     version !== 7 &&
     version !== 8 &&
     version !== 9 &&
-    version !== 10
+    version !== 10 &&
+    version !== 11
   )
     return fail(422, 'invalid_request');
   const mode = value.mode === undefined ? 'overview' : value.mode;
@@ -1975,8 +2023,9 @@ export async function authorizeCommunityGameStatsRead(
     // selectors must be present. v6 and v7 keep the v5
     // selectors and game shape unchanged; v8 adds only
     // the detail's iconUrl (#1095), v9 keeps the v8 shape,
-    // and v10 adds only the top-level memberProfiles
-    // section (#1111).
+    // v10 adds only the top-level memberProfiles section
+    // (#1111), and v11 keeps the game shape and adds only
+    // the user insights' hourSeconds (#1139).
     if (
       version !== 3 &&
       version !== 4 &&
@@ -1985,7 +2034,8 @@ export async function authorizeCommunityGameStatsRead(
       version !== 7 &&
       version !== 8 &&
       version !== 9 &&
-      version !== 10
+      version !== 10 &&
+      version !== 11
     )
       return fail(422, 'invalid_request');
     if (channelId !== null || channelMetric !== null) return fail(422, 'invalid_request');
@@ -2008,7 +2058,8 @@ export async function authorizeCommunityGameStatsRead(
         version !== 7 &&
         version !== 8 &&
         version !== 9 &&
-        version !== 10) ||
+        version !== 10 &&
+        version !== 11) ||
         typeof gameApplicationId !== 'string' ||
         !/^\d{17,20}$/.test(gameApplicationId))
     )
@@ -2020,7 +2071,8 @@ export async function authorizeCommunityGameStatsRead(
         version !== 7 &&
         version !== 8 &&
         version !== 9 &&
-        version !== 10) ||
+        version !== 10 &&
+        version !== 11) ||
         typeof gameKey !== 'string' ||
         !isCommunityGameKey(gameKey))
     )
@@ -2033,8 +2085,8 @@ export async function authorizeCommunityGameStatsRead(
     // selectors belong to the game mode only. v8 and v9
     // keep the mode unchanged (it carries no game identity);
     // v10 adds only the top-level memberProfiles section
-    // (#1111).
-    if (version !== 7 && version !== 8 && version !== 9 && version !== 10)
+    // (#1111), and v11 keeps the channel shape unchanged.
+    if (version !== 7 && version !== 8 && version !== 9 && version !== 10 && version !== 11)
       return fail(422, 'invalid_request');
     if (typeof channelId !== 'string' || !/^\d{17,20}$/.test(channelId))
       return fail(422, 'invalid_request');
