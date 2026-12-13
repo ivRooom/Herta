@@ -186,6 +186,7 @@ services:
       HERTA_REVIEW_BOT_SECRET: ${HERTA_REVIEW_BOT_SECRET:-}
       HERTA_DECO_BOT_SECRET: ${HERTA_DECO_BOT_SECRET:-}
       HERTA_TROLL_BOT_SECRET: ${HERTA_TROLL_BOT_SECRET:-}
+      HERTA_SUBMIT_BOT_SECRET: ${HERTA_SUBMIT_BOT_SECRET:-}
       # VALORANT ポータル API (S6)。既定OFF。有効化手順は docs/VALORANT_PORTAL_API.md。
       # HOSTはcomposeネットワーク内のnginxから到達するため0.0.0.0固定、
       # PORTはnginxの転送先 (bot:3100) と一致させるため3100固定とする
