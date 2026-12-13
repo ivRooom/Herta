@@ -164,6 +164,74 @@ describe('createNewYearSummaryPostOperations', () => {
     expect(sent).toHaveLength(1);
   });
 
+  it('sends only once when two calls with the same key overlap', async () => {
+    const { channel, sent } = createFakeChannel();
+    // チャンネル解決をゲートで止め、2件目の呼び出しが1件目の解決前に重なる状況を作る
+    let releaseFetch: () => void = () => undefined;
+    const fetchGate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    let fetchCalls = 0;
+    const client = {
+      guilds: {
+        cache: {
+          get: (guildId: string) =>
+            guildId === GUILD_ID
+              ? {
+                  id: GUILD_ID,
+                  members: { me: { id: '999999999999999999' } },
+                  channels: {
+                    fetch: async (channelId: string) => {
+                      fetchCalls += 1;
+                      await fetchGate;
+                      return channel.id === channelId ? channel : null;
+                    },
+                  },
+                }
+              : undefined,
+        },
+      },
+    };
+    const operations = createNewYearSummaryPostOperations({ client, guildId: GUILD_ID, logger });
+    const first = operations.postSummary(actor, postInput());
+    const second = operations.postSummary(actor, postInput());
+    releaseFetch();
+    const [firstOutcome, secondOutcome] = await Promise.all([first, second]);
+    expect(firstOutcome).toEqual({ status: 'ok', messageId: 'msg-1' });
+    expect(secondOutcome).toEqual({ status: 'ok', messageId: 'msg-1' });
+    expect(fetchCalls).toBe(1);
+    expect(sent).toHaveLength(1);
+    // 決着後は posted に残るため、逐次リトライは alreadyPosted で返る
+    const third = await operations.postSummary(actor, postInput());
+    expect(third).toEqual({ status: 'ok', messageId: 'msg-1', alreadyPosted: true });
+    expect(sent).toHaveLength(1);
+  });
+
+  it('keeps an overlapped failed send retryable', async () => {
+    let attempts = 0;
+    const { channel, sent } = createFakeChannel({
+      send: async (options) => {
+        attempts += 1;
+        if (attempts === 1) throw new Error('discord unavailable');
+        sent.push(options);
+        return { id: 'msg-after-retry' };
+      },
+    });
+    const operations = createOperations(channel);
+    const [firstOutcome, secondOutcome] = await Promise.all([
+      operations.postSummary(actor, postInput()),
+      operations.postSummary(actor, postInput()),
+    ]);
+    // 重なった2件は同じ試行を共有するため、送信試行は1回だけで両方とも失敗が返る
+    expect(firstOutcome).toEqual({ status: 'unavailable' });
+    expect(secondOutcome).toEqual({ status: 'unavailable' });
+    expect(attempts).toBe(1);
+    // 失敗は posted に残らず予約も外れるため、同じキーで再試行できる
+    const retry = await operations.postSummary(actor, postInput());
+    expect(retry).toEqual({ status: 'ok', messageId: 'msg-after-retry' });
+    expect(attempts).toBe(2);
+  });
+
   it('namespaces idempotency by actor', async () => {
     const { channel, sent } = createFakeChannel();
     const operations = createOperations(channel);

@@ -31,6 +31,11 @@ import type {
  *   操作が起点になる (投稿後の再押下禁止は運用手順で担保する)
  * - 送信そのものの失敗は記録せず、同じ冪等キーで再試行できる
  *   ようにする
+ * - 同じキーへの呼び出しが重なった場合は、最初の await (チャン
+ *   ネル解決) の前に in-flight の promise を予約し、重なった側は
+ *   それを共有する。予約がないと両方が posted を見逃して二重投稿
+ *   になる。予約は決着時に必ず外し、成功結果だけを posted に残す
+ *   ため、失敗した送信は重なりの有無にかかわらず再試行できる
  */
 
 export interface NewYearSummaryPostDeps {
@@ -81,6 +86,13 @@ export function createNewYearSummaryPostOperations(
   const now = deps.now ?? (() => Date.now());
   /** 冪等キーの保持。キーは actor 単位で名前空間化する */
   const posted = new Map<string, SummaryPostRecord>();
+  /**
+   * 処理中の冪等キーの予約。チャンネル解決 (最初の await) より前に
+   * 登録し、同じキーへの重なった呼び出しは同じ promise を共有する。
+   * 決着時に必ず削除し、成功結果は posted 側に残るため、失敗時は
+   * 予約が外れるだけで同じキーで再試行できる
+   */
+  const inFlight = new Map<string, Promise<NewYearSummaryPostOutcome>>();
 
   function sweepExpired(): void {
     const current = now();
@@ -129,6 +141,47 @@ export function createNewYearSummaryPostOperations(
     return { status: 'ok', channel };
   }
 
+  async function executePost(
+    storeKey: string,
+    input: NewYearSummaryPostInput,
+  ): Promise<NewYearSummaryPostOutcome> {
+    const resolved = await resolvePostableChannel(input.channelId);
+    if (resolved.status !== 'ok') return { status: resolved.status };
+    let messageId: string;
+    try {
+      const message = await resolved.channel.send({
+        content: input.content,
+        files: input.images.map(
+          (image) => new AttachmentBuilder(image.data, { name: image.filename }),
+        ),
+        // 名前表示のみでメンションは飛ばさない (確定判断)
+        allowedMentions: { parse: [] },
+      });
+      messageId = message.id;
+    } catch (error) {
+      // 送信失敗は冪等キーへ記録しない (同じキーで再試行できる)
+      deps.logger.warn(
+        {
+          guildId: deps.guildId,
+          channelId: input.channelId,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        },
+        '新春ストーリーまとめのDiscord投稿に失敗',
+      );
+      return { status: 'unavailable' };
+    }
+    posted.set(storeKey, {
+      messageId,
+      expiresAt: now() + NEW_YEAR_SUMMARY_POST_IDEMPOTENCY_TTL_MS,
+    });
+    while (posted.size > NEW_YEAR_SUMMARY_POST_IDEMPOTENCY_MAX_ENTRIES) {
+      const oldest = posted.keys().next().value;
+      if (oldest === undefined) break;
+      posted.delete(oldest);
+    }
+    return { status: 'ok', messageId };
+  }
+
   return {
     async postSummary(
       actor: ValorantPortalMemberInfo,
@@ -140,41 +193,21 @@ export function createNewYearSummaryPostOperations(
       if (existing) {
         return { status: 'ok', messageId: existing.messageId, alreadyPosted: true };
       }
-      const resolved = await resolvePostableChannel(input.channelId);
-      if (resolved.status !== 'ok') return { status: resolved.status };
-      let messageId: string;
+      // 重なった呼び出しは、先行側が予約した promise を共有して結果を待つ
+      const pending = inFlight.get(storeKey);
+      if (pending) return pending;
+      // 最初の await (executePost 内のチャンネル解決) の前に予約を登録する。
+      // ここから inFlight.set まで await を挟まないため、重なった呼び出しが
+      // 予約を見逃すことはない
+      const task = executePost(storeKey, input);
+      inFlight.set(storeKey, task);
       try {
-        const message = await resolved.channel.send({
-          content: input.content,
-          files: input.images.map(
-            (image) => new AttachmentBuilder(image.data, { name: image.filename }),
-          ),
-          // 名前表示のみでメンションは飛ばさない (確定判断)
-          allowedMentions: { parse: [] },
-        });
-        messageId = message.id;
-      } catch (error) {
-        // 送信失敗は冪等キーへ記録しない (同じキーで再試行できる)
-        deps.logger.warn(
-          {
-            guildId: deps.guildId,
-            channelId: input.channelId,
-            errorName: error instanceof Error ? error.name : 'UnknownError',
-          },
-          '新春ストーリーまとめのDiscord投稿に失敗',
-        );
-        return { status: 'unavailable' };
+        return await task;
+      } finally {
+        // 決着したら予約を外す。成功結果は posted に残り、失敗時は
+        // 予約が外れるだけで posted には書かれない (再試行可能)
+        if (inFlight.get(storeKey) === task) inFlight.delete(storeKey);
       }
-      posted.set(storeKey, {
-        messageId,
-        expiresAt: now() + NEW_YEAR_SUMMARY_POST_IDEMPOTENCY_TTL_MS,
-      });
-      while (posted.size > NEW_YEAR_SUMMARY_POST_IDEMPOTENCY_MAX_ENTRIES) {
-        const oldest = posted.keys().next().value;
-        if (oldest === undefined) break;
-        posted.delete(oldest);
-      }
-      return { status: 'ok', messageId };
     },
   };
 }
