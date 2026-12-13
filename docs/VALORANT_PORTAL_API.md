@@ -259,11 +259,11 @@ Embed で投稿する (ivrm-web #2453)。抽選の実行・記録・本人の
 画像は ivrm-web 側で生成・確定し、Herta 側は検証と投稿だけを
 行う (Admin プレビューとの同一性は sha256 照合で担保する)。
 
-| env                             | 役割                                                         |
-| ------------------------------- | ------------------------------------------------------------ |
-| `NEW_YEAR_SUMMARY_POST_ENABLED` | 有効化フラグ (既定 OFF)                                      |
+| env                             | 役割                                                             |
+| ------------------------------- | ---------------------------------------------------------------- |
+| `NEW_YEAR_SUMMARY_POST_ENABLED` | 有効化フラグ (既定 OFF)                                          |
 | `HERTA_NEW_YEAR_POST_SECRET`    | 用途専用の HMAC 秘密。S6 の `HERTA_PORTAL_API_SECRET` とは分ける |
-| `IVRM_INTEGRATION_GUILD_ID`     | 対象 Guild (S6 と同じ env)                                   |
+| `IVRM_INTEGRATION_GUILD_ID`     | 対象 Guild (S6 と同じ env)                                       |
 
 - フラグ OFF または秘密未設定のときはルート自体を配線せず、
   `/portal/new-year` 配下は一律 404 (fail-closed)。署名は S6 と
@@ -272,9 +272,9 @@ Embed で投稿する (ivrm-web #2453)。抽選の実行・記録・本人の
   nginx 側も `location ^~ /portal/new-year/` で
   `client_max_body_size 9m` を設定する。
 
-| エンドポイント                          | 内容                                                                                          |
-| --------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `POST /portal/new-year/summary/post`    | まとめ投稿。body: `actorDiscordUserId`、`channelId`、`year`、`idempotencyKey`、`content`、`images` (下記) |
+| エンドポイント                       | 内容                                                                                                      |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `POST /portal/new-year/summary/post` | まとめ投稿。body: `actorDiscordUserId`、`channelId`、`year`、`idempotencyKey`、`content`、`images` (下記) |
 
 - `channelId` は固定値 `1042846508309020782` と一致しなければ
   `400 invalid_request` (任意チャンネルへは送れない)。
