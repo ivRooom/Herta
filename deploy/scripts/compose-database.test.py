@@ -94,6 +94,12 @@ with tempfile.TemporaryDirectory(prefix='herta-compose-') as temp:
     assert local['services']['bot']['environment'].pop('HERTA_PORTAL_API_SECRET') == values.get('HERTA_PORTAL_API_SECRET', '')
     assert local['services']['bot']['environment'].pop('VALORANT_PORTAL_API_HOST') == '0.0.0.0'
     assert local['services']['bot']['environment'].pop('VALORANT_PORTAL_API_PORT') == '3100'
+    # New Year summary post settings (S5b) are not a database topology
+    # change. The route rides on the same listener but stays off by
+    # default; only an explicit env-file value enables it, and the
+    # dedicated secret stays empty unless the operator provides it.
+    assert local['services']['bot']['environment'].pop('NEW_YEAR_SUMMARY_POST_ENABLED') == 'false'
+    assert local['services']['bot']['environment'].pop('HERTA_NEW_YEAR_POST_SECRET') == values.get('HERTA_NEW_YEAR_POST_SECRET', '')
     # Release notification settings are not a database topology change.
     # The sender stays off by default; only an explicit env-file value enables it.
     assert local['services']['bot']['environment'].pop('HERTA_RELEASE_NOTIFY_ENABLED') == 'false'
