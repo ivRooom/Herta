@@ -7,6 +7,7 @@ import {
   authorizeCommunityGameStatsRead,
   buildCommunityChannelNameMap,
   buildCommunityMemberProfiles,
+  buildCommunityHourSeconds,
   buildCommunityLeaderboardGameCounts,
   buildCommunityLeaderboardGrowth,
   buildCommunityMatrix,
@@ -50,6 +51,7 @@ import {
   projectCommunityGameSourceRow,
   projectCommunityGameStatRow,
   projectCommunityGameUserSourceRow,
+  projectCommunityHourSecondsRow,
   projectCommunityInsightsTotalsRow,
   projectCommunityLeaderboardGrowthRow,
   projectCommunityLeaderboardPlayDaysRow,
@@ -267,8 +269,9 @@ test('read route casts every range bound to date (PG 42883 regression)', () => {
   // split, which names the range start twice more); v7 adds
   // the weekly champions read and the channel-mode reads
   // (totals, members, count, and the two viewer reads);
-  // v9 adds the online ranking reads (rows and count).
-  assert.equal(placeholders.length, 116);
+  // v9 adds the online ranking reads (rows and count);
+  // v11 adds the user insights hour read (from and to).
+  assert.equal(placeholders.length, 118);
   assert.equal(casted.length, placeholders.length);
 });
 test('read route casts every SUM(value) aggregate to bigint (PG numeric regression)', () => {
@@ -293,8 +296,9 @@ test('read route casts every SUM(value) aggregate to bigint (PG numeric regressi
   // the weekly champions read. 22 through v7; the two
   // overview insights totals reads coalesce instead
   // (pinned separately below, #1099), leaving 20; v9 adds
-  // the online ranking read, for 21.
-  assert.equal((route.match(/SUM\(value\)::bigint AS "totalSeconds"/g) ?? []).length, 21);
+  // the online ranking read, for 21; v11 adds the user
+  // insights hour read, for 22.
+  assert.equal((route.match(/SUM\(value\)::bigint AS "totalSeconds"/g) ?? []).length, 22);
   // v7 channel mode reads the channel total, the member
   // page and the viewer total through one metric-neutral
   // alias; the branch projects it into the metric's field.
@@ -737,6 +741,29 @@ test('weekday assembly is Monday-first and zero-fills missing days', () => {
     buildCommunityWeekdaySeconds([
       { isoDow: 3, totalSeconds: 1 },
       { isoDow: 3, totalSeconds: 2 },
+    ]),
+  );
+});
+test('hour assembly zero-fills the 24 JST hours and rejects bad rows (#1139)', () => {
+  const rows = [
+    projectCommunityHourSecondsRow({ hour: 0, totalSeconds: 1800n }),
+    projectCommunityHourSecondsRow({ hour: 21, totalSeconds: '3600' }),
+    projectCommunityHourSecondsRow({ hour: 23, totalSeconds: 60 }),
+  ];
+  const expected = new Array<number>(24).fill(0);
+  expected[0] = 1800;
+  expected[21] = 3600;
+  expected[23] = 60;
+  assert.deepEqual(buildCommunityHourSeconds(rows), expected);
+  // The hourly rollup starts empty, so no rows is the normal
+  // pre-collection shape and zero-fills instead of failing.
+  assert.deepEqual(buildCommunityHourSeconds([]), new Array<number>(24).fill(0));
+  assert.throws(() => projectCommunityHourSecondsRow({ hour: -1, totalSeconds: 1 }));
+  assert.throws(() => projectCommunityHourSecondsRow({ hour: 24, totalSeconds: 1 }));
+  assert.throws(() =>
+    buildCommunityHourSeconds([
+      { hour: 5, totalSeconds: 1 },
+      { hour: 5, totalSeconds: 2 },
     ]),
   );
 });
@@ -2050,7 +2077,7 @@ test('version 6 negotiates like v5 and keeps the id / key game selectors', async
     },
   );
   for (const value of [
-    { ...input, version: 11 },
+    { ...input, version: 12 },
     {
       ...input,
       mode: 'game',
@@ -2464,7 +2491,7 @@ test('version 7 negotiates like v6 and unlocks the channel mode', async () => {
     },
   );
   for (const value of [
-    { ...input, version: 11 },
+    { ...input, version: 12 },
     // The channel mode exists only in v7 and later.
     {
       ...input,
@@ -2825,7 +2852,7 @@ test('version 8 negotiates like v7 across every mode', async () => {
   );
   // A version beyond the contract is still rejected.
   const rejected = await authorizeCommunityGameStatsRead(
-    signed({ ...input, version: 11 }),
+    signed({ ...input, version: 12 }),
     environment,
   );
   assert.ok(rejected instanceof Response);
@@ -3099,7 +3126,7 @@ test('version 10 negotiates like v9 across every mode', async () => {
   );
   // A version beyond the contract is still rejected.
   const rejected = await authorizeCommunityGameStatsRead(
-    signed({ ...input, version: 11 }),
+    signed({ ...input, version: 12 }),
     environment,
   );
   assert.ok(rejected instanceof Response);
@@ -3278,8 +3305,165 @@ test('read route pins the v10 memberProfiles wiring (#1111)', () => {
   assert.ok(route.includes('buildCommunityMemberProfiles'));
   assert.ok(route.includes('collectCommunityDiscordUserIds'));
   assert.ok(route.includes("console.error('community_member_profiles_read_failed', error)"));
-  // The section is attached only when the request negotiated
-  // version 10, so v9 and below never carry the key.
-  assert.ok(route.includes('input.version === 10'));
+  // The section is attached when the request negotiated
+  // version 10 or above (v11 keeps it), so v9 and below
+  // never carry the key.
+  assert.ok(route.includes('input.version >= 10'));
   assert.ok(route.includes('memberProfiles: await readMemberProfiles(input.guildId, body)'));
+});
+test('version 11 negotiates like v10 across every mode', async () => {
+  assert.deepEqual(
+    await authorizeCommunityGameStatsRead(signed({ ...input, version: 11 }), environment),
+    {
+      ...input,
+      mode: 'overview',
+      discordUserId: null,
+      gameName: null,
+      gameApplicationId: null,
+      gameKey: null,
+      channelId: null,
+      channelMetric: null,
+      version: 11,
+    },
+  );
+  assert.deepEqual(
+    await authorizeCommunityGameStatsRead(
+      signed({ ...input, mode: 'user', discordUserId: '100000000000000002', version: 11 }),
+      environment,
+    ),
+    {
+      ...input,
+      mode: 'user',
+      discordUserId: '100000000000000002',
+      gameName: null,
+      gameApplicationId: null,
+      gameKey: null,
+      channelId: null,
+      channelMetric: null,
+      version: 11,
+    },
+  );
+  assert.deepEqual(
+    await authorizeCommunityGameStatsRead(
+      signed({ ...input, mode: 'game', gameKey: 'app:762434991303950386', version: 11 }),
+      environment,
+    ),
+    {
+      ...input,
+      mode: 'game',
+      discordUserId: null,
+      gameName: null,
+      gameApplicationId: null,
+      gameKey: 'app:762434991303950386',
+      channelId: null,
+      channelMetric: null,
+      version: 11,
+    },
+  );
+  assert.deepEqual(
+    await authorizeCommunityGameStatsRead(
+      signed({
+        ...input,
+        mode: 'channel',
+        channelId: '100000000000000090',
+        channelMetric: 'voice',
+        version: 11,
+      }),
+      environment,
+    ),
+    {
+      ...input,
+      mode: 'channel',
+      discordUserId: null,
+      gameName: null,
+      gameApplicationId: null,
+      gameKey: null,
+      channelId: '100000000000000090',
+      channelMetric: 'voice',
+      version: 11,
+    },
+  );
+  // A version beyond the contract is still rejected.
+  const rejected = await authorizeCommunityGameStatsRead(
+    signed({ ...input, version: 12 }),
+    environment,
+  );
+  assert.ok(rejected instanceof Response);
+  assert.equal(rejected.status, 422);
+});
+test('v11 contract JSON extends v10 without changing the v1–v10 shapes', () => {
+  const read = (name: string) =>
+    JSON.parse(
+      readFileSync(new URL(`../../../../contracts/ivrm/${name}`, import.meta.url), 'utf8'),
+    ) as {
+      $id: string;
+      description: string;
+      oneOf: Array<{ $ref: string }>;
+      $defs: Record<string, { required?: string[]; properties?: Record<string, unknown> }>;
+    };
+  const v10 = read('herta-community-game-stats-read.v10.json');
+  const v11 = read('herta-community-game-stats-read.v11.json');
+  assert.equal(v11.$id, 'https://ivrm.jp/contracts/herta-community-game-stats-read/v11');
+  assert.ok(v11.description.includes(COMMUNITY_GAME_STATS_PATH));
+  assert.ok(v11.description.includes(COMMUNITY_GAME_STATS_PURPOSE));
+  // Every v10 definition except the request is carried over
+  // unchanged in structure.
+  for (const name of Object.keys(v10.$defs).filter((key) => key !== 'request'))
+    assert.deepEqual(v11.$defs[name], v10.$defs[name]);
+  // The request only widens: the version enum gains 11.
+  assert.deepEqual(Object.keys(v11.$defs.request.properties ?? {}).sort(), [
+    ...Object.keys(v10.$defs.request.properties ?? {}),
+  ]);
+  assert.deepEqual(v11.$defs.request.required, v10.$defs.request.required);
+  assert.deepEqual(
+    (v11.$defs.request.properties?.version as { enum: number[] }).enum,
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+  );
+  // insightsUserV11 is the v10 user insights plus the
+  // required hourSeconds: exactly 24 non-negative integers.
+  assert.deepEqual(
+    Object.keys(v11.$defs.insightsUserV11.properties ?? {}).sort(),
+    [...Object.keys(v10.$defs.insightsUser.properties ?? {}), 'hourSeconds'].sort(),
+  );
+  assert.deepEqual(
+    [...(v11.$defs.insightsUserV11.required ?? [])].sort(),
+    [...(v10.$defs.insightsUser.required ?? []), 'hourSeconds'].sort(),
+  );
+  assert.deepEqual(v11.$defs.insightsUserV11.properties?.hourSeconds, {
+    items: { minimum: 0, type: 'integer' },
+    maxItems: 24,
+    minItems: 24,
+    type: 'array',
+  });
+  // Each V11 response is its V10 shape; only the user
+  // response's insights point at the V11 insights.
+  for (const name of ['overviewResponseV11', 'gameResponseV11', 'channelResponseV11'])
+    assert.deepEqual(v11.$defs[name], v10.$defs[name.replace('V11', 'V10')]);
+  const v10User = JSON.stringify(v10.$defs.userResponseV10);
+  const v11User = JSON.stringify(v11.$defs.userResponseV11);
+  assert.equal(v11User, v10User.replace('#/$defs/insightsUser', '#/$defs/insightsUserV11'));
+  assert.deepEqual(
+    v11.oneOf.map((entry) => entry.$ref),
+    [
+      ...v10.oneOf.map((entry) => entry.$ref),
+      '#/$defs/overviewResponseV11',
+      '#/$defs/userResponseV11',
+      '#/$defs/gameResponseV11',
+      '#/$defs/channelResponseV11',
+    ],
+  );
+});
+test('read route pins the v11 hourSeconds wiring (#1139)', () => {
+  const route = readFileSync(
+    new URL('../app/api/ivrm/community-game-stats/read/route.ts', import.meta.url),
+    'utf8',
+  );
+  // The hour distribution is read from the hourly rollup
+  // through the lib builders, grouped by hour.
+  assert.ok(route.includes('FROM community_game_activity_hourly_daily'));
+  assert.ok(route.includes('buildCommunityHourSeconds'));
+  assert.ok(route.includes('projectCommunityHourSecondsRow'));
+  // It is read only when the request negotiated version 11
+  // so v10 and below never carry the key.
+  assert.ok(route.includes('if (input.version >= 11)'));
 });

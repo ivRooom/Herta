@@ -13,6 +13,7 @@ import {
   buildCommunityMemberProfiles,
   buildCommunityMomentum,
   buildCommunityMomentumV5,
+  buildCommunityHourSeconds,
   buildCommunityUserGamesV5,
   buildCommunityWeekdaySeconds,
   buildCommunityWeeklyChampions,
@@ -49,6 +50,7 @@ import {
   projectCommunityGameSourceRow,
   projectCommunityGameStatRow,
   projectCommunityGameUserSourceRow,
+  projectCommunityHourSecondsRow,
   projectCommunityInsightsTotalsRow,
   projectCommunityLeaderboardGrowthRow,
   projectCommunityLeaderboardPlayDaysRow,
@@ -81,6 +83,7 @@ import {
   type CommunityInsightsOverview,
   type CommunityInsightsOverviewV5,
   type CommunityInsightsUser,
+  type CommunityInsightsUserV11,
   type CommunityLeaderboardsOverview,
   type CommunityMemberProfile,
   type CommunityUserGameItem,
@@ -605,11 +608,13 @@ async function readOverviewInsights(
  * v3 user insights (S5, #1041): play days inside the period,
  * streaks over the whole observed history up to the range
  * end (never ranked — V3), the daily series inside the
- * period, and the user's weekday distribution.
+ * period, and the user's weekday distribution. v11 adds
+ * the JST hour-of-day distribution (#1139) on top, read
+ * only for v11 requests so older versions never carry it.
  */
 async function readUserInsights(
   input: CommunityGameStatsInput,
-): Promise<CommunityInsightsUser | null> {
+): Promise<CommunityInsightsUser | CommunityInsightsUserV11 | null> {
   try {
     const userId = input.discordUserId as string;
     const dailyRows = await prisma.$queryRaw<
@@ -635,7 +640,7 @@ async function readUserInsights(
         AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
       GROUP BY EXTRACT(ISODOW FROM activity_date)`;
     const dailySeries = dailyRows.map((row) => projectCommunityGameDailyPointRow(row));
-    return {
+    const insights: CommunityInsightsUser = {
       playDays: dailySeries.length,
       ...summarizeCommunityPlayDates(dateRows.map((row) => toCommunityGameDateString(row.date))),
       dailySeries,
@@ -643,6 +648,27 @@ async function readUserInsights(
         weekdayRows.map((row) => projectCommunityWeekdaySecondsRow(row)),
       ),
     };
+    // v11 only (#1139): the JST hour-of-day distribution from
+    // the hourly rollup the bot accumulates alongside the
+    // daily one. The rollup only exists from the day the
+    // collecting bot landed, so earlier ranges legitimately
+    // answer with zeroes; a failed hourly read degrades the
+    // whole insights section like the other queries here.
+    if (input.version >= 11) {
+      const hourRows = await prisma.$queryRaw<Array<{ hour: number; totalSeconds: bigint }>>`
+        SELECT hour, SUM(value)::bigint AS "totalSeconds"
+        FROM community_game_activity_hourly_daily
+        WHERE guild_id = ${input.guildId} AND user_id = ${userId}
+          AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+        GROUP BY hour`;
+      return {
+        ...insights,
+        hourSeconds: buildCommunityHourSeconds(
+          hourRows.map((row) => projectCommunityHourSecondsRow(row)),
+        ),
+      };
+    }
+    return insights;
   } catch (error) {
     console.error('community_game_insights_read_failed', error);
     return null;
@@ -1265,13 +1291,14 @@ export async function POST(request: Request) {
   if (input instanceof Response) return input;
   const reply = (body: unknown, status = 200) =>
     Response.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } });
-  // v10 only (#1111): attach the top-level memberProfiles
-  // section built from the payload's own discordUserIds.
-  // v9 and below return the body untouched, so the key
-  // itself never appears for them.
+  // v10 and above (#1111, #1139): attach the top-level
+  // memberProfiles section built from the payload's own
+  // discordUserIds. v11 keeps the section, so the gate is
+  // >= 10. v9 and below return the body untouched, so the
+  // key itself never appears for them.
   const respond = async (body: Record<string, unknown>) =>
     reply(
-      input.version === 10
+      input.version >= 10
         ? { ...body, memberProfiles: await readMemberProfiles(input.guildId, body) }
         : body,
     );

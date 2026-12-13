@@ -410,6 +410,37 @@ export async function startGameSession(
   });
 }
 
+/**
+ * voiceChunksの日付按分をJSTの時間境界でも割ったもの (#1139)。
+ * 各チャンクは単一の (JST日付, hour) に収まるため、日付で合算すると
+ * voiceChunksと一致し、時間帯別の内訳としても使える。時間帯別の傾向
+ * (community-game-stats v11のhourSeconds) の収集専用で、VC・オン
+ * ラインの按分には使わない。
+ */
+export function gameHourChunks(
+  start: Date,
+  end: Date,
+): Array<{ date: Date; hour: number; seconds: number }> {
+  const chunks: Array<{ date: Date; hour: number; seconds: number }> = [];
+  let cursor = start;
+  while (cursor < end) {
+    const local = new Date(cursor.getTime() + 9 * 60 * 60 * 1000);
+    const nextHourUtc =
+      Date.UTC(
+        local.getUTCFullYear(),
+        local.getUTCMonth(),
+        local.getUTCDate(),
+        local.getUTCHours() + 1,
+      ) -
+      9 * 60 * 60 * 1000;
+    const chunkEnd = new Date(Math.min(end.getTime(), nextHourUtc));
+    const seconds = Math.max(0, Math.floor((chunkEnd.getTime() - cursor.getTime()) / 1000));
+    if (seconds > 0) chunks.push({ date: jstDate(cursor), hour: local.getUTCHours(), seconds });
+    cursor = chunkEnd;
+  }
+  return chunks;
+}
+
 export async function finishGameSession(
   prisma: PrismaClient,
   guildId: string,
@@ -445,6 +476,33 @@ export async function finishGameSession(
           activityName: session.activityName,
           applicationId: session.applicationId,
           activityDate: chunk.date,
+          value: BigInt(chunk.seconds),
+        },
+        update: { value: { increment: BigInt(chunk.seconds) } },
+      });
+    }
+    // 時間帯別の内訳 (#1139): 同じ区間を時間境界でも割り、別テーブルへ
+    // 同時加算する。日次側の数値・挙動は従来どおりで、時間帯側の
+    // 日付合算は日次と一致する。収集開始前の期間は行が無い。
+    for (const chunk of gameHourChunks(session.startedAt, endedAt)) {
+      await tx.communityGameActivityHourlyDaily.upsert({
+        where: {
+          guildId_userId_activityName_applicationId_activityDate_hour: {
+            guildId,
+            userId,
+            activityName: session.activityName,
+            applicationId: session.applicationId,
+            activityDate: chunk.date,
+            hour: chunk.hour,
+          },
+        },
+        create: {
+          guildId,
+          userId,
+          activityName: session.activityName,
+          applicationId: session.applicationId,
+          activityDate: chunk.date,
+          hour: chunk.hour,
           value: BigInt(chunk.seconds),
         },
         update: { value: { increment: BigInt(chunk.seconds) } },
