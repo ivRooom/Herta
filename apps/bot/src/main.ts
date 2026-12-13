@@ -24,8 +24,14 @@ import { HealthHttpServer } from './health/server.js';
 import {
   isValorantPortalApiConfigured,
   loadValorantPortalApiConfig,
+  type ValorantPortalDeps,
   type ValorantPortalPrisma,
 } from './plugins/valorant-portal-api.js';
+import {
+  isNewYearSummaryPostConfigured,
+  loadNewYearSummaryPostConfig,
+} from './plugins/new-year-portal-api.js';
+import { createNewYearSummaryPostOperations } from './plugins/new-year-summary-post.js';
 import {
   startValorantPortalApiServer,
   type ValorantPortalApiServer,
@@ -116,34 +122,48 @@ const healthServer = healthConfig.enabled
 
 // VALORANT ポータル API (S6-H1)。フラグ既定 OFF で、OFF のときは
 // リスナーを生成しない。起動失敗でも Bot 本体は継続する (fail-soft)。
+// S5b-1 で新春ストーリーまとめ投稿を同じリスナーへ相乗りさせた。
+// 秘密・フラグは用途別に分け、どちらか一方だけが有効でもリスナーは
+// 起動し、未配線側の prefix はサーバー層が 404 に倒す (fail-closed)。
 const valorantPortalConfig = loadValorantPortalApiConfig();
+const newYearSummaryPostConfig = loadNewYearSummaryPostConfig();
 let valorantPortalServer: ValorantPortalApiServer | null = null;
 
 async function startValorantPortalApi(): Promise<void> {
-  if (!valorantPortalConfig.enabled) return;
-  if (!isValorantPortalApiConfigured(valorantPortalConfig)) {
+  if (!valorantPortalConfig.enabled && !newYearSummaryPostConfig.enabled) return;
+  const valorantReady = isValorantPortalApiConfigured(valorantPortalConfig);
+  const newYearReady = isNewYearSummaryPostConfigured(newYearSummaryPostConfig);
+  if (valorantPortalConfig.enabled && !valorantReady) {
     logger.warn(
       'VALORANT portal API は有効ですが、HERTA_PORTAL_API_SECRET または IVRM_INTEGRATION_GUILD_ID が不足しているため起動しません',
     );
-    return;
   }
-  if (!process.env['DATABASE_URL']) {
+  if (newYearSummaryPostConfig.enabled && !newYearReady) {
+    logger.warn(
+      '新春ストーリーまとめ投稿は有効ですが、HERTA_NEW_YEAR_POST_SECRET または IVRM_INTEGRATION_GUILD_ID が不足しているためルートを無効化します',
+    );
+  }
+  if (!valorantReady && !newYearReady) return;
+  // VALORANT 側の deps は Prisma を使うため DATABASE_URL が必須。
+  // 新春側だけが有効な場合は VALORANT 側を未配線 (404) で起動する
+  const valorantDepsReady = valorantReady && Boolean(process.env['DATABASE_URL']);
+  if (valorantReady && !valorantDepsReady) {
     logger.warn('VALORANT portal API は DATABASE_URL が無いため起動しません');
-    return;
   }
-  const guildId = valorantPortalConfig.guildId;
-  const portalPrisma = getPrismaClient();
-  // Discord port は通常操作系と人狼操作系 (S6-W-H) で共有する
-  const portalDiscordPort = createValorantPortalDiscordPort(
-    bot.getValorantPortalDiscordClient(),
-    portalPrisma,
-    logger,
-  );
-  valorantPortalServer = await startValorantPortalApiServer({
-    config: valorantPortalConfig,
-    secret: valorantPortalConfig.secret,
-    logger,
-    deps: {
+  if (!valorantDepsReady && !newYearReady) return;
+  const guildId = valorantReady ? valorantPortalConfig.guildId : newYearSummaryPostConfig.guildId;
+  if (!guildId) return;
+
+  let portalDeps: ValorantPortalDeps | null = null;
+  if (valorantDepsReady) {
+    const portalPrisma = getPrismaClient();
+    // Discord port は通常操作系と人狼操作系 (S6-W-H) で共有する
+    const portalDiscordPort = createValorantPortalDiscordPort(
+      bot.getValorantPortalDiscordClient(),
+      portalPrisma,
+      logger,
+    );
+    portalDeps = {
       prisma: portalPrisma as unknown as ValorantPortalPrisma,
       guildId,
       guild: {
@@ -198,7 +218,35 @@ async function startValorantPortalApi(): Promise<void> {
       logger: {
         warn: (fields, message) => logger.warn(fields, message),
       },
-    },
+    };
+  }
+
+  valorantPortalServer = await startValorantPortalApiServer({
+    config: valorantPortalConfig,
+    secret: valorantReady ? valorantPortalConfig.secret : '',
+    logger,
+    deps: portalDeps,
+    // S5b-1: 新春ストーリーまとめ投稿 (専用秘密・専用フラグ。
+    // 未配線の間はサーバー層が /portal/new-year 配下を 404 に倒す)
+    newYearSummaryPost: newYearReady
+      ? {
+          secret: newYearSummaryPostConfig.secret,
+          deps: {
+            guildId,
+            guild: {
+              getMember: (userId) => bot.getValorantPortalMember(guildId, userId),
+            },
+            operations: createNewYearSummaryPostOperations({
+              client: bot.getValorantPortalDiscordClient(),
+              guildId,
+              logger,
+            }),
+            logger: {
+              warn: (fields, message) => logger.warn(fields, message),
+            },
+          },
+        }
+      : null,
   });
 }
 

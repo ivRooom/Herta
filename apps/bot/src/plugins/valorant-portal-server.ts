@@ -9,6 +9,12 @@ import {
   type ValorantPortalApiConfig,
   type ValorantPortalDeps,
 } from './valorant-portal-api.js';
+import {
+  handleNewYearPortalRequest,
+  NEW_YEAR_PORTAL_API_PREFIX,
+  NEW_YEAR_PORTAL_MAX_BODY_BYTES,
+  type NewYearPortalDeps,
+} from './new-year-portal-api.js';
 
 /**
  * VALORANT ポータル API の HTTP リスナー (S6-H1、Herta #1050)。
@@ -22,13 +28,30 @@ import {
  * 別秘密のリクエストは一律 401 で拒否する。エラー応答には内部情報を
  * 含めない。リスナー起動失敗は Bot 本体 (Discord 接続・プラグイン
  * dispatch) を落とさないよう、起動ヘルパーが fail-soft に倒す。
+ *
+ * S5b-1 で新春ストーリーまとめ投稿 (`/portal/new-year/*`) を同じ
+ * リスナーへ相乗りさせた。prefix・秘密・body 上限は用途別に分け、
+ * 新春側は専用秘密 (`HERTA_NEW_YEAR_POST_SECRET`) と専用フラグで
+ * 開閉する。未配線 (フラグ OFF / 秘密未設定) のときは新春 prefix
+ * 配下を一律 404 に倒す (fail-closed)。VALORANT 側が未配線の
+ * 場合も同様で、その場合は `deps` が null になり VALORANT prefix
+ * 配下を一律 404 にする。
  */
 
 export interface ValorantPortalApiServerOptions {
   config: Pick<ValorantPortalApiConfig, 'host' | 'port'>;
   secret: string;
   logger: Logger;
-  deps: ValorantPortalDeps;
+  /** VALORANT 側の依存。未配線の場合は null (prefix 配下は 404) */
+  deps: ValorantPortalDeps | null;
+  /**
+   * 新春ストーリーまとめ投稿の配線。未配線 (null) の間は
+   * `/portal/new-year` 配下を一律 404 に倒す (fail-closed)
+   */
+  newYearSummaryPost?: {
+    secret: string;
+    deps: NewYearPortalDeps;
+  } | null;
   now?: () => number;
 }
 
@@ -115,7 +138,13 @@ export class ValorantPortalApiServer {
     const requestUrl = new URL(request.url ?? '/', 'http://localhost');
     const pathname = requestUrl.pathname;
 
-    if (!pathname.startsWith(`${VALORANT_PORTAL_API_PREFIX}/`)) {
+    // 新春ストーリーまとめ投稿は prefix・秘密・body 上限が別系統
+    if (pathname.startsWith(`${NEW_YEAR_PORTAL_API_PREFIX}/`)) {
+      await this.handleNewYearRequest(request, response, method, pathname);
+      return;
+    }
+
+    if (!pathname.startsWith(`${VALORANT_PORTAL_API_PREFIX}/`) || !this.options.deps) {
       this.sendJson(response, 404, { status: 'error', error: 'not_found' });
       return;
     }
@@ -162,6 +191,69 @@ export class ValorantPortalApiServer {
     }
 
     const result = await handleValorantPortalRequest(this.options.deps, pathname, body);
+    this.sendJson(response, result.httpStatus, result.payload);
+  }
+
+  /**
+   * 新春ストーリーまとめ投稿ルートの処理。未配線 (フラグ OFF /
+   * 秘密未設定) のときは存在自体を伏せて 404 に倒す。body 上限と
+   * 署名検証は当該ルート専用の値 (8MB / 専用秘密) を使う。
+   */
+  private async handleNewYearRequest(
+    request: IncomingMessage,
+    response: ServerResponse,
+    method: string,
+    pathname: string,
+  ): Promise<void> {
+    const wiring = this.options.newYearSummaryPost;
+    if (!wiring) {
+      this.sendJson(response, 404, { status: 'error', error: 'not_found' });
+      return;
+    }
+    if (method !== 'POST') {
+      response.setHeader('Allow', 'POST');
+      this.sendJson(response, 405, { status: 'error', error: 'method_not_allowed' });
+      return;
+    }
+
+    let rawBody: string;
+    try {
+      rawBody = await readRawBody(request, NEW_YEAR_PORTAL_MAX_BODY_BYTES);
+    } catch (error) {
+      if (error instanceof RequestBodyTooLargeError) {
+        this.sendJson(response, 413, { status: 'error', error: 'payload_too_large' });
+        return;
+      }
+      this.sendJson(response, 400, { status: 'error', error: 'invalid_request' });
+      return;
+    }
+
+    const authorized = verifyValorantPortalRequest({
+      secret: wiring.secret,
+      method,
+      pathname,
+      body: rawBody,
+      headers: {
+        timestamp: singleHeader(request.headers['x-ivrm-timestamp']),
+        eventId: singleHeader(request.headers['x-ivrm-event-id']),
+        signature: singleHeader(request.headers['x-ivrm-signature']),
+      },
+      nowMs: this.now(),
+    });
+    if (!authorized) {
+      this.sendJson(response, 401, { status: 'error', error: 'unauthorized' });
+      return;
+    }
+
+    let body: unknown;
+    try {
+      body = JSON.parse(rawBody) as unknown;
+    } catch {
+      this.sendJson(response, 400, { status: 'error', error: 'invalid_json' });
+      return;
+    }
+
+    const result = await handleNewYearPortalRequest(wiring.deps, pathname, body);
     this.sendJson(response, result.httpStatus, result.payload);
   }
 
