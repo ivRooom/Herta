@@ -4,6 +4,7 @@ import {
   discardGameSessionIfExcluded,
   ensureGameSessionStarted,
   finishGameSession,
+  gameHourChunks,
   startGameSession,
 } from './community-activity.js';
 
@@ -23,6 +24,10 @@ interface GameDailyKey {
   activityDate: Date;
 }
 
+interface GameHourlyKey extends GameDailyKey {
+  hour: number;
+}
+
 /**
  * community_game_sessions / community_game_activity_daily だけを再現する
  * 最小のインメモリPrisma。セッションの開始・破棄・終了加算の相互作用を
@@ -33,9 +38,11 @@ function createFakePrisma(
 ) {
   const sessions = new Map<string, GameSessionRow>();
   const daily = new Map<string, bigint>();
+  const hourly = new Map<string, bigint>();
   const sessionKey = (guildId: string, userId: string) => `${guildId}:${userId}`;
   const dailyKey = (key: GameDailyKey) =>
     `${key.guildId}:${key.userId}:${key.activityName}:${key.applicationId}:${key.activityDate.toISOString()}`;
+  const hourlyKey = (key: GameHourlyKey) => `${dailyKey(key)}:${key.hour}`;
 
   const prisma = {
     communityGameSession: {
@@ -130,10 +137,31 @@ function createFakePrisma(
         return { value: next };
       },
     },
+    communityGameActivityHourlyDaily: {
+      upsert: async ({
+        where,
+        create,
+        update,
+      }: {
+        where: { guildId_userId_activityName_applicationId_activityDate_hour: GameHourlyKey };
+        create: GameHourlyKey & { value: bigint };
+        update: { value: { increment: bigint } };
+      }) => {
+        const key = hourlyKey(where.guildId_userId_activityName_applicationId_activityDate_hour);
+        const current = hourly.get(key);
+        if (current === undefined) {
+          hourly.set(key, create.value);
+          return { ...create };
+        }
+        const next = current + update.value.increment;
+        hourly.set(key, next);
+        return { value: next };
+      },
+    },
     $transaction: async (fn: (tx: unknown) => Promise<number>) => fn(prisma),
   };
 
-  return { prisma: prisma as unknown as PrismaClient, sessions, daily };
+  return { prisma: prisma as unknown as PrismaClient, sessions, daily, hourly };
 }
 
 const GUILD_ID = '100000000000000001';
@@ -331,5 +359,85 @@ describe('ゲームセッションのapplication_id伝播 (#1060 S7a)', () => {
       ensureGameSessionStarted(prisma, GUILD_ID, USER_ID, 'Genshin Impact', T0, APP_ID),
     ).resolves.toBe(true);
     expect(sessions.get(`${GUILD_ID}:${USER_ID}`)?.applicationId).toBe(APP_ID);
+  });
+});
+
+function hourlySecondsFor(
+  hourly: Map<string, bigint>,
+  activityName: string,
+  dateIso: string,
+  hour: number,
+): number {
+  let total = 0;
+  for (const [key, value] of hourly) {
+    if (
+      key.includes(`:${activityName}:`) &&
+      key.includes(`:${dateIso}T00:00:00.000Z:`) &&
+      key.endsWith(`:${hour}`)
+    )
+      total += Number(value);
+  }
+  return total;
+}
+
+describe('ゲームセッションの時間帯別収集 (#1139)', () => {
+  it('gameHourChunksはJSTの時間境界で割り、日付合算が日次按分と一致する', () => {
+    // 2026-11-23 22:30 JST → 2026-11-24 01:15 JST (日付も時間もまたぐ)
+    const start = new Date('2026-11-23T13:30:00.000Z');
+    const end = new Date('2026-11-23T16:15:00.000Z');
+    const chunks = gameHourChunks(start, end);
+    expect(
+      chunks.map((chunk) => ({
+        date: chunk.date.toISOString().slice(0, 10),
+        hour: chunk.hour,
+        seconds: chunk.seconds,
+      })),
+    ).toEqual([
+      { date: '2026-11-23', hour: 22, seconds: 1800 },
+      { date: '2026-11-23', hour: 23, seconds: 3600 },
+      { date: '2026-11-24', hour: 0, seconds: 3600 },
+      { date: '2026-11-24', hour: 1, seconds: 900 },
+    ]);
+    // 日付で合算すると日次按分 (voiceChunks) の 11/23: 5400 / 11/24: 4500 と一致
+    const byDate = new Map<string, number>();
+    for (const chunk of chunks) {
+      const key = chunk.date.toISOString().slice(0, 10);
+      byDate.set(key, (byDate.get(key) ?? 0) + chunk.seconds);
+    }
+    expect(byDate.get('2026-11-23')).toBe(5400);
+    expect(byDate.get('2026-11-24')).toBe(4500);
+  });
+
+  it('正時ちょうどの開始・終了では空チャンクを作らない', () => {
+    const start = new Date('2026-11-23T01:00:00.000Z'); // 10:00 JST
+    const end = new Date('2026-11-23T03:00:00.000Z'); // 12:00 JST
+    expect(gameHourChunks(start, end)).toEqual([
+      { date: new Date('2026-11-23T00:00:00.000Z'), hour: 10, seconds: 3600 },
+      { date: new Date('2026-11-23T00:00:00.000Z'), hour: 11, seconds: 3600 },
+    ]);
+    expect(gameHourChunks(start, start)).toEqual([]);
+  });
+
+  it('finishGameSessionは日次と時間帯へ同じ合計を同時加算する', async () => {
+    const { prisma, daily, hourly } = createFakePrisma();
+    // 2026-11-23 22:30 JST 開始、翌 00:30 JST 終了
+    const start = new Date('2026-11-23T13:30:00.000Z');
+    const end = new Date('2026-11-23T15:30:00.000Z');
+    await startGameSession(prisma, GUILD_ID, USER_ID, 'VALORANT', start);
+    await expect(finishGameSession(prisma, GUILD_ID, USER_ID, end)).resolves.toBe(7200);
+    expect(dailySeconds(daily, 'VALORANT')).toBe(7200);
+    expect(hourlySecondsFor(hourly, 'VALORANT', '2026-11-23', 22)).toBe(1800);
+    expect(hourlySecondsFor(hourly, 'VALORANT', '2026-11-23', 23)).toBe(3600);
+    expect(hourlySecondsFor(hourly, 'VALORANT', '2026-11-24', 0)).toBe(1800);
+    // 時間帯側の総和も日次と一致する
+    let hourlyTotal = 0;
+    for (const value of hourly.values()) hourlyTotal += Number(value);
+    expect(hourlyTotal).toBe(7200);
+  });
+
+  it('セッションが無い場合は時間帯へも何も書かない', async () => {
+    const { prisma, hourly } = createFakePrisma();
+    await expect(finishGameSession(prisma, GUILD_ID, USER_ID, T0)).resolves.toBe(0);
+    expect(hourly.size).toBe(0);
   });
 });
