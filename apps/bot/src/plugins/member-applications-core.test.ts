@@ -25,6 +25,7 @@ import {
   resolveMemberApplicationsSubmitApiConfig,
   MemberApplicationSubmissionGuard,
   DAILY_QUIZ_NOT_ENABLED_MESSAGE,
+  MEMBER_APPLICATIONS_DAILY_QUIZ_SUBMISSIONS_URL,
   MEMBER_APPLICATIONS_MINECRAFT_PORTAL_URL,
   MEMBER_APPLICATIONS_NOT_REGISTERED_MESSAGE,
   MEMBER_APPLICATIONS_PORTAL_URL,
@@ -90,7 +91,12 @@ describe('buildMemberApplicationsPanelEmbed', () => {
     expect(fields.map((field) => field.name)).toContain('Minecraft連携申請');
     expect(fields.map((field) => field.name)).toContain('デイリー問題を投稿');
     const dailyQuiz = fields.find((field) => field.name === 'デイリー問題を投稿')!;
-    expect(dailyQuiz.value).toContain('Web ポータルから提出してください');
+    expect(dailyQuiz.value).toContain(
+      `画像・音声・動画ファイルを使った問題を登録したい方は[こちら](${MEMBER_APPLICATIONS_DAILY_QUIZ_SUBMISSIONS_URL})から提出してください`,
+    );
+    expect(MEMBER_APPLICATIONS_DAILY_QUIZ_SUBMISSIONS_URL).toBe(
+      'https://member.ivrm.jp/daily-quiz-submissions',
+    );
     const last = fields[fields.length - 1]!;
     expect(last.name).toBe('ポータル未登録の方');
     expect(last.value).toContain(MEMBER_APPLICATIONS_PORTAL_URL);
