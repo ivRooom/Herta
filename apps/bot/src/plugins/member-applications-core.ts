@@ -21,6 +21,8 @@ import { createHmac, randomUUID } from 'node:crypto';
 
 export const MEMBER_APPLICATIONS_PORTAL_URL = 'https://member.ivrm.jp';
 export const MEMBER_APPLICATIONS_MINECRAFT_PORTAL_URL = 'https://member.ivrm.jp/minecraft';
+export const MEMBER_APPLICATIONS_DAILY_QUIZ_SUBMISSIONS_URL =
+  'https://member.ivrm.jp/daily-quiz-submissions';
 
 /** 申請種別。後続スライス (記念日) で追加する。 */
 export type MemberApplicationKind = 'minecraft-link' | 'daily-quiz' | 'today-history' | 'profile';
@@ -56,7 +58,7 @@ export function memberApplicationKindDescription(kind: MemberApplicationKind): s
     case 'minecraft-link':
       return 'Minecraftアカウントの連携（ホワイトリスト登録）を申請します。承認されると自動でホワイトリストへ反映されます。';
     case 'daily-quiz':
-      return 'デイリー問題（クイズ／なぞなぞ）を投稿します。運営の審査を経て採用されるとデイリー問題として出題されます。画像を付けたい問題は Web ポータルから提出してください。';
+      return `デイリー問題（クイズ／なぞなぞ）を投稿します。運営の審査を経て採用されるとデイリー問題として出題されます。画像・音声・動画ファイルを使った問題を登録したい方は[こちら](${MEMBER_APPLICATIONS_DAILY_QUIZ_SUBMISSIONS_URL})から提出してください。`;
     case 'today-history':
       return '「今日は何の日」に載せたい記念日・出来事を投稿します。運営の審査後に掲載されます。出典URLが必須です。';
     case 'profile':
