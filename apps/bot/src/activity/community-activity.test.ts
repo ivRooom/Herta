@@ -4,8 +4,11 @@ import {
   discardGameSessionIfExcluded,
   ensureGameSessionStarted,
   finishGameSession,
+  finishVoiceSession,
   gameHourChunks,
   startGameSession,
+  startVoiceSession,
+  voiceHourChunks,
 } from './community-activity.js';
 
 interface GameSessionRow {
@@ -28,6 +31,31 @@ interface GameHourlyKey extends GameDailyKey {
   hour: number;
 }
 
+interface VoiceSessionRow {
+  guildId: string;
+  userId: string;
+  channelId: string;
+  startedAt: Date;
+}
+
+interface ActivityDailyKey {
+  guildId: string;
+  userId: string;
+  activityDate: Date;
+  metric: string;
+}
+
+interface ChannelDailyKey extends ActivityDailyKey {
+  channelId: string;
+}
+
+interface VoiceHourlyKey {
+  guildId: string;
+  userId: string;
+  activityDate: Date;
+  hour: number;
+}
+
 /**
  * community_game_sessions / community_game_activity_daily だけを再現する
  * 最小のインメモリPrisma。セッションの開始・破棄・終了加算の相互作用を
@@ -39,10 +67,20 @@ function createFakePrisma(
   const sessions = new Map<string, GameSessionRow>();
   const daily = new Map<string, bigint>();
   const hourly = new Map<string, bigint>();
+  const voiceSessions = new Map<string, VoiceSessionRow>();
+  const activityDaily = new Map<string, bigint>();
+  const channelDaily = new Map<string, bigint>();
+  const voiceHourly = new Map<string, bigint>();
   const sessionKey = (guildId: string, userId: string) => `${guildId}:${userId}`;
   const dailyKey = (key: GameDailyKey) =>
     `${key.guildId}:${key.userId}:${key.activityName}:${key.applicationId}:${key.activityDate.toISOString()}`;
   const hourlyKey = (key: GameHourlyKey) => `${dailyKey(key)}:${key.hour}`;
+  const activityDailyKey = (key: ActivityDailyKey) =>
+    `${key.guildId}:${key.userId}:${key.activityDate.toISOString()}:${key.metric}`;
+  const channelDailyKey = (key: ChannelDailyKey) =>
+    `${key.guildId}:${key.channelId}:${key.userId}:${key.activityDate.toISOString()}:${key.metric}`;
+  const voiceHourlyKey = (key: VoiceHourlyKey) =>
+    `${key.guildId}:${key.userId}:${key.activityDate.toISOString()}:${key.hour}`;
 
   const prisma = {
     communityGameSession: {
@@ -158,10 +196,124 @@ function createFakePrisma(
         return { value: next };
       },
     },
+    communityVoiceSession: {
+      findUnique: async ({
+        where,
+      }: {
+        where: { guildId_userId: { guildId: string; userId: string } };
+      }) => {
+        return (
+          voiceSessions.get(
+            sessionKey(where.guildId_userId.guildId, where.guildId_userId.userId),
+          ) ?? null
+        );
+      },
+      upsert: async ({
+        where,
+        create,
+        update,
+      }: {
+        where: { guildId_userId: { guildId: string; userId: string } };
+        create: VoiceSessionRow;
+        update: { channelId: string; startedAt: Date };
+      }) => {
+        const key = sessionKey(where.guildId_userId.guildId, where.guildId_userId.userId);
+        const existing = voiceSessions.get(key);
+        if (existing) {
+          existing.channelId = update.channelId;
+          existing.startedAt = update.startedAt;
+          return existing;
+        }
+        voiceSessions.set(key, { ...create });
+        return create;
+      },
+      delete: async ({
+        where,
+      }: {
+        where: { guildId_userId: { guildId: string; userId: string } };
+      }) => {
+        const key = sessionKey(where.guildId_userId.guildId, where.guildId_userId.userId);
+        const row = voiceSessions.get(key);
+        voiceSessions.delete(key);
+        return row;
+      },
+    },
+    communityActivityDaily: {
+      upsert: async ({
+        where,
+        create,
+        update,
+      }: {
+        where: { guildId_userId_activityDate_metric: ActivityDailyKey };
+        create: ActivityDailyKey & { value: bigint };
+        update: { value: { increment: bigint } };
+      }) => {
+        const key = activityDailyKey(where.guildId_userId_activityDate_metric);
+        const current = activityDaily.get(key);
+        if (current === undefined) {
+          activityDaily.set(key, create.value);
+          return { ...create };
+        }
+        const next = current + update.value.increment;
+        activityDaily.set(key, next);
+        return { value: next };
+      },
+    },
+    communityActivityChannelDaily: {
+      upsert: async ({
+        where,
+        create,
+        update,
+      }: {
+        where: { guildId_channelId_userId_activityDate_metric: ChannelDailyKey };
+        create: ChannelDailyKey & { value: bigint };
+        update: { value: { increment: bigint } };
+      }) => {
+        const key = channelDailyKey(where.guildId_channelId_userId_activityDate_metric);
+        const current = channelDaily.get(key);
+        if (current === undefined) {
+          channelDaily.set(key, create.value);
+          return { ...create };
+        }
+        const next = current + update.value.increment;
+        channelDaily.set(key, next);
+        return { value: next };
+      },
+    },
+    communityVoiceActivityHourlyDaily: {
+      upsert: async ({
+        where,
+        create,
+        update,
+      }: {
+        where: { guildId_userId_activityDate_hour: VoiceHourlyKey };
+        create: VoiceHourlyKey & { value: bigint };
+        update: { value: { increment: bigint } };
+      }) => {
+        const key = voiceHourlyKey(where.guildId_userId_activityDate_hour);
+        const current = voiceHourly.get(key);
+        if (current === undefined) {
+          voiceHourly.set(key, create.value);
+          return { ...create };
+        }
+        const next = current + update.value.increment;
+        voiceHourly.set(key, next);
+        return { value: next };
+      },
+    },
     $transaction: async (fn: (tx: unknown) => Promise<number>) => fn(prisma),
   };
 
-  return { prisma: prisma as unknown as PrismaClient, sessions, daily, hourly };
+  return {
+    prisma: prisma as unknown as PrismaClient,
+    sessions,
+    daily,
+    hourly,
+    voiceSessions,
+    activityDaily,
+    channelDaily,
+    voiceHourly,
+  };
 }
 
 const GUILD_ID = '100000000000000001';
@@ -439,5 +591,88 @@ describe('ゲームセッションの時間帯別収集 (#1139)', () => {
     const { prisma, hourly } = createFakePrisma();
     await expect(finishGameSession(prisma, GUILD_ID, USER_ID, T0)).resolves.toBe(0);
     expect(hourly.size).toBe(0);
+  });
+});
+
+const CHANNEL_ID = '300000000000000003';
+
+function voiceHourlySecondsFor(
+  voiceHourly: Map<string, bigint>,
+  dateIso: string,
+  hour: number,
+): number {
+  let total = 0;
+  for (const [key, value] of voiceHourly) {
+    if (key.includes(`:${dateIso}T00:00:00.000Z:`) && key.endsWith(`:${hour}`))
+      total += Number(value);
+  }
+  return total;
+}
+
+function mapTotal(map: Map<string, bigint>): number {
+  let total = 0;
+  for (const value of map.values()) total += Number(value);
+  return total;
+}
+
+describe('VCセッションの時間帯別収集 (#1144)', () => {
+  it('voiceHourChunksはJSTの時間境界で割り、日付合算が日次按分と一致する', () => {
+    // 2026-11-23 22:30 JST → 2026-11-24 01:15 JST (日付も時間もまたぐ)
+    const start = new Date('2026-11-23T13:30:00.000Z');
+    const end = new Date('2026-11-23T16:15:00.000Z');
+    const chunks = voiceHourChunks(start, end);
+    expect(
+      chunks.map((chunk) => ({
+        date: chunk.date.toISOString().slice(0, 10),
+        hour: chunk.hour,
+        seconds: chunk.seconds,
+      })),
+    ).toEqual([
+      { date: '2026-11-23', hour: 22, seconds: 1800 },
+      { date: '2026-11-23', hour: 23, seconds: 3600 },
+      { date: '2026-11-24', hour: 0, seconds: 3600 },
+      { date: '2026-11-24', hour: 1, seconds: 900 },
+    ]);
+    // 日付で合算すると日次按分 (voiceChunks) の 11/23: 5400 / 11/24: 4500 と一致
+    const byDate = new Map<string, number>();
+    for (const chunk of chunks) {
+      const key = chunk.date.toISOString().slice(0, 10);
+      byDate.set(key, (byDate.get(key) ?? 0) + chunk.seconds);
+    }
+    expect(byDate.get('2026-11-23')).toBe(5400);
+    expect(byDate.get('2026-11-24')).toBe(4500);
+  });
+
+  it('正時ちょうどの開始・終了では空チャンクを作らない', () => {
+    const start = new Date('2026-11-23T01:00:00.000Z'); // 10:00 JST
+    const end = new Date('2026-11-23T03:00:00.000Z'); // 12:00 JST
+    expect(voiceHourChunks(start, end)).toEqual([
+      { date: new Date('2026-11-23T00:00:00.000Z'), hour: 10, seconds: 3600 },
+      { date: new Date('2026-11-23T00:00:00.000Z'), hour: 11, seconds: 3600 },
+    ]);
+    expect(voiceHourChunks(start, start)).toEqual([]);
+  });
+
+  it('finishVoiceSessionは日次・チャンネル別と時間帯へ同じ合計を同時加算する', async () => {
+    const { prisma, activityDaily, channelDaily, voiceHourly } = createFakePrisma();
+    // 2026-11-23 22:30 JST 開始、翌 00:30 JST 終了
+    const start = new Date('2026-11-23T13:30:00.000Z');
+    const end = new Date('2026-11-23T15:30:00.000Z');
+    await startVoiceSession(prisma, GUILD_ID, USER_ID, CHANNEL_ID, start);
+    await expect(finishVoiceSession(prisma, GUILD_ID, USER_ID, end)).resolves.toBe(7200);
+    // 日次・チャンネル別の合計は従来どおり
+    expect(mapTotal(activityDaily)).toBe(7200);
+    expect(mapTotal(channelDaily)).toBe(7200);
+    // 時間帯側も同じ合計で、(日付, hour) ごとに割れている
+    expect(voiceHourlySecondsFor(voiceHourly, '2026-11-23', 22)).toBe(1800);
+    expect(voiceHourlySecondsFor(voiceHourly, '2026-11-23', 23)).toBe(3600);
+    expect(voiceHourlySecondsFor(voiceHourly, '2026-11-24', 0)).toBe(1800);
+    expect(mapTotal(voiceHourly)).toBe(7200);
+  });
+
+  it('セッションが無い場合は時間帯へも何も書かない', async () => {
+    const { prisma, voiceHourly } = createFakePrisma();
+    await expect(finishVoiceSession(prisma, GUILD_ID, USER_ID, T0)).resolves.toBe(0);
+    expect(voiceHourly.size).toBe(0);
   });
 });
