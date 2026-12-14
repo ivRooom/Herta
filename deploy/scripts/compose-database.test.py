@@ -100,6 +100,11 @@ with tempfile.TemporaryDirectory(prefix='herta-compose-') as temp:
     # dedicated secret stays empty unless the operator provides it.
     assert local['services']['bot']['environment'].pop('NEW_YEAR_SUMMARY_POST_ENABLED') == 'false'
     assert local['services']['bot']['environment'].pop('HERTA_NEW_YEAR_POST_SECRET') == values.get('HERTA_NEW_YEAR_POST_SECRET', '')
+    # New Year summary test post settings (S5c) are not a database
+    # topology change. The rehearsal route rides on the same listener
+    # and also stays off by default; only an explicit env-file value
+    # enables it.
+    assert local['services']['bot']['environment'].pop('NEW_YEAR_SUMMARY_TEST_ENABLED') == 'false'
     # Release notification settings are not a database topology change.
     # The sender stays off by default; only an explicit env-file value enables it.
     assert local['services']['bot']['environment'].pop('HERTA_RELEASE_NOTIFY_ENABLED') == 'false'
