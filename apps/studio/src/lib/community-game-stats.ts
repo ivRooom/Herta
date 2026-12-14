@@ -55,11 +55,32 @@ export type CommunityGameStatsMode = 'overview' | 'user' | 'game' | 'channel';
  * accumulates alongside the daily one (#1139). The hourly
  * rollup only exists from the day the collecting bot
  * landed, so older ranges answer with zeroes.
+ * 12 returns the v11 responses with three user insights
+ * additions and one overview insights addition (#1144):
+ * `voiceWeekdaySeconds` (7 entries, Monday first) read
+ * from the community_activity_daily voice_seconds rows —
+ * recorded since 2026-08-20, so every range answers;
+ * `weekdayHourSeconds` (7 arrays of 24 entries, Monday
+ * first, JST hour of day) — the weekday × hour cross-tab
+ * of play seconds, derived from the same hourly rollup
+ * as `hourSeconds`, so it only exists from 2026-12-14
+ * onward and earlier ranges answer with zeroes; and
+ * `voiceHourSeconds` (24 entries, JST hour of day) read
+ * from the community_voice_activity_hourly_daily rollup
+ * the bot accumulates alongside the voice daily rows —
+ * that rollup only exists from the day the collecting
+ * bot landed, so earlier ranges answer with zeroes. The
+ * overview insights gain the guild-wide
+ * `weekdayHourSeconds` on the same terms; its population
+ * (the hourly rollup, 2026-12-14 onward) deliberately
+ * differs from the daily-based overview `weekdaySeconds`
+ * (all recorded history) and the two must not be
+ * conflated.
  * Signing is unchanged across versions
  * (the v1 purpose string stays the key-derivation domain
  * separator).
  */
-export type CommunityGameStatsVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
+export type CommunityGameStatsVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
 export interface CommunityGameStatsInput {
   guildId: string;
   from: string;
@@ -647,6 +668,34 @@ export interface CommunityInsightsUser {
 export interface CommunityInsightsUserV11 extends CommunityInsightsUser {
   hourSeconds: number[];
 }
+/**
+ * v12 user insights (#1144): the v11 user insights plus
+ * the voice and cross-tab distributions. Only version 12
+ * user responses carry the fields; v11 and below keep the
+ * exact earlier shapes.
+ * - `voiceWeekdaySeconds`: the user's voice seconds per
+ *   weekday (Monday first), read from the
+ *   community_activity_daily voice_seconds rows, which
+ *   exist for all recorded history (since 2026-08-20).
+ * - `weekdayHourSeconds`: the user's play seconds per
+ *   weekday × JST hour (7 Monday-first rows of 24),
+ *   derived from community_game_activity_hourly_daily —
+ *   the same rollup as `hourSeconds`, so it only exists
+ *   from 2026-12-14 onward; its row sums equal
+ *   `hourSeconds` over collected ranges, never the
+ *   daily-based `weekdaySeconds`.
+ * - `voiceHourSeconds`: the user's voice seconds per JST
+ *   hour of day (24 entries), read from the
+ *   community_voice_activity_hourly_daily rollup the bot
+ *   accumulates alongside the voice daily rows. The
+ *   rollup only exists from the day the collecting bot
+ *   landed, so earlier ranges answer with zeroes.
+ */
+export interface CommunityInsightsUserV12 extends CommunityInsightsUserV11 {
+  voiceWeekdaySeconds: number[];
+  weekdayHourSeconds: number[][];
+  voiceHourSeconds: number[];
+}
 export interface CommunityGameDetail {
   name: string;
   totalSeconds: number;
@@ -801,6 +850,37 @@ export function buildCommunityHourSeconds(
     if (seen.has(row.hour)) throw new Error('InvalidCommunityHour');
     seen.add(row.hour);
     seconds[row.hour] = row.totalSeconds;
+  }
+  return seconds;
+}
+export function projectCommunityWeekdayHourSecondsRow(row: {
+  isoDow: unknown;
+  hour: unknown;
+  totalSeconds: unknown;
+}): { isoDow: number; hour: number; totalSeconds: number } {
+  const weekday = projectCommunityWeekdaySecondsRow(row);
+  const hour = projectCommunityHourSecondsRow(row);
+  return { isoDow: weekday.isoDow, hour: hour.hour, totalSeconds: weekday.totalSeconds };
+}
+/**
+ * Zero-fills the Monday-first 7×24 weekday × JST hour
+ * matrix from the grouped rows; a duplicated (weekday,
+ * hour) pair is a query bug, not data. The matrix is
+ * derived from the hourly rollup (#1144), so an all-zero
+ * answer is the normal shape for ranges before hourly
+ * collection began (2026-12-14), exactly like
+ * `hourSeconds`.
+ */
+export function buildCommunityWeekdayHourSeconds(
+  rows: Array<{ isoDow: number; hour: number; totalSeconds: number }>,
+): number[][] {
+  const seconds = Array.from({ length: 7 }, () => new Array<number>(24).fill(0));
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const key = `${row.isoDow}:${row.hour}`;
+    if (seen.has(key)) throw new Error('InvalidCommunityWeekdayHour');
+    seen.add(key);
+    seconds[row.isoDow - 1][row.hour] = row.totalSeconds;
   }
   return seconds;
 }
@@ -1001,6 +1081,21 @@ export interface CommunityInsightsOverviewV5 {
   matrix: { games: CommunityGameIdentity[]; members: CommunityMatrixMember[] };
   weekdaySeconds: number[];
   momentum: CommunityGameMomentumItemV5[];
+}
+/**
+ * v12 overview insights (#1144): the v5 overview insights
+ * plus the guild-wide weekday × hour cross-tab of play
+ * seconds (7 Monday-first rows of 24 JST hours), derived
+ * from community_game_activity_hourly_daily summed over
+ * all members. Only version 12 overview responses carry
+ * the field. Its population deliberately differs from the
+ * daily-based `weekdaySeconds` above: the hourly rollup
+ * only exists from 2026-12-14 onward, so earlier ranges
+ * answer with zeroes and the row sums never reproduce
+ * `weekdaySeconds` over ranges reaching before then.
+ */
+export interface CommunityInsightsOverviewV12 extends CommunityInsightsOverviewV5 {
+  weekdayHourSeconds: number[][];
 }
 export interface CommunityGameDetailV5 extends CommunityGameIdentity {
   totalSeconds: number;
@@ -1998,7 +2093,8 @@ export async function authorizeCommunityGameStatsRead(
     version !== 8 &&
     version !== 9 &&
     version !== 10 &&
-    version !== 11
+    version !== 11 &&
+    version !== 12
   )
     return fail(422, 'invalid_request');
   const mode = value.mode === undefined ? 'overview' : value.mode;
@@ -2024,8 +2120,10 @@ export async function authorizeCommunityGameStatsRead(
     // selectors and game shape unchanged; v8 adds only
     // the detail's iconUrl (#1095), v9 keeps the v8 shape,
     // v10 adds only the top-level memberProfiles section
-    // (#1111), and v11 keeps the game shape and adds only
-    // the user insights' hourSeconds (#1139).
+    // (#1111), v11 keeps the game shape and adds only
+    // the user insights' hourSeconds (#1139), and v12
+    // keeps the game shape and adds only the v12 user /
+    // overview insights fields (#1144).
     if (
       version !== 3 &&
       version !== 4 &&
@@ -2035,7 +2133,8 @@ export async function authorizeCommunityGameStatsRead(
       version !== 8 &&
       version !== 9 &&
       version !== 10 &&
-      version !== 11
+      version !== 11 &&
+      version !== 12
     )
       return fail(422, 'invalid_request');
     if (channelId !== null || channelMetric !== null) return fail(422, 'invalid_request');
@@ -2059,7 +2158,8 @@ export async function authorizeCommunityGameStatsRead(
         version !== 8 &&
         version !== 9 &&
         version !== 10 &&
-        version !== 11) ||
+        version !== 11 &&
+        version !== 12) ||
         typeof gameApplicationId !== 'string' ||
         !/^\d{17,20}$/.test(gameApplicationId))
     )
@@ -2072,7 +2172,8 @@ export async function authorizeCommunityGameStatsRead(
         version !== 8 &&
         version !== 9 &&
         version !== 10 &&
-        version !== 11) ||
+        version !== 11 &&
+        version !== 12) ||
         typeof gameKey !== 'string' ||
         !isCommunityGameKey(gameKey))
     )
@@ -2085,8 +2186,17 @@ export async function authorizeCommunityGameStatsRead(
     // selectors belong to the game mode only. v8 and v9
     // keep the mode unchanged (it carries no game identity);
     // v10 adds only the top-level memberProfiles section
-    // (#1111), and v11 keeps the channel shape unchanged.
-    if (version !== 7 && version !== 8 && version !== 9 && version !== 10 && version !== 11)
+    // (#1111), v11 keeps the channel shape unchanged, and
+    // v12 adds only the v12 user / overview insights
+    // fields (#1144).
+    if (
+      version !== 7 &&
+      version !== 8 &&
+      version !== 9 &&
+      version !== 10 &&
+      version !== 11 &&
+      version !== 12
+    )
       return fail(422, 'invalid_request');
     if (typeof channelId !== 'string' || !/^\d{17,20}$/.test(channelId))
       return fail(422, 'invalid_request');

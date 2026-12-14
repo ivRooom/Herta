@@ -15,6 +15,7 @@ import {
   buildCommunityMomentumV5,
   buildCommunityHourSeconds,
   buildCommunityUserGamesV5,
+  buildCommunityWeekdayHourSeconds,
   buildCommunityWeekdaySeconds,
   buildCommunityWeeklyChampions,
   collectCommunityDiscordUserIds,
@@ -60,6 +61,7 @@ import {
   projectCommunityMomentumRecentRow,
   projectCommunityTopGameRow,
   projectCommunityUserGameRow,
+  projectCommunityWeekdayHourSecondsRow,
   projectCommunityWeekdaySecondsRow,
   projectCommunityWeeklyChampionRow,
   resolveCommunityChannelName,
@@ -82,8 +84,10 @@ import {
   type CommunityGameViewer,
   type CommunityInsightsOverview,
   type CommunityInsightsOverviewV5,
+  type CommunityInsightsOverviewV12,
   type CommunityInsightsUser,
   type CommunityInsightsUserV11,
+  type CommunityInsightsUserV12,
   type CommunityLeaderboardsOverview,
   type CommunityMemberProfile,
   type CommunityUserGameItem,
@@ -611,10 +615,17 @@ async function readOverviewInsights(
  * period, and the user's weekday distribution. v11 adds
  * the JST hour-of-day distribution (#1139) on top, read
  * only for v11 requests so older versions never carry it.
+ * v12 adds the voice weekday distribution (from the daily
+ * voice_seconds rows, all recorded history), the weekday
+ * × hour cross-tab (from the same hourly rollup as v11,
+ * so 2026-12-14 onward only) and the voice hour-of-day
+ * distribution (from the voice hourly rollup, which only
+ * exists from the day its collecting bot landed), read
+ * only for v12 requests (#1144).
  */
 async function readUserInsights(
   input: CommunityGameStatsInput,
-): Promise<CommunityInsightsUser | CommunityInsightsUserV11 | null> {
+): Promise<CommunityInsightsUser | CommunityInsightsUserV11 | CommunityInsightsUserV12 | null> {
   try {
     const userId = input.discordUserId as string;
     const dailyRows = await prisma.$queryRaw<
@@ -661,10 +672,56 @@ async function readUserInsights(
         WHERE guild_id = ${input.guildId} AND user_id = ${userId}
           AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
         GROUP BY hour`;
-      return {
+      const insightsV11: CommunityInsightsUserV11 = {
         ...insights,
         hourSeconds: buildCommunityHourSeconds(
           hourRows.map((row) => projectCommunityHourSecondsRow(row)),
+        ),
+      };
+      if (input.version < 12) return insightsV11;
+      // v12 only (#1144): the voice weekday distribution
+      // comes from the daily voice_seconds rows, which
+      // exist for all recorded history; the weekday × hour
+      // cross-tab is derived from the same game hourly
+      // rollup as hourSeconds (2026-12-14 onward only);
+      // and the voice hour distribution comes from the
+      // voice hourly rollup, which only exists from the
+      // day its collecting bot landed — before that the
+      // grouped read simply returns no rows and the field
+      // zero-fills (fail-soft).
+      const voiceWeekdayRows = await prisma.$queryRaw<
+        Array<{ isoDow: number; totalSeconds: bigint }>
+      >`SELECT EXTRACT(ISODOW FROM activity_date)::int AS "isoDow",
+          SUM(value)::bigint AS "totalSeconds"
+        FROM community_activity_daily
+        WHERE guild_id = ${input.guildId} AND user_id = ${userId}
+          AND metric = 'voice_seconds'
+          AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+        GROUP BY EXTRACT(ISODOW FROM activity_date)`;
+      const weekdayHourRows = await prisma.$queryRaw<
+        Array<{ isoDow: number; hour: number; totalSeconds: bigint }>
+      >`SELECT EXTRACT(ISODOW FROM activity_date)::int AS "isoDow", hour,
+          SUM(value)::bigint AS "totalSeconds"
+        FROM community_game_activity_hourly_daily
+        WHERE guild_id = ${input.guildId} AND user_id = ${userId}
+          AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+        GROUP BY EXTRACT(ISODOW FROM activity_date), hour`;
+      const voiceHourRows = await prisma.$queryRaw<Array<{ hour: number; totalSeconds: bigint }>>`
+        SELECT hour, SUM(value)::bigint AS "totalSeconds"
+        FROM community_voice_activity_hourly_daily
+        WHERE guild_id = ${input.guildId} AND user_id = ${userId}
+          AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+        GROUP BY hour`;
+      return {
+        ...insightsV11,
+        voiceWeekdaySeconds: buildCommunityWeekdaySeconds(
+          voiceWeekdayRows.map((row) => projectCommunityWeekdaySecondsRow(row)),
+        ),
+        weekdayHourSeconds: buildCommunityWeekdayHourSeconds(
+          weekdayHourRows.map((row) => projectCommunityWeekdayHourSecondsRow(row)),
+        ),
+        voiceHourSeconds: buildCommunityHourSeconds(
+          voiceHourRows.map((row) => projectCommunityHourSecondsRow(row)),
         ),
       };
     }
@@ -714,11 +771,13 @@ async function readGameIdentityMappings(guildId: string): Promise<CommunityGameI
  * top-15 selection and the matrix cells, so the two can
  * never disagree about a game's membership or order.
  * Same fail-soft and casting rules as the other sections.
+ * v12 adds the guild-wide weekday × hour cross-tab on
+ * top, read only for v12 requests (#1144).
  */
 async function readOverviewInsightsV5(
   input: CommunityGameStatsInput,
   mappings: CommunityGameIdentityMapping[],
-): Promise<CommunityInsightsOverviewV5 | null> {
+): Promise<CommunityInsightsOverviewV5 | CommunityInsightsOverviewV12 | null> {
   try {
     // The totals aggregate has no GROUP BY, so an empty
     // range still returns one row — with SUM = NULL, which
@@ -793,7 +852,7 @@ async function readOverviewInsightsV5(
       WHERE guild_id = ${input.guildId}
         AND activity_date <= ${input.to}::date
       GROUP BY user_id, activity_name, application_id`;
-    return {
+    const insights: CommunityInsightsOverviewV5 = {
       totals: projectCommunityInsightsTotalsRow(
         totalsRows[0] ?? { totalSeconds: 0n, playerCount: 0 },
       ),
@@ -811,6 +870,28 @@ async function readOverviewInsightsV5(
         mappings,
         { from: input.from, to: input.to },
         grouping.keyRemap,
+      ),
+    };
+    if (input.version < 12) return insights;
+    // v12 only (#1144): the guild-wide weekday × hour
+    // cross-tab, summed over all members from the game
+    // hourly rollup. Its population is the hourly rollup
+    // (2026-12-14 onward), deliberately different from
+    // the daily-based weekdaySeconds above; before
+    // collection began the grouped read returns no rows
+    // and the field zero-fills.
+    const weekdayHourRows = await prisma.$queryRaw<
+      Array<{ isoDow: number; hour: number; totalSeconds: bigint }>
+    >`SELECT EXTRACT(ISODOW FROM activity_date)::int AS "isoDow", hour,
+        SUM(value)::bigint AS "totalSeconds"
+      FROM community_game_activity_hourly_daily
+      WHERE guild_id = ${input.guildId}
+        AND activity_date >= ${input.from}::date AND activity_date <= ${input.to}::date
+      GROUP BY EXTRACT(ISODOW FROM activity_date), hour`;
+    return {
+      ...insights,
+      weekdayHourSeconds: buildCommunityWeekdayHourSeconds(
+        weekdayHourRows.map((row) => projectCommunityWeekdayHourSecondsRow(row)),
       ),
     };
   } catch (error) {

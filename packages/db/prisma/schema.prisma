@@ -614,6 +614,27 @@ model CommunityGameActivityHourlyDaily {
   @@map("community_game_activity_hourly_daily")
 }
 
+// CommunityGameActivityHourlyDailyのVC版 (#1144)。VCセッションは終了時に
+// 日付境界でしか按分されず日内分布が残らなかったため、時間帯別のVC傾向
+// (community-game-stats 契約v12のvoiceHourSeconds)はこのテーブルから
+// 供給する。書き手はfinishVoiceSessionのみで、日次側
+// (community_activity_daily の voice_seconds) と同一トランザクションで
+// 加算されるため日付合算は日次と一致する。ゲームと違いVCには
+// activityName/applicationIdの次元が無い。収集開始前の期間は行が無く
+// 遡及できない (曜日別のVCは日次側から全期間分を供給する)。
+model CommunityVoiceActivityHourlyDaily {
+  guildId      String   @map("guild_id")
+  userId       String   @map("user_id")
+  activityDate DateTime @map("activity_date") @db.Date
+  hour         Int      @db.SmallInt
+  value        BigInt   @default(0)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@id([guildId, userId, activityDate, hour])
+  @@index([guildId, userId, activityDate])
+  @@map("community_voice_activity_hourly_daily")
+}
+
 // guildの現在メンバー(在籍スナップショット)。BotがGuildMemberAdd/Removeの
 // イベント駆動更新と、起動時・日次のフル同期(guild.members.fetchの結果での
 // 全量置換)で維持する。read API(community-game-stats)がランキング系から

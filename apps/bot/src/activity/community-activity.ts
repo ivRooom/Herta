@@ -310,6 +310,29 @@ export async function finishVoiceSession(
         update: { value: { increment: BigInt(chunk.seconds) } },
       });
     }
+    // 時間帯別の内訳 (#1144): 同じ区間を時間境界でも割り、別テーブルへ
+    // 同時加算する。日次・チャンネル別側の数値・挙動は従来どおりで、
+    // 時間帯側の日付合算は日次と一致する。収集開始前の期間は行が無い。
+    for (const chunk of voiceHourChunks(session.startedAt, endedAt)) {
+      await tx.communityVoiceActivityHourlyDaily.upsert({
+        where: {
+          guildId_userId_activityDate_hour: {
+            guildId,
+            userId,
+            activityDate: chunk.date,
+            hour: chunk.hour,
+          },
+        },
+        create: {
+          guildId,
+          userId,
+          activityDate: chunk.date,
+          hour: chunk.hour,
+          value: BigInt(chunk.seconds),
+        },
+        update: { value: { increment: BigInt(chunk.seconds) } },
+      });
+    }
     return total;
   });
 }
@@ -414,8 +437,8 @@ export async function startGameSession(
  * voiceChunksの日付按分をJSTの時間境界でも割ったもの (#1139)。
  * 各チャンクは単一の (JST日付, hour) に収まるため、日付で合算すると
  * voiceChunksと一致し、時間帯別の内訳としても使える。時間帯別の傾向
- * (community-game-stats v11のhourSeconds) の収集専用で、VC・オン
- * ラインの按分には使わない。
+ * (community-game-stats v11のhourSeconds) の収集専用で、オンライン
+ * の按分には使わない (VCはvoiceHourChunks経由で同じ按分を使う)。
  */
 export function gameHourChunks(
   start: Date,
@@ -439,6 +462,19 @@ export function gameHourChunks(
     cursor = chunkEnd;
   }
   return chunks;
+}
+
+/**
+ * gameHourChunksのVC版 (#1144)。按分ロジックはゲームと同一で、各
+ * チャンクは単一の (JST日付, hour) に収まるため、日付で合算すると
+ * voiceChunks (日次按分) と一致する。時間帯別のVC傾向
+ * (community-game-stats v12のvoiceHourSeconds) の収集専用。
+ */
+export function voiceHourChunks(
+  start: Date,
+  end: Date,
+): Array<{ date: Date; hour: number; seconds: number }> {
+  return gameHourChunks(start, end);
 }
 
 export async function finishGameSession(
