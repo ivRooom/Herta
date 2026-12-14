@@ -3,9 +3,13 @@ import { describe, expect, it } from 'vitest';
 import {
   handleNewYearPortalRequest,
   isNewYearSummaryPostConfigured,
+  isNewYearSummaryTestConfigured,
   loadNewYearSummaryPostConfig,
+  resolveNewYearSummaryPostRouteConfig,
   NEW_YEAR_SUMMARY_POST_CHANNEL_ID,
   NEW_YEAR_SUMMARY_POST_PATH,
+  NEW_YEAR_SUMMARY_TEST_CHANNEL_ID,
+  NEW_YEAR_SUMMARY_TEST_POST_PATH,
   type NewYearPortalDeps,
   type NewYearSummaryPostInput,
   type NewYearSummaryPostOperations,
@@ -107,8 +111,36 @@ function createDeps(operations?: NewYearSummaryPostOperations): {
 describe('loadNewYearSummaryPostConfig', () => {
   it('defaults to disabled with no secret (fail-closed)', () => {
     const config = loadNewYearSummaryPostConfig({});
-    expect(config).toEqual({ enabled: false, secret: null, guildId: null });
+    expect(config).toEqual({ enabled: false, testEnabled: false, secret: null, guildId: null });
     expect(isNewYearSummaryPostConfigured(config)).toBe(false);
+    expect(isNewYearSummaryTestConfigured(config)).toBe(false);
+    expect(resolveNewYearSummaryPostRouteConfig(config)).toBeNull();
+  });
+
+  it('test mode is configured independently of the production flag (S5c)', () => {
+    const config = loadNewYearSummaryPostConfig({
+      NEW_YEAR_SUMMARY_TEST_ENABLED: 'true',
+      HERTA_NEW_YEAR_POST_SECRET: 'new-year-test-secret',
+      IVRM_INTEGRATION_GUILD_ID: GUILD_ID,
+    });
+    expect(config.enabled).toBe(false);
+    expect(config.testEnabled).toBe(true);
+    expect(isNewYearSummaryPostConfigured(config)).toBe(false);
+    expect(isNewYearSummaryTestConfigured(config)).toBe(true);
+    // Either mode alone is enough to wire the listener route.
+    expect(resolveNewYearSummaryPostRouteConfig(config)).toEqual({
+      secret: 'new-year-test-secret',
+      guildId: GUILD_ID,
+    });
+  });
+
+  it('test mode without the secret wires nothing', () => {
+    const config = loadNewYearSummaryPostConfig({
+      NEW_YEAR_SUMMARY_TEST_ENABLED: 'true',
+      IVRM_INTEGRATION_GUILD_ID: GUILD_ID,
+    });
+    expect(isNewYearSummaryTestConfigured(config)).toBe(false);
+    expect(resolveNewYearSummaryPostRouteConfig(config)).toBeNull();
   });
 
   it('is not configured when the secret is missing even if enabled', () => {
@@ -282,5 +314,148 @@ describe('handleNewYearPortalRequest', () => {
     );
     expect(response.httpStatus).toBe(403);
     expect(response.payload).toEqual({ status: 'error', error: 'channel_not_postable' });
+  });
+
+  it('returns 404 on the production route when production is disabled in deps', async () => {
+    const { deps, calls } = createDeps();
+    deps.productionEnabled = false;
+    deps.testEnabled = true;
+    const response = await handleNewYearPortalRequest(
+      deps,
+      NEW_YEAR_SUMMARY_POST_PATH,
+      validBody(),
+    );
+    expect(response.httpStatus).toBe(404);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+function testKeyFor(year: number, images: WireImage[]): string {
+  const hash = createHash('sha256')
+    .update(images.map((image) => image.sha256).join(''))
+    .digest('hex');
+  return `new-year-summary-test:${year}:${hash}`;
+}
+
+function validTestBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  const images = validImages();
+  return {
+    actorDiscordUserId: ACTOR_ID,
+    channelId: NEW_YEAR_SUMMARY_TEST_CHANNEL_ID,
+    year: 2027,
+    idempotencyKey: testKeyFor(2027, images),
+    content: '【テスト投稿】新春ストーリーまとめのリハーサルです',
+    images,
+    ...overrides,
+  };
+}
+
+function createTestDeps(): ReturnType<typeof createDeps> {
+  const created = createDeps();
+  created.deps.testEnabled = true;
+  return created;
+}
+
+describe('handleNewYearPortalRequest (test mode, S5c)', () => {
+  it('posts a valid test request to the test channel', async () => {
+    const { deps, calls } = createTestDeps();
+    const response = await handleNewYearPortalRequest(
+      deps,
+      NEW_YEAR_SUMMARY_TEST_POST_PATH,
+      validTestBody(),
+    );
+    expect(response.httpStatus).toBe(200);
+    expect(response.payload).toEqual({
+      status: 'ok',
+      channelId: NEW_YEAR_SUMMARY_TEST_CHANNEL_ID,
+      messageId: 'msg-1',
+    });
+    expect(calls).toHaveLength(1);
+    const input = calls[0];
+    if (!input) throw new Error('operations was not called');
+    expect(input.channelId).toBe(NEW_YEAR_SUMMARY_TEST_CHANNEL_ID);
+    expect(input.idempotencyKey).toMatch(/^new-year-summary-test:2027:/);
+  });
+
+  it('returns 404 while the test branch is closed (fail-closed)', async () => {
+    const { deps, calls } = createDeps();
+    const response = await handleNewYearPortalRequest(
+      deps,
+      NEW_YEAR_SUMMARY_TEST_POST_PATH,
+      validTestBody(),
+    );
+    expect(response.httpStatus).toBe(404);
+    expect(response.payload).toEqual({ status: 'error', error: 'not_found' });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('rejects the production channel on the test route', async () => {
+    const { deps, calls } = createTestDeps();
+    const response = await handleNewYearPortalRequest(deps, NEW_YEAR_SUMMARY_TEST_POST_PATH, {
+      ...validTestBody(),
+      channelId: NEW_YEAR_SUMMARY_POST_CHANNEL_ID,
+    });
+    expect(response.httpStatus).toBe(400);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('rejects the test channel on the production route', async () => {
+    const { deps, calls } = createDeps();
+    const response = await handleNewYearPortalRequest(deps, NEW_YEAR_SUMMARY_POST_PATH, {
+      ...validBody(),
+      channelId: NEW_YEAR_SUMMARY_TEST_CHANNEL_ID,
+    });
+    expect(response.httpStatus).toBe(400);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('rejects a production-namespace key on the test route', async () => {
+    const { deps, calls } = createTestDeps();
+    const images = validImages();
+    const response = await handleNewYearPortalRequest(deps, NEW_YEAR_SUMMARY_TEST_POST_PATH, {
+      ...validTestBody(),
+      images,
+      idempotencyKey: keyFor(2027, images),
+    });
+    expect(response.httpStatus).toBe(400);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('rejects a test-namespace key on the production route', async () => {
+    const { deps, calls } = createDeps();
+    const images = validImages();
+    const response = await handleNewYearPortalRequest(deps, NEW_YEAR_SUMMARY_POST_PATH, {
+      ...validBody(),
+      images,
+      idempotencyKey: testKeyFor(2027, images),
+    });
+    expect(response.httpStatus).toBe(400);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('rejects a test key whose hash does not match the image set', async () => {
+    const { deps, calls } = createTestDeps();
+    const response = await handleNewYearPortalRequest(deps, NEW_YEAR_SUMMARY_TEST_POST_PATH, {
+      ...validTestBody(),
+      idempotencyKey: `new-year-summary-test:2027:${'0'.repeat(64)}`,
+    });
+    expect(response.httpStatus).toBe(400);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('rejects an image checksum mismatch on the test route too', async () => {
+    const { deps, calls } = createTestDeps();
+    const images = validImages();
+    const first = images[0];
+    if (!first) throw new Error('fixture broken');
+    first.sha256 = sha256Hex(pngBytes('tampered'));
+    const response = await handleNewYearPortalRequest(deps, NEW_YEAR_SUMMARY_TEST_POST_PATH, {
+      ...validTestBody(),
+      images,
+      idempotencyKey: testKeyFor(2027, images),
+    });
+    expect(response.httpStatus).toBe(400);
+    expect(response.payload).toEqual({ status: 'error', error: 'image_checksum_mismatch' });
+    expect(calls).toHaveLength(0);
   });
 });

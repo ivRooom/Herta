@@ -29,7 +29,9 @@ import {
 } from './plugins/valorant-portal-api.js';
 import {
   isNewYearSummaryPostConfigured,
+  isNewYearSummaryTestConfigured,
   loadNewYearSummaryPostConfig,
+  resolveNewYearSummaryPostRouteConfig,
 } from './plugins/new-year-portal-api.js';
 import { createNewYearSummaryPostOperations } from './plugins/new-year-summary-post.js';
 import {
@@ -125,14 +127,27 @@ const healthServer = healthConfig.enabled
 // S5b-1 で新春ストーリーまとめ投稿を同じリスナーへ相乗りさせた。
 // 秘密・フラグは用途別に分け、どちらか一方だけが有効でもリスナーは
 // 起動し、未配線側の prefix はサーバー層が 404 に倒す (fail-closed)。
+// S5c で新春側にテスト送信モード (専用フラグ・テスト専用チャンネル)
+// を足した: 本番・テストは独立に開閉でき、閉じているモードの
+// ルートはハンドラ側で 404 に倒れる。
 const valorantPortalConfig = loadValorantPortalApiConfig();
 const newYearSummaryPostConfig = loadNewYearSummaryPostConfig();
 let valorantPortalServer: ValorantPortalApiServer | null = null;
 
 async function startValorantPortalApi(): Promise<void> {
-  if (!valorantPortalConfig.enabled && !newYearSummaryPostConfig.enabled) return;
+  if (
+    !valorantPortalConfig.enabled &&
+    !newYearSummaryPostConfig.enabled &&
+    !newYearSummaryPostConfig.testEnabled
+  )
+    return;
   const valorantReady = isValorantPortalApiConfigured(valorantPortalConfig);
   const newYearReady = isNewYearSummaryPostConfigured(newYearSummaryPostConfig);
+  const newYearTestReady = isNewYearSummaryTestConfigured(newYearSummaryPostConfig);
+  // 新春ルートは本番・テストのどちらか一方でも配線できれば開き、
+  // モードごとの開閉は deps の productionEnabled / testEnabled で
+  // ハンドラ側に伝える (閉じているモードは 404 に倒れる)
+  const newYearRoute = resolveNewYearSummaryPostRouteConfig(newYearSummaryPostConfig);
   if (valorantPortalConfig.enabled && !valorantReady) {
     logger.warn(
       'VALORANT portal API は有効ですが、HERTA_PORTAL_API_SECRET または IVRM_INTEGRATION_GUILD_ID が不足しているため起動しません',
@@ -143,14 +158,19 @@ async function startValorantPortalApi(): Promise<void> {
       '新春ストーリーまとめ投稿は有効ですが、HERTA_NEW_YEAR_POST_SECRET または IVRM_INTEGRATION_GUILD_ID が不足しているためルートを無効化します',
     );
   }
-  if (!valorantReady && !newYearReady) return;
+  if (newYearSummaryPostConfig.testEnabled && !newYearTestReady) {
+    logger.warn(
+      '新春ストーリーまとめ テスト送信は有効ですが、HERTA_NEW_YEAR_POST_SECRET または IVRM_INTEGRATION_GUILD_ID が不足しているためテストルートを無効化します',
+    );
+  }
+  if (!valorantReady && !newYearRoute) return;
   // VALORANT 側の deps は Prisma を使うため DATABASE_URL が必須。
   // 新春側だけが有効な場合は VALORANT 側を未配線 (404) で起動する
   const valorantDepsReady = valorantReady && Boolean(process.env['DATABASE_URL']);
   if (valorantReady && !valorantDepsReady) {
     logger.warn('VALORANT portal API は DATABASE_URL が無いため起動しません');
   }
-  if (!valorantDepsReady && !newYearReady) return;
+  if (!valorantDepsReady && !newYearRoute) return;
   const guildId = valorantReady ? valorantPortalConfig.guildId : newYearSummaryPostConfig.guildId;
   if (!guildId) return;
 
@@ -227,10 +247,12 @@ async function startValorantPortalApi(): Promise<void> {
     logger,
     deps: portalDeps,
     // S5b-1: 新春ストーリーまとめ投稿 (専用秘密・専用フラグ。
-    // 未配線の間はサーバー層が /portal/new-year 配下を 404 に倒す)
-    newYearSummaryPost: newYearReady
+    // 未配線の間はサーバー層が /portal/new-year 配下を 404 に倒す)。
+    // S5c: テスト送信だけが有効な場合もルートを開き、本番モードの
+    // 開閉は productionEnabled でハンドラへ伝える
+    newYearSummaryPost: newYearRoute
       ? {
-          secret: newYearSummaryPostConfig.secret,
+          secret: newYearRoute.secret,
           deps: {
             guildId,
             guild: {
@@ -244,6 +266,8 @@ async function startValorantPortalApi(): Promise<void> {
             logger: {
               warn: (fields, message) => logger.warn(fields, message),
             },
+            productionEnabled: newYearReady,
+            testEnabled: newYearTestReady,
           },
         }
       : null,

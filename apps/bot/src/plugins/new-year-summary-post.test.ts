@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import type { Logger } from 'pino';
 import { createNewYearSummaryPostOperations } from './new-year-summary-post.js';
-import { NEW_YEAR_SUMMARY_POST_CHANNEL_ID } from './new-year-portal-api.js';
+import {
+  NEW_YEAR_SUMMARY_POST_CHANNEL_ID,
+  NEW_YEAR_SUMMARY_TEST_CHANNEL_ID,
+} from './new-year-portal-api.js';
 import type {
   NewYearSummaryPostInput,
   NewYearSummaryPostOperations,
@@ -286,5 +289,61 @@ describe('createNewYearSummaryPostOperations', () => {
     });
     const outcome = await operations.postSummary(actor, postInput());
     expect(outcome).toEqual({ status: 'unavailable' });
+  });
+
+  it('keeps test and production idempotency namespaces separate (S5c)', async () => {
+    const TEST_CHANNEL_ID = NEW_YEAR_SUMMARY_TEST_CHANNEL_ID;
+    const prod = createFakeChannel();
+    const testChannel = createFakeChannel({ id: TEST_CHANNEL_ID });
+    const channels = new Map([
+      [prod.channel.id, prod.channel],
+      [testChannel.channel.id, testChannel.channel],
+    ]);
+    const client = {
+      guilds: {
+        cache: {
+          get: (guildId: string) =>
+            guildId === GUILD_ID
+              ? {
+                  id: GUILD_ID,
+                  members: { me: { id: '999999999999999999' } },
+                  channels: {
+                    fetch: async (channelId: string) => channels.get(channelId) ?? null,
+                  },
+                }
+              : undefined,
+        },
+      },
+    };
+    const operations = createNewYearSummaryPostOperations({ client, guildId: GUILD_ID, logger });
+    // Same image digest under both namespaces: neither send
+    // satisfies the other, each posts exactly once.
+    const digest = 'd'.repeat(64);
+    const prodInput = postInput({ idempotencyKey: `new-year-summary:2027:${digest}` });
+    const testInput = postInput({
+      channelId: TEST_CHANNEL_ID,
+      idempotencyKey: `new-year-summary-test:2027:${digest}`,
+    });
+    const prodFirst = await operations.postSummary(actor, prodInput);
+    const testFirst = await operations.postSummary(actor, testInput);
+    expect(prodFirst.status).toBe('ok');
+    expect(testFirst.status).toBe('ok');
+    expect(prod.sent).toHaveLength(1);
+    expect(testChannel.sent).toHaveLength(1);
+    // Repeats within each namespace answer alreadyPosted.
+    const prodAgain = await operations.postSummary(actor, prodInput);
+    const testAgain = await operations.postSummary(actor, testInput);
+    expect(prodAgain).toEqual({
+      status: 'ok',
+      messageId: prodFirst.status === 'ok' ? prodFirst.messageId : '',
+      alreadyPosted: true,
+    });
+    expect(testAgain).toEqual({
+      status: 'ok',
+      messageId: testFirst.status === 'ok' ? testFirst.messageId : '',
+      alreadyPosted: true,
+    });
+    expect(prod.sent).toHaveLength(1);
+    expect(testChannel.sent).toHaveLength(1);
   });
 });

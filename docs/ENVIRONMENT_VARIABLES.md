@@ -104,19 +104,20 @@ Provider失敗・timeout時はlexical searchへfallbackします。
 
 ## JWT / 内部通信
 
-| 変数名                          | 必須 | 説明                                                              | 備考                                                         |
-| ------------------------------- | ---- | ----------------------------------------------------------------- | ------------------------------------------------------------ |
-| `JWT_SECRET`                    | -    | JWT 署名キー                                                      | 本番では必ず変更                                             |
-| `JWT_REFRESH_SECRET`            | -    | JWT リフレッシュ用署名キー                                        | 本番では必ず変更                                             |
-| `JWT_EXPIRATION`                | -    | アクセストークン有効期間                                          | `15m`                                                        |
-| `JWT_REFRESH_EXPIRATION`        | -    | リフレッシュトークン有効期間                                      | `7d`                                                         |
-| `INTERNAL_JWT_SECRET`           | -    | Bot ↔ API 内部通信用署名キー                                      | 本番では必ず変更                                             |
-| `VALORANT_PORTAL_API_ENABLED`   | -    | VALORANT ポータル API リスナーの有効化 (既定 OFF)                 | Bot。[VALORANT_PORTAL_API.md](./VALORANT_PORTAL_API.md) 参照 |
-| `HERTA_PORTAL_API_SECRET`       | -    | ポータル API の HMAC 秘密 (S6 専用、値はリポジトリに書かない)     | Bot / ポータル API 有効時必須                                |
-| `VALORANT_PORTAL_API_HOST`      | -    | ポータル API の待受ホスト                                         | Bot (既定 `127.0.0.1`)                                       |
-| `VALORANT_PORTAL_API_PORT`      | -    | ポータル API の待受ポート                                         | Bot (既定 `3100`)                                            |
-| `NEW_YEAR_SUMMARY_POST_ENABLED` | -    | 新春ストーリーまとめ投稿ルートの有効化 (既定 OFF)                 | Bot。[VALORANT_PORTAL_API.md](./VALORANT_PORTAL_API.md) 参照 |
-| `HERTA_NEW_YEAR_POST_SECRET`    | -    | まとめ投稿ルートの HMAC 秘密 (用途専用、値はリポジトリに書かない) | Bot / まとめ投稿有効時必須                                   |
+| 変数名                          | 必須 | 説明                                                              | 備考                                                           |
+| ------------------------------- | ---- | ----------------------------------------------------------------- | -------------------------------------------------------------- |
+| `JWT_SECRET`                    | -    | JWT 署名キー                                                      | 本番では必ず変更                                               |
+| `JWT_REFRESH_SECRET`            | -    | JWT リフレッシュ用署名キー                                        | 本番では必ず変更                                               |
+| `JWT_EXPIRATION`                | -    | アクセストークン有効期間                                          | `15m`                                                          |
+| `JWT_REFRESH_EXPIRATION`        | -    | リフレッシュトークン有効期間                                      | `7d`                                                           |
+| `INTERNAL_JWT_SECRET`           | -    | Bot ↔ API 内部通信用署名キー                                      | 本番では必ず変更                                               |
+| `VALORANT_PORTAL_API_ENABLED`   | -    | VALORANT ポータル API リスナーの有効化 (既定 OFF)                 | Bot。[VALORANT_PORTAL_API.md](./VALORANT_PORTAL_API.md) 参照   |
+| `HERTA_PORTAL_API_SECRET`       | -    | ポータル API の HMAC 秘密 (S6 専用、値はリポジトリに書かない)     | Bot / ポータル API 有効時必須                                  |
+| `VALORANT_PORTAL_API_HOST`      | -    | ポータル API の待受ホスト                                         | Bot (既定 `127.0.0.1`)                                         |
+| `VALORANT_PORTAL_API_PORT`      | -    | ポータル API の待受ポート                                         | Bot (既定 `3100`)                                              |
+| `NEW_YEAR_SUMMARY_POST_ENABLED` | -    | 新春ストーリーまとめ投稿ルートの有効化 (既定 OFF)                 | Bot。[VALORANT_PORTAL_API.md](./VALORANT_PORTAL_API.md) 参照   |
+| `NEW_YEAR_SUMMARY_TEST_ENABLED` | -    | 新春ストーリーまとめ テスト送信ルートの有効化 (既定 OFF)          | Bot。本番フラグとは独立 (テスト専用チャンネルへのリハーサル用) |
+| `HERTA_NEW_YEAR_POST_SECRET`    | -    | まとめ投稿ルートの HMAC 秘密 (用途専用、値はリポジトリに書かない) | Bot / まとめ投稿有効時必須                                     |
 
 本番 (`docker-compose.common.yml`) では Bot へ上記 VALORANT ポータル API の変数の
 うち有効化と秘密をパススルーし、`VALORANT_PORTAL_API_HOST` は compose ネット
