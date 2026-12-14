@@ -262,6 +262,7 @@ Embed で投稿する (ivrm-web #2453)。抽選の実行・記録・本人の
 | env                             | 役割                                                             |
 | ------------------------------- | ---------------------------------------------------------------- |
 | `NEW_YEAR_SUMMARY_POST_ENABLED` | 有効化フラグ (既定 OFF)                                          |
+| `NEW_YEAR_SUMMARY_TEST_ENABLED` | テスト送信ルートの有効化フラグ (既定 OFF、本番フラグとは独立)    |
 | `HERTA_NEW_YEAR_POST_SECRET`    | 用途専用の HMAC 秘密。S6 の `HERTA_PORTAL_API_SECRET` とは分ける |
 | `IVRM_INTEGRATION_GUILD_ID`     | 対象 Guild (S6 と同じ env)                                       |
 
@@ -272,9 +273,24 @@ Embed で投稿する (ivrm-web #2453)。抽選の実行・記録・本人の
   nginx 側も `location ^~ /portal/new-year/` で
   `client_max_body_size 9m` を設定する。
 
-| エンドポイント                       | 内容                                                                                                      |
-| ------------------------------------ | --------------------------------------------------------------------------------------------------------- |
-| `POST /portal/new-year/summary/post` | まとめ投稿。body: `actorDiscordUserId`、`channelId`、`year`、`idempotencyKey`、`content`、`images` (下記) |
+| エンドポイント                            | 内容                                                                                                      |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `POST /portal/new-year/summary/post`      | まとめ投稿。body: `actorDiscordUserId`、`channelId`、`year`、`idempotencyKey`、`content`、`images` (下記) |
+| `POST /portal/new-year/summary/test-post` | テスト送信 (S5c、ivrm-web #2799)。サンプルデータの画像をテスト専用チャンネルへ投稿するリハーサル用        |
+
+テスト送信ルートは検証がテスト分岐になる以外は本番ルートと
+同じ契約で、署名・秘密・画像検証は共用する:
+
+- テストフラグ (`NEW_YEAR_SUMMARY_TEST_ENABLED`) が OFF の間は
+  ルート自体が 404。本番フラグだけ ON の構成では開かない
+  (逆に、本番フラグ OFF でもテストフラグだけで開ける)。
+- `channelId` はテスト専用チャンネルの固定値
+  `1520646806961258636` と一致しなければ `400 invalid_request`。
+  本番チャンネル宛のテスト送信は受け付けない。
+- `idempotencyKey` は別名前空間
+  `new-year-summary-test:{year}:{sha256}` の形が必須で、本番
+  名前空間のキーとは相互に流用できない (alreadyPosted の保持も
+  キー全体で名前空間化されるため、本番の再送判定へ影響しない)。
 
 - `channelId` は固定値 `1042846508309020782` と一致しなければ
   `400 invalid_request` (任意チャンネルへは送れない)。

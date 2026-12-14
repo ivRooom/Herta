@@ -28,12 +28,29 @@ import type { ValorantPortalMemberInfo } from './valorant-portal-api.js';
  *
  * 投稿は Admin のボタン操作起点のみで、定期実行・自動投稿の経路
  * は作らない (盲投稿せず運営確認後、という要件どおり)。
+ *
+ * S5c (#2799) でテスト送信用の別ルート
+ * (`/portal/new-year/summary/test-post`) を追加した。本番当日前に
+ * Admin からサンプルデータで通し検証するためのもので、検証は
+ * テスト分岐になる: 宛先はテスト専用チャンネル
+ * `1520646806961258636` のみ許可し、冪等キーは別名前空間
+ * `new-year-summary-test:{year}:{hash}` を必須にする。署名・秘密・
+ * 画像検証は本番ルートと共用するが、フラグは
+ * `NEW_YEAR_SUMMARY_TEST_ENABLED` で分離し、本番フラグ OFF の
+ * ままでもリハーサルだけを開けられる (逆も同じ)。テスト分岐が
+ * 閉じている間はテストルート自体を 404 に倒し、本番ルートの
+ * 検証には一切手を入れない。
  */
 
 export const NEW_YEAR_PORTAL_API_PREFIX = '/portal/new-year';
 export const NEW_YEAR_SUMMARY_POST_PATH = `${NEW_YEAR_PORTAL_API_PREFIX}/summary/post`;
+/** テスト送信用ルート (S5c)。テスト分岐が開いている間だけ応答する */
+export const NEW_YEAR_SUMMARY_TEST_POST_PATH = `${NEW_YEAR_PORTAL_API_PREFIX}/summary/test-post`;
 /** 投稿先チャンネル (確定値)。リクエスト側の指定と一致必須 */
 export const NEW_YEAR_SUMMARY_POST_CHANNEL_ID = '1042846508309020782';
+/** テスト投稿先チャンネル (確定値、Kanata 2026-12-14)。
+ * テストモード時のみ許可し、本番モードでは一致必須の対象にしない */
+export const NEW_YEAR_SUMMARY_TEST_CHANNEL_ID = '1520646806961258636';
 /** 当該ルートのみの body 上限 (S6 の 8KB とは別に判定する) */
 export const NEW_YEAR_PORTAL_MAX_BODY_BYTES = 8 * 1024 * 1024;
 /** Discord のメッセージ本文上限 */
@@ -46,6 +63,7 @@ export const NEW_YEAR_SUMMARY_POST_MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const DISCORD_ID_PATTERN = /^\d{17,20}$/;
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
 const IDEMPOTENCY_KEY_PATTERN = /^new-year-summary:(\d{4}):([0-9a-f]{64})$/;
+const TEST_IDEMPOTENCY_KEY_PATTERN = /^new-year-summary-test:(\d{4}):([0-9a-f]{64})$/;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 // ---------------------------------------------------------------------------
@@ -55,6 +73,11 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 export interface NewYearSummaryPostConfig {
   /** `NEW_YEAR_SUMMARY_POST_ENABLED=true` のときだけ true (既定 OFF) */
   enabled: boolean;
+  /**
+   * `NEW_YEAR_SUMMARY_TEST_ENABLED=true` のときだけ true (既定 OFF)。
+   * 本番フラグとは独立で、テストルートの開閉だけを決める (S5c)
+   */
+  testEnabled: boolean;
   /** 専用 HMAC 秘密。値そのものはコード・ログへ出さない */
   secret: string | null;
   /** 対象 Guild (単一前提)。`IVRM_INTEGRATION_GUILD_ID` から読む */
@@ -68,16 +91,39 @@ export function loadNewYearSummaryPostConfig(
   const secret = env['HERTA_NEW_YEAR_POST_SECRET']?.trim() ?? '';
   return {
     enabled: env['NEW_YEAR_SUMMARY_POST_ENABLED']?.trim().toLowerCase() === 'true',
+    testEnabled: env['NEW_YEAR_SUMMARY_TEST_ENABLED']?.trim().toLowerCase() === 'true',
     secret: secret.length > 0 ? secret : null,
     guildId: DISCORD_ID_PATTERN.test(guildId) ? guildId : null,
   };
 }
 
-/** ルートを配線できる設定か (有効化 + 秘密 + Guild が揃っている) */
+/** 本番ルートを配線できる設定か (有効化 + 秘密 + Guild が揃っている) */
 export function isNewYearSummaryPostConfigured(
   config: NewYearSummaryPostConfig,
 ): config is NewYearSummaryPostConfig & { secret: string; guildId: string } {
   return config.enabled && config.secret !== null && config.guildId !== null;
+}
+
+/** テストルートを配線できる設定か (テスト有効化 + 秘密 + Guild) */
+export function isNewYearSummaryTestConfigured(
+  config: NewYearSummaryPostConfig,
+): config is NewYearSummaryPostConfig & { secret: string; guildId: string } {
+  return config.testEnabled && config.secret !== null && config.guildId !== null;
+}
+
+/**
+ * リスナーへ渡す新春ルートの設定。本番・テストのどちらか一方でも
+ * 配線できるモードがあれば、秘密と Guild を確定させて返す
+ * (どちらも閉じていれば null で、サーバー層は prefix 配下を
+ * 一律 404 に倒す)。モードごとの開閉は deps 側の
+ * productionEnabled / testEnabled が別に担う。
+ */
+export function resolveNewYearSummaryPostRouteConfig(
+  config: NewYearSummaryPostConfig,
+): { secret: string; guildId: string } | null {
+  if (config.secret === null || config.guildId === null) return null;
+  if (!config.enabled && !config.testEnabled) return null;
+  return { secret: config.secret, guildId: config.guildId };
 }
 
 // ---------------------------------------------------------------------------
@@ -128,6 +174,17 @@ export interface NewYearPortalDeps {
   logger?: {
     warn: (fields: Record<string, unknown>, message: string) => void;
   };
+  /**
+   * 本番まとめ投稿を許可するか (main が本番フラグの配線状態から渡す)。
+   * false の間は本番ルートを 404 に倒す。未指定は true (既存の
+   * 呼び出し・テスト互換)
+   */
+  productionEnabled?: boolean;
+  /**
+   * テスト投稿を許可するか (main がテストフラグの配線状態から渡す)。
+   * 未指定は false: テストルートは明示的に有効化された配線でのみ開く
+   */
+  testEnabled?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -250,13 +307,19 @@ async function handleSummaryPost(
   deps: NewYearPortalDeps,
   actor: ValorantPortalMemberInfo,
   body: Record<string, unknown>,
+  testMode: boolean,
 ): Promise<NewYearPortalResponse> {
   if (!deps.operations) return error(503, 'unavailable');
+  // 宛先の固定値検証はモードごとに分ける: 本番は本番チャンネル
+  // のみ、テストはテスト専用チャンネルのみ (相互に受け付けない)
+  const expectedChannelId = testMode
+    ? NEW_YEAR_SUMMARY_TEST_CHANNEL_ID
+    : NEW_YEAR_SUMMARY_POST_CHANNEL_ID;
   const channelId = body['channelId'];
   if (
     typeof channelId !== 'string' ||
     !DISCORD_ID_PATTERN.test(channelId) ||
-    channelId !== NEW_YEAR_SUMMARY_POST_CHANNEL_ID
+    channelId !== expectedChannelId
   ) {
     return error(400, 'invalid_request');
   }
@@ -277,10 +340,12 @@ async function handleSummaryPost(
   if (parsed.status !== 'ok') return error(400, 'invalid_request');
   // 冪等キーは設計どおり `new-year-summary:{year}:{画像 sha256
   // 連結の sha256}` の形を必須とし、year と画像集合の両方に
-  // 結合させる (別内容・別年へのキーの使い回しを防ぐ)
+  // 結合させる (別内容・別年へのキーの使い回しを防ぐ)。
+  // テストモードは別名前空間 `new-year-summary-test:` を必須に
+  // し、本番キーとの相互流用をどちらの向きでも拒否する
   const idempotencyKey = body['idempotencyKey'];
-  const keyMatch =
-    typeof idempotencyKey === 'string' ? IDEMPOTENCY_KEY_PATTERN.exec(idempotencyKey) : null;
+  const keyPattern = testMode ? TEST_IDEMPOTENCY_KEY_PATTERN : IDEMPOTENCY_KEY_PATTERN;
+  const keyMatch = typeof idempotencyKey === 'string' ? keyPattern.exec(idempotencyKey) : null;
   if (!keyMatch || keyMatch[1] !== String(year)) return error(400, 'invalid_request');
   const expectedKeyHash = createHash('sha256')
     .update(parsed.images.map((image) => image.sha256).join(''))
@@ -304,18 +369,30 @@ async function handleSummaryPost(
   });
 }
 
-export const NEW_YEAR_PORTAL_ROUTES = [NEW_YEAR_SUMMARY_POST_PATH] as const;
+export const NEW_YEAR_PORTAL_ROUTES = [
+  NEW_YEAR_SUMMARY_POST_PATH,
+  NEW_YEAR_SUMMARY_TEST_POST_PATH,
+] as const;
 
 /**
  * 認証済みリクエストの処理本体 (当該 prefix 用)。例外は投げず、
  * 内部エラーは `unavailable` に倒す (詳細は出さない)。
+ * モードが閉じているルートは存在自体を伏せて 404 に倒す
+ * (fail-closed): テストルートは deps.testEnabled が true の
+ * 配線でのみ、本番ルートは deps.productionEnabled が false
+ * でない配線でのみ応答する。
  */
 export async function handleNewYearPortalRequest(
   deps: NewYearPortalDeps,
   pathname: string,
   body: unknown,
 ): Promise<NewYearPortalResponse> {
-  if (pathname !== NEW_YEAR_SUMMARY_POST_PATH) return error(404, 'not_found');
+  const testMode = pathname === NEW_YEAR_SUMMARY_TEST_POST_PATH;
+  if (pathname !== NEW_YEAR_SUMMARY_POST_PATH && !testMode) {
+    return error(404, 'not_found');
+  }
+  if (testMode && deps.testEnabled !== true) return error(404, 'not_found');
+  if (!testMode && deps.productionEnabled === false) return error(404, 'not_found');
   if (!isRecord(body)) return error(400, 'invalid_request');
   const actorId = body['actorDiscordUserId'];
   if (typeof actorId !== 'string' || !DISCORD_ID_PATTERN.test(actorId)) {
@@ -329,7 +406,7 @@ export async function handleNewYearPortalRequest(
   }
   if (!actor) return error(403, 'actor_not_in_guild');
   try {
-    return await handleSummaryPost(deps, actor, body);
+    return await handleSummaryPost(deps, actor, body, testMode);
   } catch {
     return error(503, 'unavailable');
   }

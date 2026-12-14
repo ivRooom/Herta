@@ -116,6 +116,7 @@ Provider失敗・timeout時はlexical searchへfallbackします。
 | `VALORANT_PORTAL_API_HOST`      | -    | ポータル API の待受ホスト                                         | Bot (既定 `127.0.0.1`)                                       |
 | `VALORANT_PORTAL_API_PORT`      | -    | ポータル API の待受ポート                                         | Bot (既定 `3100`)                                            |
 | `NEW_YEAR_SUMMARY_POST_ENABLED` | -    | 新春ストーリーまとめ投稿ルートの有効化 (既定 OFF)                 | Bot。[VALORANT_PORTAL_API.md](./VALORANT_PORTAL_API.md) 参照 |
+| `NEW_YEAR_SUMMARY_TEST_ENABLED` | -    | 新春ストーリーまとめ テスト送信ルートの有効化 (既定 OFF)           | Bot。本番フラグとは独立 (テスト専用チャンネルへのリハーサル用) |
 | `HERTA_NEW_YEAR_POST_SECRET`    | -    | まとめ投稿ルートの HMAC 秘密 (用途専用、値はリポジトリに書かない) | Bot / まとめ投稿有効時必須                                   |
 
 本番 (`docker-compose.common.yml`) では Bot へ上記 VALORANT ポータル API の変数の

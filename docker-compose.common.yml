@@ -198,6 +198,9 @@ services:
       # 新春ストーリーまとめ投稿 (S5b-1)。既定OFF。同じリスナーへ
       # 相乗りし、秘密は用途専用に分ける (値はここへ直書きしない)。
       NEW_YEAR_SUMMARY_POST_ENABLED: ${NEW_YEAR_SUMMARY_POST_ENABLED:-false}
+      # 新春ストーリーまとめ テスト送信 (S5c)。既定OFF。本番フラグとは
+      # 独立で、テスト専用チャンネルへのリハーサル送信時のみONにする。
+      NEW_YEAR_SUMMARY_TEST_ENABLED: ${NEW_YEAR_SUMMARY_TEST_ENABLED:-false}
       HERTA_NEW_YEAR_POST_SECRET: ${HERTA_NEW_YEAR_POST_SECRET:-}
       HERTA_POINTS_SECRET: ${HERTA_POINTS_SECRET:-}
       HERTA_TICKET_SECRET: ${HERTA_TICKET_SECRET:-}
