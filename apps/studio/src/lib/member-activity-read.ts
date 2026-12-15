@@ -22,6 +22,12 @@ export interface MemberActivityReadInput {
   /** Upper bound for occurredAt, exclusive (maps to the feed's toExclusive). */
   toExclusive: Date | null;
   userId: string | null;
+  /** Target-axis filter: exact match on metadata.targetUserId, for the
+   * event types whose ledger userId carries the executor (role /
+   * sanction / kick rows). Lets the consumer read "what was done to
+   * this member" instead of only "what this member did" (ivrm-web
+   * #2869). */
+  targetUserId: string | null;
   channelId: string | null;
   /** Exact event type match. A single type is the contract; listing every
    * type is equivalent to omitting the filter. */
@@ -48,7 +54,17 @@ const SNOWFLAKE_PATTERN = /^\d{17,20}$/;
 const EVENT_TYPE_PATTERN = /^[a-z0-9_]{1,32}$/;
 const ISO_TIMESTAMP_PATTERN =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})$/;
-const ALLOWED_KEYS = ['guildId', 'from', 'to', 'userId', 'channelId', 'event', 'page', 'pageSize'];
+const ALLOWED_KEYS = [
+  'guildId',
+  'from',
+  'to',
+  'userId',
+  'targetUserId',
+  'channelId',
+  'event',
+  'page',
+  'pageSize',
+];
 const MAX_BODY_BYTES = 8192;
 const MAX_PAGE = 100000;
 
@@ -143,9 +159,11 @@ export async function authorizeMemberActivityRead(
   const from = parseTimestamp(value.from);
   const toExclusive = parseTimestamp(value.to);
   const userId = parseSnowflake(value.userId);
+  const targetUserId = parseSnowflake(value.targetUserId);
   const channelId = parseSnowflake(value.channelId);
   if (from === undefined || toExclusive === undefined) return fail(422, 'invalid_request');
-  if (userId === undefined || channelId === undefined) return fail(422, 'invalid_request');
+  if (userId === undefined || targetUserId === undefined || channelId === undefined)
+    return fail(422, 'invalid_request');
   if (from && toExclusive && from.getTime() > toExclusive.getTime())
     return fail(422, 'invalid_request');
 
@@ -175,7 +193,7 @@ export async function authorizeMemberActivityRead(
     pageSize = Number(value.pageSize);
   }
 
-  return { guildId, from, toExclusive, userId, channelId, event, page, pageSize };
+  return { guildId, from, toExclusive, userId, targetUserId, channelId, event, page, pageSize };
 }
 
 /**

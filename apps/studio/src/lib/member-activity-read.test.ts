@@ -61,6 +61,7 @@ test('binds the guild server-side: body guildId is only a consistency check', as
       from: input.from,
       toExclusive: input.toExclusive,
       userId: input.userId,
+      targetUserId: input.targetUserId,
       channelId: input.channelId,
       event: input.event,
       page: input.page,
@@ -70,6 +71,7 @@ test('binds the guild server-side: body guildId is only a consistency check', as
       from: null,
       toExclusive: null,
       userId: null,
+      targetUserId: null,
       channelId: null,
       event: null,
       page: 1,
@@ -112,12 +114,24 @@ test('parses filters including the H1 overwrite event types', async () => {
   assert.equal(input.pageSize, 200);
 });
 
+test('parses the targetUserId target-axis filter', async () => {
+  const input = await authorizeMemberActivityRead(
+    request({ guildId, targetUserId: '100000000000000005', event: 'member_ban' }),
+    environment,
+  );
+  assert.ok(!(input instanceof Response));
+  assert.equal(input.targetUserId, '100000000000000005');
+  assert.equal(input.userId, null);
+});
+
 test('rejects malformed bodies with 422', async () => {
   const cases: Request[] = [
     request({ guildId, events: ['channel_overwrite_create'] }),
     request({ guildId, event: 'Channel Overwrite' }),
     request({ guildId, event: 'channel-overwrite-update' }),
     request({ guildId, userId: 'not-a-snowflake' }),
+    request({ guildId, targetUserId: 'not-a-snowflake' }),
+    request({ guildId, targetUserId: 123 }),
     request({ guildId, from: '2026-11-27T00:00:00.000Z', to: '2026-11-20T00:00:00.000Z' }),
     request({ guildId, from: '2026-11-20' }),
     request({ guildId, page: 0 }),

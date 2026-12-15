@@ -17,6 +17,7 @@ export async function POST(request: Request) {
       toExclusive: input.toExclusive,
       event: input.event,
       userId: input.userId,
+      targetUserId: input.targetUserId,
       channelId: input.channelId,
       page: input.page,
       pageSize: input.pageSize,

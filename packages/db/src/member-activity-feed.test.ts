@@ -94,6 +94,39 @@ test('pageSizeは上限50へclampされ、pageも総ページ数へclampされ�
   assert.equal(captured.findManyArgs?.skip, 100);
 });
 
+test('targetUserId指定時はmetadata.targetUserIdへの完全一致がwhereへ反映される', async () => {
+  const { prisma, captured } = fakePrisma(0);
+
+  await searchMemberActivityEvents(prisma, {
+    guildId: '100000000000000009',
+    targetUserId: '100000000000000001',
+  });
+
+  assert.deepEqual(captured.findManyArgs?.where, {
+    guildId: '100000000000000009',
+    metadata: { path: ['targetUserId'], equals: '100000000000000001' },
+  });
+  assert.deepEqual(captured.countWhere, captured.findManyArgs?.where);
+});
+
+test('targetUserIdはuserId・eventフィルタとANDで効く', async () => {
+  const { prisma, captured } = fakePrisma(0);
+
+  await searchMemberActivityEvents(prisma, {
+    guildId: '100000000000000009',
+    userId: '100000000000000002',
+    targetUserId: '100000000000000001',
+    event: 'member_ban',
+  });
+
+  assert.deepEqual(captured.findManyArgs?.where, {
+    guildId: '100000000000000009',
+    event: 'member_ban',
+    userId: '100000000000000002',
+    metadata: { path: ['targetUserId'], equals: '100000000000000001' },
+  });
+});
+
 test('フィルタ未指定時はguildIdのみで検索し既定ページングを使う', async () => {
   const { prisma, captured } = fakePrisma(0);
 

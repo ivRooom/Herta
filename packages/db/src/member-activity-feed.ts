@@ -27,6 +27,15 @@ export interface MemberActivityFeedFilters {
   event?: string | null;
   /** userIdカラムへの完全一致フィルタ(event種別によっては実行者が入る。呼び出し側の解釈に委ねる)。 */
   userId?: string | null;
+  /**
+   * metadata.targetUserIdへの完全一致フィルタ(対象軸)。role_add / role_remove /
+   * member_timeout_add / member_timeout_remove / member_ban / member_unban /
+   * member_leave / message_deleteは
+   * userIdに実行者が入り対象者はmetadata.targetUserIdへ入るため、「受けた側」で
+   * 引くにはこのフィルタが要る(ivrm-web #2869)。JSON path比較のため完全一致のみ
+   * (countRecentUserEventsと同じ方式)。userId等の他フィルタとはANDで効く。
+   */
+  targetUserId?: string | null;
   /** channelIdカラムへの完全一致フィルタ。 */
   channelId?: string | null;
   /** event種別・userId・channelId・messageIdに対する部分一致検索(大小無視)。 */
@@ -74,6 +83,9 @@ export async function searchMemberActivityEvents(
     guildId: filters.guildId,
     ...(filters.event ? { event: filters.event } : {}),
     ...(filters.userId ? { userId: filters.userId } : {}),
+    ...(filters.targetUserId
+      ? { metadata: { path: ['targetUserId'], equals: filters.targetUserId } }
+      : {}),
     ...(filters.channelId ? { channelId: filters.channelId } : {}),
     ...(filters.from || filters.toExclusive ? { occurredAt } : {}),
     ...(query
