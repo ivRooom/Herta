@@ -540,6 +540,8 @@ const DISCORD_ACTIVITY_EVENT_LABELS: Record<string, string> = {
   message_create: 'メッセージ作成',
   message_update: 'メッセージ編集',
   message_delete: 'メッセージ削除',
+  reaction_add: 'リアクション追加',
+  reaction_remove: 'リアクション削除',
   emoji_create: '絵文字登録',
   emoji_update: '絵文字変更',
   emoji_delete: '絵文字削除',

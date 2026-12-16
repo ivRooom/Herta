@@ -5,11 +5,13 @@ import { MEMBER_ACTIVITY_EVENT_TYPES } from './activity-log-repository.js';
 import {
   backfillChannelOverwriteEvents,
   buildChannelOverwriteRecordInput,
+  buildReactionRecordInput,
   diffPermissionOverwrites,
   MEMBER_ACTIVITY_EVENT_LABELS,
   normalizeActivityLogConfig,
   permissionOverwriteState,
   type ChannelOverwriteAuditEntryLike,
+  type MessageReactionLike,
 } from './activity-log.js';
 
 describe('normalizeActivityLogConfig', () => {
@@ -18,6 +20,7 @@ describe('normalizeActivityLogConfig', () => {
       enabled: false,
       trackVoice: true,
       trackMessages: true,
+      trackReactions: true,
       trackEmoji: true,
       trackInvites: true,
       trackNicknameAvatar: true,
@@ -61,6 +64,7 @@ describe('normalizeActivityLogConfig', () => {
     const config = normalizeActivityLogConfig({
       trackVoice: false,
       trackMessages: false,
+      trackReactions: false,
       trackEmoji: false,
       trackInvites: false,
       trackNicknameAvatar: false,
@@ -75,6 +79,7 @@ describe('normalizeActivityLogConfig', () => {
     });
     expect(config.trackVoice).toBe(false);
     expect(config.trackMessages).toBe(false);
+    expect(config.trackReactions).toBe(false);
     expect(config.trackEmoji).toBe(false);
     expect(config.trackInvites).toBe(false);
     expect(config.trackNicknameAvatar).toBe(false);
@@ -127,6 +132,83 @@ describe('MEMBER_ACTIVITY_EVENT_LABELS', () => {
       expect(label).toBeTruthy();
       expect(label).not.toBe(eventType);
     }
+  });
+});
+
+describe('buildReactionRecordInput', () => {
+  function reactionLike(overrides: Partial<MessageReactionLike> = {}): MessageReactionLike {
+    return {
+      emoji: { id: '100000000000000010', name: 'party', animated: false },
+      message: {
+        id: 'message-1',
+        channelId: 'channel-1',
+        guildId: 'guild-1',
+        author: { id: 'author-1' },
+      },
+      ...overrides,
+    };
+  }
+
+  it('追加: 本人をuserId、投稿者をtargetUserId、絵文字識別子をmetadataに記録する', () => {
+    const input = buildReactionRecordInput('guild-1', 'reaction_add', reactionLike(), {
+      id: 'user-1',
+    });
+    expect(input).not.toBeNull();
+    expect(input!.event).toBe('reaction_add');
+    expect(input!.userId).toBe('user-1');
+    expect(input!.channelId).toBe('channel-1');
+    expect(input!.messageId).toBe('message-1');
+    expect(input!.content ?? null).toBeNull();
+    expect(input!.metadata).toEqual({
+      targetUserId: 'author-1',
+      emojiId: '100000000000000010',
+      emojiName: 'party',
+      emojiAnimated: false,
+    });
+  });
+
+  it('削除: 標準絵文字はemojiIdがnullになり、文字そのものがemojiNameになる', () => {
+    const input = buildReactionRecordInput(
+      'guild-1',
+      'reaction_remove',
+      reactionLike({ emoji: { id: null, name: '👍', animated: false } }),
+      { id: 'user-1' },
+    );
+    expect(input).not.toBeNull();
+    expect(input!.event).toBe('reaction_remove');
+    expect(input!.metadata).toMatchObject({ emojiId: null, emojiName: '👍' });
+  });
+
+  it('投稿者が解決できない場合はtargetUserIdをnullにする(推測しない)', () => {
+    const input = buildReactionRecordInput(
+      'guild-1',
+      'reaction_add',
+      reactionLike({
+        message: { id: 'message-1', channelId: 'channel-1', guildId: 'guild-1', author: null },
+      }),
+      { id: 'user-1' },
+    );
+    expect(input).not.toBeNull();
+    expect(input!.metadata).toMatchObject({ targetUserId: null });
+  });
+
+  it('DM(guildIdなし)と他guildのリアクションは記録しない', () => {
+    expect(
+      buildReactionRecordInput(
+        'guild-1',
+        'reaction_add',
+        reactionLike({
+          message: { id: 'message-1', channelId: 'channel-1', guildId: null, author: null },
+        }),
+        { id: 'user-1' },
+      ),
+    ).toBeNull();
+    expect(
+      buildReactionRecordInput('guild-1', 'reaction_add', reactionLike(), { id: 'user-1' }),
+    ).not.toBeNull();
+    expect(
+      buildReactionRecordInput('guild-2', 'reaction_add', reactionLike(), { id: 'user-1' }),
+    ).toBeNull();
   });
 });
 
