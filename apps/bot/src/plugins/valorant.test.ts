@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { MessageFlags, type ChatInputCommandInteraction } from 'discord.js';
-import { normalizeValorantConfig, valorantPlugin } from './valorant.js';
+import { ButtonStyle, MessageFlags, type ChatInputCommandInteraction } from 'discord.js';
+import {
+  buildValorantStoreLinkMessage,
+  normalizeValorantConfig,
+  valorantPlugin,
+  VALORANT_STORE_PORTAL_URL,
+} from './valorant.js';
 import { valorantManifest } from '@herta/plugin-catalog';
 
 vi.mock('./valorant-pick-card.js', () => ({
@@ -298,5 +303,73 @@ describe('VALORANT button recruitment slash command', () => {
         flags: MessageFlags.Ephemeral,
       }),
     );
+  });
+});
+
+describe('VALORANT store link entry command (#1152)', () => {
+  it('registers the store subcommand in the manifest', () => {
+    const store = valorantManifest.commands[0]!.subcommands!.find(({ name }) => name === 'store');
+    expect(store).toBeDefined();
+    expect(store?.options ?? []).toHaveLength(0);
+  });
+
+  it('builds a login embed with an extension login link button', () => {
+    const message = buildValorantStoreLinkMessage();
+    expect(message.embeds).toHaveLength(1);
+    const embed = message.embeds[0]!.data;
+    expect(embed.title).toBe('Riotアカウントにログイン');
+    expect(embed.description).toContain('VALORANTストア連携');
+    const fieldText = (embed.fields ?? [])
+      .map((field) => `${field.name}\n${field.value}`)
+      .join('\n');
+    expect(fieldText).toContain('拡張機能でログイン');
+    expect(fieldText).toContain('ペアリングコード');
+    expect(fieldText).toContain('貼り付け');
+    expect(message.components).toHaveLength(1);
+    const buttons = message.components[0]!.components;
+    expect(buttons).toHaveLength(1);
+    const buttonData = buttons[0]!.data as { label?: string; style?: ButtonStyle; url?: string };
+    expect(buttonData.label).toBe('拡張機能でログイン');
+    expect(buttonData.style).toBe(ButtonStyle.Link);
+    expect(buttonData.url).toBe(VALORANT_STORE_PORTAL_URL);
+    expect(VALORANT_STORE_PORTAL_URL).toBe('https://member.ivrm.jp/games/valorant');
+  });
+
+  it('answers /valorant store privately without touching the database', async () => {
+    const reply = vi.fn().mockResolvedValue({});
+    const followUp = vi.fn().mockResolvedValue({});
+    const interaction = {
+      guildId: 'guild',
+      channelId: 'channel',
+      user: { id: 'owner' },
+      appPermissions: null,
+      options: {
+        getSubcommand: () => 'store',
+        getString: () => null,
+        getBoolean: () => null,
+        getUser: () => null,
+        getMember: () => null,
+      },
+      deferred: false,
+      replied: false,
+      deferReply: vi.fn(),
+      reply,
+      editReply: vi.fn(),
+      followUp,
+      client: undefined,
+    };
+    const context = {
+      config: { enabled: true },
+      prisma: {},
+      logger: { error: vi.fn(), warn: vi.fn() },
+    } as unknown as Parameters<NonNullable<typeof valorantPlugin.provideCommands>>[0];
+    const commands = await valorantPlugin.provideCommands!(context);
+    await commands[0]!.execute(interaction as unknown as ChatInputCommandInteraction);
+    expect(reply).toHaveBeenCalledOnce();
+    expect(followUp).not.toHaveBeenCalled();
+    const payload = reply.mock.calls[0]![0];
+    expect(payload.flags).toBe(MessageFlags.Ephemeral);
+    expect(payload.embeds[0].data.title).toBe('Riotアカウントにログイン');
+    expect(payload.components[0].components[0].data.url).toBe(VALORANT_STORE_PORTAL_URL);
   });
 });
