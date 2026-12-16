@@ -12,6 +12,10 @@ on:
       - 'deploy/aws/backup-monitoring/**'
       - '.github/workflows/backup-monitoring-iac-ci.yml'
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
