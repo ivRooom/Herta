@@ -379,6 +379,18 @@ export const valorantManifest: PluginManifest = {
           name: 'store',
           description: 'VALORANTストア連携（デイリー／ナイトマーケット）の入口を案内します',
         },
+        {
+          name: 'daily',
+          description: '今日のデイリーストアとフィーチャードバンドルを表示します（要ストア連携）',
+        },
+        {
+          name: 'nightmarket',
+          description: '開催中のナイトマーケットを表示します（要ストア連携）',
+        },
+        {
+          name: 'wallet',
+          description: 'VALORANTポイントなどの残高を表示します（要ストア連携）',
+        },
       ],
     },
   ],
