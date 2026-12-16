@@ -204,6 +204,53 @@ async function handleMyId(
   );
 }
 
+/** VALORANTストア連携の入口となるメンバーポータルのページ (ivrm-web `/games/valorant`) */
+export const VALORANT_STORE_PORTAL_URL = 'https://member.ivrm.jp/games/valorant';
+
+/**
+ * `/valorant store` の応答 (ログイン方法を並べた Embed＋リンクボタン) を組み立てる (#1152)。
+ * Cookie の取得は Bot では行わず、ポータル＋拡張 (または貼り付け) が担う。
+ * 有効・無効の正本はポータル側フラグ `VALORANT_STORE_ENABLED` で、ページ側が
+ * fail-closed するため、Bot 側に専用の Guild 設定は持たない。
+ * 連携方法は Embed のフィールドとボタンで対応させる構成にし、将来の方法追加
+ * (例: モバイル) はフィールド＋ボタンの追加で済むようにしてある。
+ */
+export function buildValorantStoreLinkMessage() {
+  const embed = new EmbedBuilder()
+    .setTitle('Riotアカウントにログイン')
+    .setColor(0xff4655)
+    .setDescription(
+      'VALORANTストア連携（デイリー／ナイトマーケットの確認）には、Riotアカウントの連携が必要です。',
+    )
+    .addFields(
+      {
+        name: '拡張機能でログイン（PC / Android）',
+        value:
+          '拡張機能「ivRooom HoYoLAB Link」を入れたブラウザで、下のボタンからポータルの連携ページを開いてください。ペアリングコードを受け取って自動で連携できます。',
+      },
+      {
+        name: '拡張機能が無い環境では',
+        value: 'ポータルの連携ページ内の案内に沿って、Cookie を貼り付けて連携できます。',
+      },
+    );
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setLabel('拡張機能でログイン')
+      .setStyle(ButtonStyle.Link)
+      .setURL(VALORANT_STORE_PORTAL_URL),
+  );
+  return { embeds: [embed], components: [row] };
+}
+
+async function handleStoreLink(interaction: ChatInputCommandInteraction): Promise<void> {
+  const message = buildValorantStoreLinkMessage();
+  if (interaction.replied || interaction.deferred) {
+    await interaction.followUp({ ...message, flags: MessageFlags.Ephemeral });
+    return;
+  }
+  await interaction.reply({ ...message, flags: MessageFlags.Ephemeral });
+}
+
 export function buildValorantSessionMessage(
   session: ValorantSessionSnapshot,
   options: { trollGachaEnabled?: boolean } = {},
@@ -2754,6 +2801,8 @@ export const valorantPlugin = definePlugin<ValorantPluginConfig, unknown, Prisma
             await handleUnlink(interaction, context.prisma);
           } else if (subcommand === 'myid') {
             await handleMyId(interaction, context.prisma);
+          } else if (subcommand === 'store') {
+            await handleStoreLink(interaction);
           } else if (subcommand === 'stats') {
             await handleStats(interaction, context.prisma);
           } else if (subcommand === 'picks') {
