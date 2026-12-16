@@ -8,6 +8,9 @@ on:
   # Therefore a passing real-PG result must exist on every main SHA.
   push:
     branches: [main]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
