@@ -934,6 +934,30 @@ export class HertaBot {
       }
     });
 
+    // リアクション削除はコミュニティ活動カウントの対象外(付与時のみ加算する
+    // 既存設計)のため、Add側のような集計は行わず、partial解決のうえで
+    // プラグインへ配送するだけにする(Activity Logのreaction_remove記録用)。
+    this.client.on(Events.MessageReactionRemove, async (reaction, user) => {
+      if (user.bot) return;
+      try {
+        const resolvedReaction = reaction.partial ? await reaction.fetch() : reaction;
+        const resolvedMessage = resolvedReaction.message.partial
+          ? await resolvedReaction.message.fetch()
+          : resolvedReaction.message;
+        const guildId = resolvedMessage.guildId;
+        if (!guildId) return;
+
+        await this.dispatchGuildPluginEvent(
+          guildId,
+          Events.MessageReactionRemove,
+          resolvedReaction,
+          user,
+        );
+      } catch (error) {
+        this.logger.warn({ err: error, userId: user.id }, 'リアクション削除の取得に失敗しました');
+      }
+    });
+
     this.client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
       const guildId = newState.guild.id;
       const userId = newState.id;

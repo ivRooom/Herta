@@ -75,6 +75,11 @@ describe('MEMBER_ACTIVITY_EVENT_TYPES', () => {
       expect(eventType.length).toBeLessThanOrEqual(32);
     }
   });
+
+  it('リアクション2種別を含む', () => {
+    expect(MEMBER_ACTIVITY_EVENT_TYPES).toContain('reaction_add');
+    expect(MEMBER_ACTIVITY_EVENT_TYPES).toContain('reaction_remove');
+  });
 });
 
 describe('hasRecordedAuditLogEntry', () => {

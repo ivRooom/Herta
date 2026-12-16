@@ -6,6 +6,8 @@ export const MEMBER_ACTIVITY_EVENT_TYPES = [
   'message_create',
   'message_update',
   'message_delete',
+  'reaction_add',
+  'reaction_remove',
   'emoji_create',
   'emoji_update',
   'emoji_delete',

@@ -12,9 +12,11 @@ import {
   type GuildMember,
   type Invite,
   type Message,
+  type MessageReaction,
   type NonThreadGuildBasedChannel,
   type PartialGuildMember,
   type PartialMessage,
+  type PartialUser,
   type Role,
   type User,
   type VoiceState,
@@ -36,6 +38,7 @@ export interface ActivityLogConfig {
   enabled: boolean;
   trackVoice: boolean;
   trackMessages: boolean;
+  trackReactions: boolean;
   trackEmoji: boolean;
   trackInvites: boolean;
   trackNicknameAvatar: boolean;
@@ -87,6 +90,7 @@ export function normalizeActivityLogConfig(value: unknown): ActivityLogConfig {
     enabled: source.enabled === true,
     trackVoice: source.trackVoice === undefined ? true : source.trackVoice === true,
     trackMessages: source.trackMessages === undefined ? true : source.trackMessages === true,
+    trackReactions: source.trackReactions === undefined ? true : source.trackReactions === true,
     trackEmoji: source.trackEmoji === undefined ? true : source.trackEmoji === true,
     trackInvites: source.trackInvites === undefined ? true : source.trackInvites === true,
     trackNicknameAvatar:
@@ -425,6 +429,64 @@ async function handleMessageDelete(
       );
     }
   }
+}
+
+/** buildReactionRecordInputが要求する、解決済みリアクションの最小構造。 */
+export interface MessageReactionLike {
+  emoji: { id: string | null; name: string | null; animated: boolean | null };
+  message: {
+    id: string;
+    channelId: string;
+    guildId: string | null;
+    author: { id: string } | null;
+  };
+}
+
+/**
+ * リアクション追加/削除の記録内容を組み立てる。台帳userIdはリアクションした
+ * 本人、対象メッセージの投稿者はmetadata.targetUserIdへ入れる(message_deleteと
+ * 同じ規約)。絵文字の識別子はemoji系イベントと同じキー名(emojiId / emojiName)に
+ * 統一し、本文は記録しない(リアクションに対象メッセージ本文は含めない)。
+ * guildが一致しない(他guild・DM)場合はnullを返し、記録しない。
+ */
+export function buildReactionRecordInput(
+  guildId: string,
+  event: 'reaction_add' | 'reaction_remove',
+  reaction: MessageReactionLike,
+  user: { id: string },
+): RecordMemberActivityEventInput | null {
+  const message = reaction.message;
+  if (!message.guildId || message.guildId !== guildId) return null;
+  return {
+    guildId,
+    userId: user.id,
+    event,
+    channelId: message.channelId,
+    messageId: message.id,
+    metadata: {
+      targetUserId: message.author?.id ?? null,
+      emojiId: reaction.emoji.id,
+      emojiName: reaction.emoji.name,
+      emojiAnimated: reaction.emoji.animated === true,
+    },
+  };
+}
+
+async function handleMessageReaction(
+  context: ActivityLogRuntimeContext,
+  event: 'reaction_add' | 'reaction_remove',
+  reaction: MessageReaction,
+  user: User | PartialUser,
+): Promise<void> {
+  const config = normalizeActivityLogConfig(context.config);
+  if (!config.enabled || !config.trackReactions) return;
+  if (user.bot) return;
+  // bot.ts側でpartial解決済みのreactionが配送される。guild不一致・除外
+  // チャンネルは記録しない(message系ハンドラと同じ除外条件)。
+  if (isExcludedChannel(config, reaction.message.channelId)) return;
+  const input = buildReactionRecordInput(context.guildId, event, reaction, user);
+  if (!input) return;
+  await record(context, input);
 }
 
 async function handleEmojiEvent(
@@ -1126,6 +1188,8 @@ export const MEMBER_ACTIVITY_EVENT_LABELS: Record<MemberActivityEventType, strin
   message_create: 'メッセージ作成',
   message_update: 'メッセージ編集',
   message_delete: 'メッセージ削除',
+  reaction_add: 'リアクション追加',
+  reaction_remove: 'リアクション削除',
   emoji_create: '絵文字登録',
   emoji_update: '絵文字変更',
   emoji_delete: '絵文字削除',
@@ -1172,6 +1236,10 @@ function describeEventMetadata(row: {
   if (row.event === 'role_add' || row.event === 'role_remove') {
     const roleId = typeof metadata.roleId === 'string' ? metadata.roleId : null;
     return `${roleId ? ` — <@&${roleId}>` : ''}${targetSuffix}`;
+  }
+  if (row.event === 'reaction_add' || row.event === 'reaction_remove') {
+    const emojiName = typeof metadata.emojiName === 'string' ? metadata.emojiName : null;
+    return `${emojiName ? ` — ${emojiName}` : ''}${targetSuffix}`;
   }
   if (row.event === 'avatar_update') {
     return typeof metadata.scope === 'string'
@@ -1349,6 +1417,28 @@ export const activityLogPlugin = definePlugin<ActivityLogConfig, unknown, Prisma
         event: 'messageDelete',
         async handler(_ctx, ...args) {
           await handleMessageDelete(context, args[0] as Message | PartialMessage);
+        },
+      },
+      {
+        event: 'messageReactionAdd',
+        async handler(_ctx, ...args) {
+          await handleMessageReaction(
+            context,
+            'reaction_add',
+            args[0] as MessageReaction,
+            args[1] as User | PartialUser,
+          );
+        },
+      },
+      {
+        event: 'messageReactionRemove',
+        async handler(_ctx, ...args) {
+          await handleMessageReaction(
+            context,
+            'reaction_remove',
+            args[0] as MessageReaction,
+            args[1] as User | PartialUser,
+          );
         },
       },
       {
