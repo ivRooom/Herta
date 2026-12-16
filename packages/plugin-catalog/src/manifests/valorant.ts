@@ -259,7 +259,7 @@ export const valorantManifest: PluginManifest = {
   commands: [
     {
       name: 'valorant',
-      description: 'VALORANTの戦績確認・Riot ID連携・エージェント抽選',
+      description: 'VALORANTの戦績確認・Riot ID連携・ストア連携・エージェント抽選',
       subcommands: [
         {
           name: 'random',
@@ -374,6 +374,10 @@ export const valorantManifest: PluginManifest = {
               choices: VALORANT_REGION_CHOICES,
             },
           ],
+        },
+        {
+          name: 'store',
+          description: 'VALORANTストア連携（デイリー／ナイトマーケット）の入口を案内します',
         },
       ],
     },
