@@ -373,3 +373,156 @@ describe('VALORANT store link entry command (#1152)', () => {
     expect(payload.components[0].components[0].data.url).toBe(VALORANT_STORE_PORTAL_URL);
   });
 });
+
+describe('VALORANT store view commands (#1153)', () => {
+  const ENV_KEYS = ['IVRM_WEB_API_BASE_URL', 'HERTA_TROLL_BOT_SECRET'] as const;
+
+  function storeInteraction(subcommand: string) {
+    const reply = vi.fn().mockResolvedValue({});
+    const deferReply = vi.fn().mockResolvedValue({});
+    const editReply = vi.fn().mockResolvedValue({});
+    const interaction = {
+      guildId: 'guild',
+      channelId: 'channel',
+      user: { id: 'owner' },
+      appPermissions: null,
+      options: {
+        getSubcommand: () => subcommand,
+        getString: () => null,
+        getBoolean: () => null,
+        getUser: () => null,
+        getMember: () => null,
+      },
+      deferred: false,
+      replied: false,
+      deferReply,
+      reply,
+      editReply,
+      followUp: vi.fn().mockResolvedValue({}),
+      client: undefined,
+    };
+    const context = {
+      config: { enabled: true },
+      prisma: {},
+      logger: { error: vi.fn(), warn: vi.fn() },
+    } as unknown as Parameters<NonNullable<typeof valorantPlugin.provideCommands>>[0];
+    return { interaction, context, reply, deferReply, editReply };
+  }
+
+  async function executeStoreCommand(subcommand: string) {
+    const fixture = storeInteraction(subcommand);
+    const commands = await valorantPlugin.provideCommands!(fixture.context);
+    await commands[0]!.execute(fixture.interaction as unknown as ChatInputCommandInteraction);
+    return fixture;
+  }
+
+  it('registers the daily / nightmarket / wallet subcommands in the manifest', () => {
+    const names = (valorantManifest.commands[0]!.subcommands ?? []).map(({ name }) => name);
+    expect(names).toContain('daily');
+    expect(names).toContain('nightmarket');
+    expect(names).toContain('wallet');
+    for (const name of ['daily', 'nightmarket', 'wallet']) {
+      const sub = valorantManifest.commands[0]!.subcommands!.find((entry) => entry.name === name);
+      expect(sub?.options ?? []).toHaveLength(0);
+    }
+  });
+
+  it('fails soft without calling the API while the Bot API env is unset', async () => {
+    const saved = ENV_KEYS.map((key) => [key, process.env[key]] as const);
+    for (const key of ENV_KEYS) delete process.env[key];
+    try {
+      const { reply, deferReply } = await executeStoreCommand('daily');
+      expect(deferReply).not.toHaveBeenCalled();
+      expect(reply).toHaveBeenCalledOnce();
+      const payload = reply.mock.calls[0]![0];
+      expect(payload.flags).toBe(MessageFlags.Ephemeral);
+      expect(payload.content).toContain('利用できません');
+    } finally {
+      for (const [key, value] of saved) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it('renders the daily store embeds for a linked member', async () => {
+    process.env['IVRM_WEB_API_BASE_URL'] = 'https://api.example.test';
+    process.env['HERTA_TROLL_BOT_SECRET'] = 'test-secret';
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            status: 'ok',
+            linked: true,
+            state: 'active',
+            riotIdName: 'Player',
+            riotIdTag: 'JP1',
+            fetchedAt: '2026-12-17T00:00:00.000Z',
+            source: 'live',
+            daily: {
+              remainingSeconds: 3600,
+              offers: [
+                {
+                  itemLevelUuid: 'level-1',
+                  costVp: 1775,
+                  name: 'プライム ガーディアン',
+                  nameEn: 'Prime Guardian',
+                  iconUrl: null,
+                  tier: null,
+                },
+              ],
+            },
+            featuredBundle: null,
+            nightMarket: null,
+            wallet: { valorantPoints: 100, kingdomCredits: 200, radianitePoints: 3 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const { deferReply, editReply, reply } = await executeStoreCommand('daily');
+      expect(reply).not.toHaveBeenCalled();
+      expect(deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+      expect(editReply).toHaveBeenCalledOnce();
+      const payload = editReply.mock.calls[0]![0];
+      expect(payload.embeds).toHaveLength(2);
+      expect(payload.embeds[0].data.title).toBe('今日のストア');
+      expect(payload.embeds[1].data.title).toBe('プライム ガーディアン');
+      const [url, init] = fetchMock.mock.calls[0]! as unknown as [
+        string,
+        { headers: Record<string, string> },
+      ];
+      expect(url).toBe('https://api.example.test/valorant/bot/store/today');
+      expect(init.headers['X-IVRM-Signature']).toBeTypeOf('string');
+    } finally {
+      vi.unstubAllGlobals();
+      for (const key of ENV_KEYS) delete process.env[key];
+    }
+  });
+
+  it('guides an unlinked member to the link entry message', async () => {
+    process.env['IVRM_WEB_API_BASE_URL'] = 'https://api.example.test';
+    process.env['HERTA_TROLL_BOT_SECRET'] = 'test-secret';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ status: 'ok', linked: false }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+      ),
+    );
+    try {
+      const { editReply } = await executeStoreCommand('wallet');
+      expect(editReply).toHaveBeenCalledOnce();
+      const payload = editReply.mock.calls[0]![0];
+      expect(payload.embeds[0].data.title).toBe('Riotアカウントにログイン');
+      expect(payload.components[0].components[0].data.url).toBe(VALORANT_STORE_PORTAL_URL);
+    } finally {
+      vi.unstubAllGlobals();
+      for (const key of ENV_KEYS) delete process.env[key];
+    }
+  });
+});

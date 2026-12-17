@@ -61,6 +61,12 @@ import {
   type ValorantSessionAction,
 } from './valorant-session-repository.js';
 import {
+  buildValorantNightMarketEmbeds,
+  buildValorantStoreDailyEmbeds,
+  buildValorantWalletEmbed,
+  fetchValorantStoreToday,
+} from './valorant-store-api.js';
+import {
   drawValorantTrolls,
   formatValorantTrollCardText,
   formatValorantTrollEmbedText,
@@ -249,6 +255,66 @@ async function handleStoreLink(interaction: ChatInputCommandInteraction): Promis
     return;
   }
   await interaction.reply({ ...message, flags: MessageFlags.Ephemeral });
+}
+
+/**
+ * ストア表示コマンド3種 (#1153) の共通フロー。Bot API
+ * (valorant-store-api.ts) から実行者自身のビューを取り、状態ごとに
+ * 出し分ける: 未連携・メンバー不在・認証切れは入口コマンド (#1152) の
+ * 連携案内を再利用し、フラグ OFF と取得失敗は fail-soft の文面にする。
+ * API のライブ取得が遅い場合があるため、先に ephemeral で defer する。
+ */
+async function handleStoreView(
+  interaction: ChatInputCommandInteraction,
+  kind: 'daily' | 'nightmarket' | 'wallet',
+): Promise<void> {
+  const config = resolveValorantTrollApiConfig(process.env);
+  if (!config) {
+    await replyEphemeral(
+      interaction,
+      'ストア表示は現在利用できません。時間をおいてもう一度お試しください。',
+    );
+    return;
+  }
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const result = await fetchValorantStoreToday(config, {
+    discordUserId: interaction.user.id,
+    guildId: interaction.guildId!,
+  });
+  if (result.status === 'not_linked' || result.status === 'member_not_found') {
+    const message = buildValorantStoreLinkMessage();
+    await interaction.editReply({ embeds: message.embeds, components: message.components });
+    return;
+  }
+  if (result.status === 'auth_expired') {
+    const message = buildValorantStoreLinkMessage();
+    await interaction.editReply({
+      content: 'Riotアカウント連携の有効期限が切れています。下の案内から再度連携してください。',
+      embeds: message.embeds,
+      components: message.components,
+    });
+    return;
+  }
+  if (result.status === 'disabled') {
+    await interaction.editReply('ストア表示は現在利用できません。');
+    return;
+  }
+  if (result.status !== 'ok') {
+    await interaction.editReply(
+      'ストア情報を取得できませんでした。時間をおいてもう一度お試しください。',
+    );
+    return;
+  }
+  const view = result.view;
+  if (kind === 'daily') {
+    await interaction.editReply({ embeds: buildValorantStoreDailyEmbeds(view) });
+  } else if (kind === 'nightmarket') {
+    await interaction.editReply({ embeds: buildValorantNightMarketEmbeds(view) });
+  } else if (!view.wallet) {
+    await interaction.editReply('残高を取得できませんでした。時間をおいてもう一度お試しください。');
+  } else {
+    await interaction.editReply({ embeds: [buildValorantWalletEmbed(view)] });
+  }
 }
 
 export function buildValorantSessionMessage(
@@ -2803,6 +2869,12 @@ export const valorantPlugin = definePlugin<ValorantPluginConfig, unknown, Prisma
             await handleMyId(interaction, context.prisma);
           } else if (subcommand === 'store') {
             await handleStoreLink(interaction);
+          } else if (subcommand === 'daily') {
+            await handleStoreView(interaction, 'daily');
+          } else if (subcommand === 'nightmarket') {
+            await handleStoreView(interaction, 'nightmarket');
+          } else if (subcommand === 'wallet') {
+            await handleStoreView(interaction, 'wallet');
           } else if (subcommand === 'stats') {
             await handleStats(interaction, context.prisma);
           } else if (subcommand === 'picks') {
