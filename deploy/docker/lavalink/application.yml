@@ -1,13 +1,18 @@
 # Lavalink v4 設定 (音楽再生 Plugin 用, Issue #1166 / #1168)
-# パスワードは repo に平文を置かず、compose の環境変数 LAVALINK_PASSWORD から注入する。
+# パスワードと YouTube OAuth の refresh token は repo に平文を置かず、
+# compose の環境変数 (LAVALINK_PASSWORD / YOUTUBE_OAUTH_REFRESH_TOKEN) から注入する。
 server:
   port: 2333
   address: 0.0.0.0
 lavalink:
   plugins:
     # YouTube は組み込みソースが v4 で非推奨のため youtube-source プラグインを使う。
-    - dependency: 'dev.lavalink.youtube:youtube-plugin:1.18.2'
-      snapshot: false
+    # リリース版 1.18.2 の TV クライアントは YouTube の User-Agent 拒否で
+    # 再生できず (upstream issue #226)、修正 (TV UA / 長さ回復 / cipher) が
+    # 未リリースのため、修正を含むコミットの snapshot ビルドにピン留めする
+    # (取得元は Lavalink 既定の snapshot リポジトリ。詳細は docs/MUSIC.md)。
+    - dependency: 'dev.lavalink.youtube:youtube-plugin:2be8e542d3f6f178e048dca565892684c2e40177'
+      snapshot: true
   server:
     password: '${LAVALINK_PASSWORD}'
     sources:
@@ -37,6 +42,23 @@ plugins:
     allowSearch: true
     allowDirectVideoIds: true
     allowDirectPlaylistIds: true
+    # 再生に使うクライアントを明示する。プラグイン既定のクライアント集合
+    # (Music / AndroidVr / Web / WebEmbedded) には OAuth トークンを使う TV が
+    # 含まれないため、TV を必ず含める。クライアントはこの順序で試行される。
+    clients:
+      - MUSIC
+      - ANDROID_VR
+      - WEB
+      - WEBEMBEDDED
+      - TV
+    # YouTube の LOGIN_REQUIRED (bot 判定) 回避のため OAuth を有効化する
+    # (OAuth トークンを使うのは TV クライアントのみ)。
+    # refreshToken が有効な値ならデバイスコード認証フローは走らない。
+    # 空のまま起動すると起動ログにデバイスコードと認証 URL が出るので、
+    # 初回はそのコードを承認して得た token を env に設定し直す (docs/MUSIC.md)。
+    oauth:
+      enabled: true
+      refreshToken: '${YOUTUBE_OAUTH_REFRESH_TOKEN:}'
 metrics:
   prometheus:
     enabled: false
