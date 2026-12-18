@@ -61,6 +61,10 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+  lavalink:
+    extends:
+      file: docker-compose.common.yml
+      service: lavalink
   whisper:
     extends:
       file: docker-compose.common.yml

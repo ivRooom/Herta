@@ -223,6 +223,10 @@ services:
       AWS_TRANSCRIBE_REGION: ${AWS_TRANSCRIBE_REGION:-ap-northeast-1}
       AWS_TRANSCRIBE_ACCESS_KEY_ID: ${AWS_TRANSCRIBE_ACCESS_KEY_ID:-}
       AWS_TRANSCRIBE_SECRET_ACCESS_KEY: ${AWS_TRANSCRIBE_SECRET_ACCESS_KEY:-}
+      # 音楽再生 (Lavalink, profile: music)。パスワード未設定なら Bot 側で無効化される。
+      LAVALINK_HOST: ${LAVALINK_HOST:-lavalink}
+      LAVALINK_PORT: ${LAVALINK_PORT:-2333}
+      LAVALINK_PASSWORD: ${LAVALINK_PASSWORD:-}
     healthcheck:
       test:
         [
@@ -360,6 +364,37 @@ services:
       VC_RECAP_LOCAL_WHISPER_TOKEN: ${VC_RECAP_LOCAL_WHISPER_TOKEN:-}
     # Docker-private port; never publish to the host or Cloudflare.
     expose: ['8765']
+
+  # Only created by docker compose --profile music; never exposed on host.
+  # 音楽再生 Plugin (Lavalink v4) 用サイドカー。bot から compose ネットワーク
+  # 内でのみ到達可能にし、ホストへは公開しない (whisper と同形)。
+  lavalink:
+    profiles: ['music']
+    image: ghcr.io/lavalink-devs/lavalink:4.3.0
+    restart: unless-stopped
+    init: true
+    cap_drop: ['ALL']
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 768m
+    cpus: '1.0'
+    pids_limit: 128
+    environment:
+      # `:?` にすると profile 未使用時も含め全 compose 操作の interpolation が
+      # 未設定で失敗するため、bot 側と同じく未設定時は空で通す。パスワード
+      # 未設定時は Bot 側で音楽再生が無効化され、サイドカーは profile 起動
+      # 前に運用者が env を設定する前提 (docs/MUSIC.md)。
+      LAVALINK_PASSWORD: ${LAVALINK_PASSWORD:-}
+      # JVM ヒープは mem_limit (768m) の範囲に収める。
+      JAVA_OPTS: '-Xmx512m'
+    volumes:
+      - type: bind
+        source: ./deploy/docker/lavalink/application.yml
+        target: /opt/Lavalink/application.yml
+        read_only: true
+        bind:
+          create_host_path: false
+    # No ports: other Compose services only, not public or host network.
+    expose: ['2333']
 
 volumes:
   redis_data:

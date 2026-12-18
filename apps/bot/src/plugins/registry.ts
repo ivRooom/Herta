@@ -31,6 +31,7 @@ import { mbtiPlugin } from './mbti.js';
 import { memberApplicationsPlugin } from './member-applications.js';
 import { miniGamesPlugin } from './mini-games.js';
 import { minecraftStatusPlugin } from './minecraft-status.js';
+import { musicPlugin } from './music.js';
 import { onboardingPlugin } from './onboarding.js';
 import { pollPlugin } from './poll.js';
 import { reminderPlugin } from './reminder.js';
@@ -272,6 +273,7 @@ const officialPluginIds = [
   'minecraft-status',
   'member-applications',
   'moderation',
+  'music',
   'onboarding',
   'poll',
   'reminder',
@@ -827,6 +829,23 @@ function createOfficialEntries(deps?: DefaultPluginRegistryDeps): RuntimePluginE
           }) as Parameters<NonNullable<typeof minecraftStatusPlugin.onEnable>>[0],
       )
     : undefined;
+  const musicEntry = deps
+    ? toRuntimePluginEntry(
+        musicPlugin,
+        (plugin, guildId, config) =>
+          createPluginContext({
+            client: deps.client,
+            prisma: deps.prisma,
+            logger: deps.logger,
+            guildId,
+            config,
+            manifest: plugin.manifest,
+            onCommunityAction: deps.onCommunityAction
+              ? (metric: string, userId: string) => deps.onCommunityAction!(guildId, metric, userId)
+              : undefined,
+          }) as Parameters<NonNullable<typeof musicPlugin.onEnable>>[0],
+      )
+    : undefined;
   const memberApplicationsEntry = deps
     ? toRuntimePluginEntry(
         memberApplicationsPlugin,
@@ -964,6 +983,7 @@ function createOfficialEntries(deps?: DefaultPluginRegistryDeps): RuntimePluginE
     if (pluginId === 'suggestion' && suggestionEntry) return [suggestionEntry];
     if (pluginId === 'server-stats' && serverStatsEntry) return [serverStatsEntry];
     if (pluginId === 'minecraft-status' && minecraftStatusEntry) return [minecraftStatusEntry];
+    if (pluginId === 'music' && musicEntry) return [musicEntry];
     if (pluginId === 'member-applications' && memberApplicationsEntry)
       return [memberApplicationsEntry];
     if (pluginId === 'team-split' && teamSplitEntry) return [teamSplitEntry];

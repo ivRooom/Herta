@@ -35,6 +35,8 @@ import { memberApplicationsManifest } from './manifests/member-applications.js';
 export { memberApplicationsManifest } from './manifests/member-applications.js';
 import { miniGamesManifest } from './manifests/mini-games.js';
 import { minecraftStatusManifest } from './manifests/minecraft-status.js';
+import { musicManifest } from './manifests/music.js';
+export { musicManifest } from './manifests/music.js';
 import { onboardingManifest } from './manifests/onboarding.js';
 import { pollManifest } from './manifests/poll.js';
 import { reminderManifest } from './manifests/reminder.js';
@@ -184,6 +186,7 @@ const rawPluginManifests: PluginManifest[] = [
   miniGamesManifest,
   minecraftStatusManifest,
   moderationManifest,
+  musicManifest,
   onboardingManifest,
   pollManifest,
   reminderManifest,
