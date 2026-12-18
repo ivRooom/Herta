@@ -55,6 +55,22 @@ export class MusicQueue {
     this.items = [];
   }
 
+  /** 0始まりの位置にある曲を取り除いて返す。範囲外なら null。 */
+  removeAt(index: number): QueuedTrack | null {
+    if (!Number.isInteger(index) || index < 0 || index >= this.items.length) return null;
+    return this.items.splice(index, 1)[0] ?? null;
+  }
+
+  /** キューの順番をシャッフルする (Fisher–Yates)。乱数源はテスト用に差し替え可能。 */
+  shuffle(random: () => number = Math.random): void {
+    for (let i = this.items.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(random() * (i + 1));
+      const current = this.items[i]!;
+      this.items[i] = this.items[j]!;
+      this.items[j] = current;
+    }
+  }
+
   /** 表示用のスナップショット (先頭から limit 件)。 */
   list(limit?: number): QueuedTrack[] {
     return limit === undefined ? [...this.items] : this.items.slice(0, limit);

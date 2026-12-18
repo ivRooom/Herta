@@ -1,10 +1,20 @@
 # 音楽再生 (Music Plugin) Runbook
 
-Issue: Epic #1166 / S1 #1168 / 設計 S0 #1167
+Issue: Epic #1166 / S1 #1168 / S2 #1169 / 設計 S0 #1167
 
 ## 構成
 
-- Bot: Plugin `music`（`/music play` / `/music queue` / `/music leave`）
+- Bot: Plugin `music`
+  - 再生: `/music play` / `/music queue` / `/music leave`
+  - 制御 (S2): `/music skip` / `pause` / `resume` / `stop`（キュー保持）/ `nowplaying` /
+    `loop <off|track|queue>` / `shuffle` / `volume <0-100>` / `seek <mm:ss>` /
+    `remove <番号>` / `clear`
+  - nowplaying と再生開始時のメッセージにはボタンパネルが付く
+    （一時停止/再開・スキップ・停止・ループ切替・音量±10）。
+    パネルは曲が変わるたびに自動で最新化され、古いパネルのボタンは無効化される
+- 制御の権限: 再生中の VC の参加者のみ操作できる。Guild 設定 `djRoleIds` を
+  設定した場合は、DJ ロール保持者か対象曲のリクエスト者本人だけが制御できる
+  （コマンドとボタンで同一ルール）
 - 再生基盤: Lavalink v4.3.0 サイドカー（compose profile `music`、ホストへポート公開なし）
 - YouTube: youtube-source プラグイン 1.18.2（組み込み YouTube ソースは無効）
 - SoundCloud: Lavalink 組み込み
