@@ -16,7 +16,15 @@ Issue: Epic #1166 / S1 #1168 / S2 #1169 / 設計 S0 #1167
   設定した場合は、DJ ロール保持者か対象曲のリクエスト者本人だけが制御できる
   （コマンドとボタンで同一ルール）
 - 再生基盤: Lavalink v4.3.0 サイドカー（compose profile `music`、ホストへポート公開なし）
-- YouTube: youtube-source プラグイン 1.18.2（組み込み YouTube ソースは無効）
+- YouTube: youtube-source プラグイン（組み込み YouTube ソースは無効）
+  - バージョンはリリース版ではなく snapshot ビルド
+    `2be8e542d3f6f178e048dca565892684c2e40177` にピン留めする。リリース版
+    1.18.2 の TV クライアントは YouTube の User-Agent 拒否で再生できず
+    （upstream issue #226）、修正（TV UA / 長さ回復 / cipher）が未リリースの
+    ため。リリース版へ切り替える場合は TV の修正を含む版以降にすること
+  - クライアントは `clients` で明示する（MUSIC / ANDROID_VR / WEB /
+    WEBEMBEDDED / TV）。OAuth トークンを使うのは TV のみで、プラグイン
+    既定のクライアント集合には TV が含まれないため、TV の明示が必須
   - データセンター IP では未認証リクエストが `LOGIN_REQUIRED`（bot 判定）で
     弾かれるため、OAuth を有効化し TV クライアントで再生する（poToken は併用しない）
 - SoundCloud: Lavalink 組み込み
@@ -39,6 +47,12 @@ Issue: Epic #1166 / S1 #1168 / S2 #1169 / 設計 S0 #1167
 本人のメインアカウントでは認証しない**。youtube-source 公式 README の警告どおり、
 OAuth の利用は最悪の場合アカウント停止につながり得るほか、高頻度利用では
 レート制限を受けることがある。
+
+加えて、OAuth が実際に使われるのは `plugins.youtube.clients` に `TV` が
+含まれている場合のみ（プラグイン既定のクライアント集合に TV は含まれない
+ため、`deploy/docker/lavalink/application.yml` で明示している）。また TV
+クライアントはリリース版 1.18.2 では YouTube の UA 拒否で壊れているため、
+プラグインは修正を含む snapshot ビルドにピン留めしている（同ファイル）。
 
 refresh token の正規の保管場所は本番 `.env.production` の
 `YOUTUBE_OAUTH_REFRESH_TOKEN`（repo には平文を置かない。compose 経由で
