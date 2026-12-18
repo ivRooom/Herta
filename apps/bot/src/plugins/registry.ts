@@ -5,6 +5,7 @@ import { lfgPlugin } from '@herta/plugin-catalog/lfg-runtime';
 import { moderationPlugin } from '@herta/plugin-catalog/moderation-runtime';
 import { quotePlugin } from '@herta/plugin-catalog/quote-runtime';
 import { teamSplitPlugin } from '@herta/plugin-catalog/team-split-runtime';
+import { xEmbedPlugin } from '@herta/plugin-catalog/x-embed-runtime';
 import type { Logger } from '@herta/logger';
 import { createPluginContext } from '@herta/plugin-sdk';
 import type { HertaPlugin } from '@herta/plugin-sdk';
@@ -283,6 +284,7 @@ const officialPluginIds = [
   'tickets',
   'valorant',
   'vc-recap',
+  'x-embed',
   'xp-level',
 ] as const;
 
@@ -910,6 +912,23 @@ function createOfficialEntries(deps?: DefaultPluginRegistryDeps): RuntimePluginE
           }) as Parameters<NonNullable<typeof vcRecapPlugin.onEnable>>[0],
       )
     : undefined;
+  const xEmbedEntry = deps
+    ? toRuntimePluginEntry(
+        xEmbedPlugin,
+        (plugin, guildId, config) =>
+          createPluginContext({
+            client: deps.client,
+            prisma: deps.prisma,
+            logger: deps.logger,
+            guildId,
+            config,
+            manifest: plugin.manifest,
+            onCommunityAction: deps.onCommunityAction
+              ? (metric: string, userId: string) => deps.onCommunityAction!(guildId, metric, userId)
+              : undefined,
+          }) as Parameters<NonNullable<typeof xEmbedPlugin.onEnable>>[0],
+      )
+    : undefined;
 
   return officialPluginIds.flatMap((pluginId) => {
     if (pluginId === 'achievements' && achievementsEntry) return [achievementsEntry];
@@ -951,6 +970,7 @@ function createOfficialEntries(deps?: DefaultPluginRegistryDeps): RuntimePluginE
     if (pluginId === 'tickets' && ticketsEntry) return [ticketsEntry];
     if (pluginId === 'valorant' && valorantEntry) return [valorantEntry];
     if (pluginId === 'vc-recap' && vcRecapEntry) return [vcRecapEntry];
+    if (pluginId === 'x-embed' && xEmbedEntry) return [xEmbedEntry];
     if (pluginId === 'xp-level' && xpLevelEntry) return [xpLevelEntry];
     return [{ pluginId }];
   });
