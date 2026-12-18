@@ -14,7 +14,18 @@ const ANGLE_BRACKET_PATTERN = /<[^>\s]*>/g;
 const SPOILER_PATTERN = /\|\|[\s\S]*?\|\|/g;
 const URL_PATTERN = /https?:\/\/[^\s<>"'`]+/gi;
 const STATUS_PATH_PATTERN = /^\/([^/?#]+)\/status\/(\d{1,25})(?:\/[^?#]*)?(?:\?[^#]*)?(?:#.*)?$/;
-const TRAILING_PUNCTUATION_PATTERN = /[)\].,!?;:'"]+$/;
+// 末尾句読点の除去は正規表現 (/[...]+$/) だと、句読点の長い繰り返しの後に
+// 対象外文字が続く入力で開始位置ごとに再走査する多項式バックトラッキングに
+// なる (CodeQL js/polynomial-redos)。末尾から1文字ずつ線形に削って回避する。
+const TRAILING_PUNCTUATION_CHARS = new Set([')', ']', '.', ',', '!', '?', ';', ':', "'", '"']);
+
+function stripTrailingPunctuation(value: string): string {
+  let end = value.length;
+  while (end > 0 && TRAILING_PUNCTUATION_CHARS.has(value[end - 1]!)) {
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
 
 /**
  * 本文からステータスURLを抽出する。
@@ -37,7 +48,7 @@ export function extractTweetRefs(content: string): TweetRef[] {
 }
 
 export function parseTweetUrl(rawUrl: string): TweetRef | null {
-  const candidate = rawUrl.replace(TRAILING_PUNCTUATION_PATTERN, '');
+  const candidate = stripTrailingPunctuation(rawUrl);
   let parsed: URL;
   try {
     parsed = new URL(candidate);

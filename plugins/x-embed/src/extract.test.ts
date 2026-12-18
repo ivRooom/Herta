@@ -46,6 +46,21 @@ describe('extractTweetRefs', () => {
     expect(extractTweetRefs('https://fixvx.com/jack/status/20')).toEqual([]);
   });
 
+  it("'!' 等の末尾句読点が長く繰り返されても正しく抽出する (ReDoS 回帰)", () => {
+    const bangs = '!'.repeat(10_000);
+    expect(extractTweetRefs(`すごい https://x.com/jack/status/20${bangs}`)).toEqual([
+      { tweetId: '20', screenName: 'jack', url: 'https://x.com/jack/status/20' },
+    ]);
+    expect(extractTweetRefs(`https://x.com/jack/status/20${')!'.repeat(5_000)}`)).toEqual([
+      { tweetId: '20', screenName: 'jack', url: 'https://x.com/jack/status/20' },
+    ]);
+    // URL の無い長大な '!' の繰り返しでも走査が破綻しない
+    expect(extractTweetRefs(bangs.repeat(5))).toEqual([]);
+    expect(extractTweetRefs(`${bangs} https://x.com/jack/status/21 ${bangs}`)).toEqual([
+      { tweetId: '21', screenName: 'jack', url: 'https://x.com/jack/status/21' },
+    ]);
+  });
+
   it('末尾の句読点や括弧をURLに含めない', () => {
     expect(extractTweetRefs('(https://x.com/jack/status/20)')).toEqual([
       { tweetId: '20', screenName: 'jack', url: 'https://x.com/jack/status/20' },
@@ -65,5 +80,15 @@ describe('parseTweetUrl', () => {
   it('不正なURLは null', () => {
     expect(parseTweetUrl('not a url')).toBeNull();
     expect(parseTweetUrl('https://x.com/jack/status/abc')).toBeNull();
+  });
+
+  it('句読点の繰り返しの後に続く文字がある場合は末尾除去しない (従来の正規表現と同じ意味論)', () => {
+    // 旧実装 /[)\].,!?;:'"]+$/ では末尾が対象外文字なら何も削れず、ID として不正になり null
+    expect(parseTweetUrl(`https://x.com/jack/status/20${'!'.repeat(10_000)}x`)).toBeNull();
+    expect(parseTweetUrl(`https://x.com/jack/status/20${'!'.repeat(10_000)}`)).toEqual({
+      tweetId: '20',
+      screenName: 'jack',
+      url: 'https://x.com/jack/status/20',
+    });
   });
 });
