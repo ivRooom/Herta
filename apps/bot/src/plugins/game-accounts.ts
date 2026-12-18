@@ -58,6 +58,16 @@ import {
   type RankingSelection,
 } from './game-accounts-core.js';
 import {
+  buildGachaImportLinkMessage,
+  buildGachaImportRelinkMessage,
+  buildGachaImportSummaryEmbed,
+  fetchGachaImport,
+  GACHA_IMPORT_GAME_NAMES,
+  resolveGachaImportApiConfig,
+  type GachaImportGameCode,
+  type GachaImportResult,
+} from './gacha-import-api.js';
+import {
   GENSHIN_PROGRESS_CARD_FILE_NAME,
   renderGenshinProgressCard,
 } from './game-progress-card.js';
@@ -1108,6 +1118,66 @@ export async function handleGameAccountsRankingSelect(
   }
 }
 
+/**
+ * `/game gacha-import` (#1163): 実行者自身の祈願・調達履歴を
+ * Bot API (gacha-import-api.ts) 経由でポータルへ取り込む。
+ * 呼び出し側で ephemeral に deferReply 済み。
+ *
+ * 1リクエスト1タイトルが Bot API の契約なので、タイトル
+ * 未指定 (原神＋ゼンレスゾーンゼロ) は順に呼び、途中経過を
+ * editReply で出す。連携そのものの問題 (ポータル未登録・
+ * HoYoLAB連携の未登録／期限切れ) はタイトル共通なので、
+ * 最初のタイトルで判明したら残りは呼ばず専用案内に寄せる。
+ * 期限切れの案内は、何が起きたか・何をすればいいか・
+ * 再登録画面への直リンクの3点セットにする。
+ */
+async function handleGachaImport(
+  interaction: ChatInputCommandInteraction,
+  guildId: string,
+  userId: string,
+): Promise<void> {
+  const config = resolveGachaImportApiConfig(process.env);
+  if (!config) {
+    await interaction.editReply(
+      '祈願履歴の取り込みは現在利用できません。時間をおいてもう一度お試しください。',
+    );
+    return;
+  }
+  const selected = interaction.options.getString('game');
+  const targets: GachaImportGameCode[] =
+    selected === 'genshin' || selected === 'starrail' || selected === 'zzz'
+      ? [selected]
+      : ['genshin', 'zzz'];
+  const results: GachaImportResult[] = [];
+  for (const [index, gameCode] of targets.entries()) {
+    if (targets.length > 1) {
+      await interaction.editReply(
+        index === 0
+          ? `${GACHA_IMPORT_GAME_NAMES[gameCode]}の履歴を取り込んでいます…`
+          : `${GACHA_IMPORT_GAME_NAMES[targets[index - 1]!]}が終わりました。${GACHA_IMPORT_GAME_NAMES[gameCode]}の履歴を取り込んでいます…`,
+      );
+    }
+    const result = await fetchGachaImport(config, {
+      discordUserId: userId,
+      guildId,
+      gameCode,
+    });
+    if (result.status === 'member_not_found' || result.status === 'credential_not_registered') {
+      const message = buildGachaImportLinkMessage();
+      await interaction.editReply({ embeds: message.embeds, components: message.components });
+      return;
+    }
+    if (result.status === 'credential_expired') {
+      const message = buildGachaImportRelinkMessage();
+      await interaction.editReply({ embeds: message.embeds, components: message.components });
+      return;
+    }
+    results.push(result);
+  }
+  const message = buildGachaImportSummaryEmbed(results);
+  await interaction.editReply({ embeds: message.embeds, components: message.components });
+}
+
 export const gameAccountsPlugin = definePlugin<GameAccountsConfig, unknown, PrismaClient>({
   manifest: gameAccountsManifest,
   provideCommands(context) {
@@ -1151,9 +1221,17 @@ export const gameAccountsPlugin = definePlugin<GameAccountsConfig, unknown, Pris
             // link registers the member's own UID, so it stays between
             // the member and the bot. list / score / progress are
             // showcases meant to be seen, so they post publicly (#923).
+            // gacha-import answers with the member's own import
+            // results, so it stays ephemeral like link.
             await interaction.deferReply(
-              subcommand === 'link' ? { flags: MessageFlags.Ephemeral } : {},
+              subcommand === 'link' || subcommand === 'gacha-import'
+                ? { flags: MessageFlags.Ephemeral }
+                : {},
             );
+            if (subcommand === 'gacha-import') {
+              await handleGachaImport(interaction, guildId, userId);
+              return;
+            }
             if (subcommand === 'link') {
               const gameCode = interaction.options.getString('game', true);
               const uid = interaction.options.getString('uid', true);
