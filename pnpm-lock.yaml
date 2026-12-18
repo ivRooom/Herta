@@ -426,6 +426,9 @@ importers:
       '@herta/plugin-team-split':
         specifier: workspace:*
         version: link:../../plugins/team-split
+      '@herta/plugin-x-embed':
+        specifier: workspace:*
+        version: link:../../plugins/x-embed
       '@herta/shared':
         specifier: workspace:*
         version: link:../shared
@@ -589,6 +592,22 @@ importers:
       '@herta/discord-ui':
         specifier: workspace:*
         version: link:../../packages/discord-ui
+      '@herta/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+      '@herta/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+    devDependencies:
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.7
+        version: 3.2.7(@types/node@26.1.1)(jiti@2.7.0)(terser@5.48.0)(tsx@4.23.1)
+
+  plugins/x-embed:
+    dependencies:
       '@herta/plugin-sdk':
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
