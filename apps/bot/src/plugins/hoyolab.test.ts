@@ -4,21 +4,33 @@ import { hoyolabManifest } from '@herta/plugin-catalog';
 import {
   HOYOLAB_CHECKIN_PATH,
   HOYOLAB_IN_PROGRESS_MESSAGE,
+  HOYOLAB_LINK_STATUS_PATH,
+  HOYOLAB_LINK_UNAVAILABLE_MESSAGE,
   HOYOLAB_LINK_URL,
+  HOYOLAB_SETTINGS_URL,
+  HOYOLAB_STARRAIL_GACHA_URL,
   HOYOLAB_UNAVAILABLE_MESSAGE,
   beginHoyolabCheckin,
   buildHoyolabApiRequest,
   buildHoyolabCheckinEmbed,
+  buildHoyolabLinkStatusComponents,
+  buildHoyolabLinkStatusEmbed,
   endHoyolabCheckin,
   executeHoyolabCheckinCommand,
+  executeHoyolabLinkCommand,
   formatHoyolabApiError,
+  formatHoyolabLinkApiError,
+  hoyolabEasyLinkLine,
+  hoyolabFullLinkLine,
   hoyolabGameLabel,
   hoyolabOutcomeLine,
   isHoyolabCheckinInFlight,
   normalizeHoyolabConfig,
   parseHoyolabCheckinRun,
+  parseHoyolabLinkStatus,
   resolveHoyolabApiConfig,
   type HoyolabApiConfig,
+  type HoyolabLinkStatus,
 } from './hoyolab.js';
 
 const apiConfig: HoyolabApiConfig = {
@@ -37,9 +49,12 @@ afterEach(() => {
 });
 
 describe('hoyolab manifest', () => {
-  it('declares the hoyolab-checkin command and defaults to disabled', () => {
+  it('declares the hoyolab-checkin and hoyolab-link commands and defaults to disabled', () => {
     expect(hoyolabManifest.id).toBe('hoyolab');
-    expect(hoyolabManifest.commands.map((command) => command.name)).toEqual(['hoyolab-checkin']);
+    expect(hoyolabManifest.commands.map((command) => command.name)).toEqual([
+      'hoyolab-checkin',
+      'hoyolab-link',
+    ]);
     const properties = hoyolabManifest.configSchema.properties as Record<
       string,
       { default?: unknown }
@@ -104,6 +119,21 @@ describe('buildHoyolabApiRequest', () => {
     expect(request.init.body).toBe(body);
     expect(request.init.headers['X-IVRM-Timestamp']).toBe('1764000000000');
     expect(request.init.headers['X-IVRM-Event-Id']).toBe('hl-test-event-1');
+    expect(request.init.headers['X-IVRM-Signature']).toBe(expected);
+  });
+
+  it('signs the link-status path the same way', () => {
+    const request = buildHoyolabApiRequest(
+      apiConfig,
+      HOYOLAB_LINK_STATUS_PATH,
+      { discordUserId: userId, guildId },
+      { timestamp: '1764000000000', eventId: 'hl-test-event-2' },
+    );
+    const body = JSON.stringify({ discordUserId: userId, guildId });
+    const expected = createHmac('sha256', apiConfig.secret)
+      .update(`1764000000000.hl-test-event-2.POST./hoyolab/bot/link-status.${body}`)
+      .digest('hex');
+    expect(request.url).toBe('https://api.ivrm.jp/hoyolab/bot/link-status');
     expect(request.init.headers['X-IVRM-Signature']).toBe(expected);
   });
 });
@@ -267,7 +297,9 @@ function createFakeInteraction() {
     user: { id: userId },
     reply: vi.fn(async (_options: { content: string; flags?: number }) => ({})),
     deferReply: vi.fn(async (_options?: { flags?: number }) => ({})),
-    editReply: vi.fn(async (_options: string | { embeds: unknown[] }) => ({})),
+    editReply: vi.fn(
+      async (_options: string | { embeds?: unknown[]; components?: unknown[] }) => ({}),
+    ),
   };
 }
 
@@ -347,5 +379,201 @@ describe('executeHoyolabCheckinCommand', () => {
     expect(message).toContain('連携が登録されていません');
     expect(message).toContain(HOYOLAB_LINK_URL);
     expect(isHoyolabCheckinInFlight(`${guildId}:${userId}`)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 連携状態 (/hoyolab-link)
+// ---------------------------------------------------------------------------
+
+describe('hoyolab link status', () => {
+  const registered: HoyolabLinkStatus = {
+    full: { state: 'registered', updatedAt: '2026-12-17T00:00:00.000Z' },
+    easy: { starrail: { state: 'saved', expiresAt: '2026-12-19T12:00:00.000Z' } },
+  };
+  const now = new Date('2026-12-19T00:00:00.000Z');
+
+  it('parses a well-formed status payload and rejects malformed ones (fail-closed)', () => {
+    expect(
+      parseHoyolabLinkStatus({
+        status: 'ok',
+        full: registered.full,
+        easy: registered.easy,
+      }),
+    ).toEqual(registered);
+    expect(parseHoyolabLinkStatus(null)).toBeNull();
+    expect(parseHoyolabLinkStatus({ status: 'error', code: 'x' })).toBeNull();
+    expect(
+      parseHoyolabLinkStatus({
+        status: 'ok',
+        full: { state: 'weird', updatedAt: null },
+        easy: registered.easy,
+      }),
+    ).toBeNull();
+    expect(
+      parseHoyolabLinkStatus({
+        status: 'ok',
+        full: registered.full,
+        easy: { starrail: { state: 'saved', expiresAt: 42 } },
+      }),
+    ).toBeNull();
+    expect(parseHoyolabLinkStatus({ status: 'ok', full: registered.full })).toBeNull();
+  });
+
+  it('renders member-facing lines for every state without internal names', () => {
+    const full = hoyolabFullLinkLine(registered);
+    expect(full).toContain('登録済みです');
+    expect(full).toContain('2026/12/17');
+    expect(
+      hoyolabFullLinkLine({
+        ...registered,
+        full: { state: 'expired', updatedAt: '2026-12-17T00:00:00.000Z' },
+      }),
+    ).toContain('有効期限が切れています');
+    expect(
+      hoyolabFullLinkLine({
+        ...registered,
+        full: { state: 'not_registered', updatedAt: null },
+      }),
+    ).toContain('まだ登録されていません');
+    expect(hoyolabEasyLinkLine(registered, now)).toContain('あと約12時間');
+    expect(
+      hoyolabEasyLinkLine(
+        { ...registered, easy: { starrail: { state: 'not_saved', expiresAt: null } } },
+        now,
+      ),
+    ).toContain('保存されていません');
+    expect(
+      hoyolabEasyLinkLine(
+        {
+          ...registered,
+          easy: { starrail: { state: 'saved', expiresAt: '2026-12-18T00:00:00.000Z' } },
+        },
+        now,
+      ),
+    ).toContain('保存されていません');
+  });
+
+  it('builds an embed whose guidance fields follow the state', () => {
+    const okEmbed = buildHoyolabLinkStatusEmbed(registered, now).data;
+    expect(okEmbed.title).toContain('連携の状態');
+    expect(okEmbed.fields?.map((field) => field.name)).toEqual([
+      'フル連携（チェックイン・定期取り込みなど）',
+      'かんたん連携（スタレの祈願履歴）',
+    ]);
+    const missing: HoyolabLinkStatus = {
+      full: { state: 'not_registered', updatedAt: null },
+      easy: { starrail: { state: 'not_saved', expiresAt: null } },
+    };
+    const missingEmbed = buildHoyolabLinkStatusEmbed(missing, now).data;
+    expect(missingEmbed.fields?.map((field) => field.name)).toEqual([
+      'フル連携（チェックイン・定期取り込みなど）',
+      'かんたん連携（スタレの祈願履歴）',
+      '連携・再登録の方法',
+      'かんたん連携について',
+    ]);
+    expect(missingEmbed.fields?.[2]?.value).toContain(HOYOLAB_SETTINGS_URL);
+    expect(missingEmbed.fields?.[3]?.value).toContain(HOYOLAB_STARRAIL_GACHA_URL);
+  });
+
+  it('always offers the portal button and adds the starrail page while unsaved', () => {
+    const savedRows = buildHoyolabLinkStatusComponents(registered);
+    const savedButtons = savedRows[0]!.components.map((button) => button.data);
+    expect(savedButtons).toHaveLength(1);
+    expect(savedButtons[0]?.url).toBe(HOYOLAB_SETTINGS_URL);
+    const unsavedRows = buildHoyolabLinkStatusComponents({
+      ...registered,
+      easy: { starrail: { state: 'not_saved', expiresAt: null } },
+    });
+    const unsavedButtons = unsavedRows[0]!.components.map((button) => button.data);
+    expect(unsavedButtons.map((button) => button.url)).toEqual([
+      HOYOLAB_SETTINGS_URL,
+      HOYOLAB_STARRAIL_GACHA_URL,
+    ]);
+    expect(unsavedButtons.map((button) => button.label)).toEqual([
+      'ポータルで連携する',
+      'スタレの祈願履歴ページ',
+    ]);
+  });
+
+  it('maps bot_api_disabled to the link-specific unavailable message', () => {
+    expect(
+      formatHoyolabLinkApiError({ ok: false, status: 401, data: { code: 'bot_api_disabled' } }),
+    ).toBe(HOYOLAB_LINK_UNAVAILABLE_MESSAGE);
+    expect(
+      formatHoyolabLinkApiError({ ok: false, status: 404, data: { code: 'user_not_registered' } }),
+    ).toContain('アカウントが見つかりませんでした');
+    expect(formatHoyolabLinkApiError({ ok: false, status: 0, data: null })).toContain(
+      '接続できませんでした',
+    );
+  });
+});
+
+describe('executeHoyolabLinkCommand', () => {
+  it('fails closed with guidance when the API is not configured', async () => {
+    const interaction = createFakeInteraction();
+    await executeHoyolabLinkCommand(context, interaction, {});
+    expect(interaction.reply).toHaveBeenCalledTimes(1);
+    expect(interaction.reply.mock.calls[0]?.[0]?.content).toBe(HOYOLAB_LINK_UNAVAILABLE_MESSAGE);
+    expect(interaction.deferReply).not.toHaveBeenCalled();
+    expect(interaction.editReply).not.toHaveBeenCalled();
+  });
+
+  it('shows the status embed with buttons on success', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: 'ok',
+          full: { state: 'registered', updatedAt: '2026-12-17T00:00:00.000Z' },
+          easy: { starrail: { state: 'not_saved', expiresAt: null } },
+        }),
+      })),
+    );
+    const interaction = createFakeInteraction();
+    await executeHoyolabLinkCommand(context, interaction, configuredEnv);
+    expect(interaction.editReply).toHaveBeenCalledTimes(1);
+    const arg = interaction.editReply.mock.calls[0]?.[0] as {
+      embeds?: unknown[];
+      components?: unknown[];
+    };
+    expect(arg.embeds).toHaveLength(1);
+    expect(arg.components).toHaveLength(1);
+  });
+
+  it('shows the registration guidance when the member is not registered', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: false,
+        status: 404,
+        json: async () => ({
+          status: 'error',
+          error: 'user_not_registered',
+          code: 'user_not_registered',
+        }),
+      })),
+    );
+    const interaction = createFakeInteraction();
+    await executeHoyolabLinkCommand(context, interaction, configuredEnv);
+    const message = interaction.editReply.mock.calls[0]?.[0] as string;
+    expect(message).toContain('アカウントが見つかりませんでした');
+  });
+
+  it('fails closed on a malformed status payload', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ status: 'ok', full: { state: 'weird' } }),
+      })),
+    );
+    const interaction = createFakeInteraction();
+    await executeHoyolabLinkCommand(context, interaction, configuredEnv);
+    const message = interaction.editReply.mock.calls[0]?.[0] as string;
+    expect(message).toContain('取得できませんでした');
   });
 });
