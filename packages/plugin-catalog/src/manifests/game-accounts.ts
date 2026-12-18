@@ -12,9 +12,9 @@ const gameChoices = [
 export const gameAccountsManifest: PluginManifest = {
   id: 'game-accounts',
   name: 'ゲームアカウント連携',
-  version: '1.0.0',
+  version: '1.1.0',
   description:
-    'Discordからivrm-webのゲームアカウントへUIDを登録・解除し、Enkaショーケースの聖遺物スコアやHoYoLABの探索度を確認できます。登録内容はWebのマイページと同期します',
+    'Discordからivrm-webのゲームアカウントへUIDを登録・解除し、Enkaショーケースの聖遺物スコアやHoYoLABの探索度を確認できます。祈願・調達履歴のポータルへの取り込みもできます。登録内容はWebのマイページと同期します',
   author: { name: 'Herta' },
   category: 'utility',
   permissions: [],
@@ -92,6 +92,23 @@ export const gameAccountsManifest: PluginManifest = {
               type: 'string',
               required: true,
               choices: gameChoices,
+            },
+          ],
+        },
+        {
+          name: 'gacha-import',
+          description: '祈願・調達履歴をポータルへ取り込みます（HoYoLAB連携が必要）',
+          options: [
+            {
+              name: 'game',
+              description: 'ゲームタイトル（未指定は原神とゼンレスゾーンゼロ）',
+              type: 'string',
+              required: false,
+              choices: [
+                { name: '原神', value: 'genshin' },
+                { name: '崩壊：スターレイル', value: 'starrail' },
+                { name: 'ゼンレスゾーンゼロ', value: 'zzz' },
+              ],
             },
           ],
         },
