@@ -81,6 +81,10 @@
     "./team-split-service": {
       "types": "./src/team-split-service.ts",
       "default": "./dist/team-split-service.js"
+    },
+    "./x-embed-runtime": {
+      "types": "./src/x-embed-runtime.ts",
+      "default": "./dist/x-embed-runtime.js"
     }
   },
   "scripts": {
@@ -99,6 +103,7 @@
     "@herta/plugin-moderation": "workspace:*",
     "@herta/plugin-quote": "workspace:*",
     "@herta/plugin-team-split": "workspace:*",
+    "@herta/plugin-x-embed": "workspace:*",
     "@herta/shared": "workspace:*"
   },
   "devDependencies": {

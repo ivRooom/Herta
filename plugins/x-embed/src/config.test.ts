@@ -1,0 +1,41 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_X_EMBED_CONFIG, isChannelAllowed, normalizeXEmbedConfig } from './config.js';
+
+describe('X Embed config', () => {
+  it('空設定へ安全な既定値を適用する', () => {
+    expect(normalizeXEmbedConfig({})).toEqual(DEFAULT_X_EMBED_CONFIG);
+    expect(normalizeXEmbedConfig(undefined)).toEqual(DEFAULT_X_EMBED_CONFIG);
+    expect(normalizeXEmbedConfig('invalid')).toEqual(DEFAULT_X_EMBED_CONFIG);
+  });
+
+  it('最大展開数を1〜3へ丸める', () => {
+    expect(normalizeXEmbedConfig({ maxEmbedsPerMessage: 0 }).maxEmbedsPerMessage).toBe(1);
+    expect(normalizeXEmbedConfig({ maxEmbedsPerMessage: 99 }).maxEmbedsPerMessage).toBe(3);
+    expect(normalizeXEmbedConfig({ maxEmbedsPerMessage: 1.5 }).maxEmbedsPerMessage).toBe(2);
+  });
+
+  it('Channel IDを正規化し重複を除く', () => {
+    const config = normalizeXEmbedConfig({
+      allowedChannelIds: [' 123 ', '123', 'invalid', 456],
+      blockedChannelIds: ['999'],
+    });
+    expect(config.allowedChannelIds).toEqual(['123']);
+    expect(config.blockedChannelIds).toEqual(['999']);
+  });
+
+  it('除外チャンネルが対象チャンネル指定より優先される', () => {
+    const config = normalizeXEmbedConfig({
+      allowedChannelIds: ['111', '222'],
+      blockedChannelIds: ['222'],
+    });
+    expect(isChannelAllowed(config, '111')).toBe(true);
+    expect(isChannelAllowed(config, '222')).toBe(false);
+    expect(isChannelAllowed(config, '333')).toBe(false);
+  });
+
+  it('対象チャンネル未指定なら除外以外すべて許可する', () => {
+    const config = normalizeXEmbedConfig({ blockedChannelIds: ['222'] });
+    expect(isChannelAllowed(config, '111')).toBe(true);
+    expect(isChannelAllowed(config, '222')).toBe(false);
+  });
+});

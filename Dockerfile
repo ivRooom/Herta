@@ -83,6 +83,7 @@ RUN rm -rf \
     plugins/moderation/src \
     plugins/quote/src \
     plugins/team-split/src \
+    plugins/x-embed/src \
   && rm -f \
     pnpm-lock.yaml \
     pnpm-workspace.yaml \
