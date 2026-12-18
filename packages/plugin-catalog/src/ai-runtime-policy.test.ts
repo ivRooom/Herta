@@ -248,7 +248,79 @@ describe('AI runtime policy', () => {
           }),
         ],
       },
+      {
+        provider: 'bedrock',
+        capabilities: ['text'],
+        // Stage-1 pilot registers the balanced profile only; unregistered profiles are
+        // omitted from the metadata (they are not selectable, so they are not displayed).
+        profiles: [
+          expect.objectContaining({
+            modelProfile: 'balanced',
+            model: 'global.anthropic.claude-sonnet-5',
+            supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+            pricing: { inputUsdPerMillion: 2, outputUsdPerMillion: 10, reviewAfterIso: null },
+          }),
+        ],
+      },
     ]);
+  });
+
+  it('bedrock balancedはGlobal推論プロファイルへ解決し、未登録profileはunsupported_combinationで拒否する', () => {
+    expect(
+      resolveAiRuntimeSelection({
+        provider: 'bedrock',
+        modelProfile: 'balanced',
+        reasoningEffort: 'high',
+        timezone: 'Asia/Tokyo',
+      }),
+    ).toMatchObject({
+      provider: 'bedrock',
+      modelProfile: 'balanced',
+      model: 'global.anthropic.claude-sonnet-5',
+    });
+    for (const modelProfile of ['quality', 'economy'] as const) {
+      expect(() =>
+        resolveAiRuntimeSelection({
+          provider: 'bedrock',
+          modelProfile,
+          reasoningEffort: 'low',
+          timezone: 'UTC',
+        }),
+      ).toThrowError(
+        expect.objectContaining<Partial<AiRuntimePolicyError>>({
+          code: 'unsupported_combination',
+        }),
+      );
+      expect(() =>
+        parseAiRuntimeStoredValue({
+          provider: 'bedrock',
+          modelProfile,
+          reasoningEffort: 'low',
+          timezone: 'UTC',
+        }),
+      ).toThrowError(AiRuntimePolicyError);
+    }
+    expect(
+      parseAiRuntimeStoredValue({
+        provider: 'bedrock',
+        modelProfile: 'balanced',
+        reasoningEffort: 'low',
+        timezone: 'UTC',
+      }),
+    ).toEqual({
+      provider: 'bedrock',
+      modelProfile: 'balanced',
+      reasoningEffort: 'low',
+      timezone: 'UTC',
+    });
+  });
+
+  it('bedrockのcapabilityはtextのみ(image/code/mcpは無効)', () => {
+    expect(getAiProviderCapabilities('bedrock')).toEqual(['text']);
+    expect(isAiProviderCapabilityEnabled('bedrock', 'text')).toBe(true);
+    expect(isAiProviderCapabilityEnabled('bedrock', 'image_generation')).toBe(false);
+    expect(isAiProviderCapabilityEnabled('bedrock', 'code_interpreter')).toBe(false);
+    expect(isAiProviderCapabilityEnabled('bedrock', 'mcp_tools')).toBe(false);
   });
 
   it('Moonshot quality(kimi-k3)はlow/high/maxのみ許可しnone/mediumを拒否する', () => {

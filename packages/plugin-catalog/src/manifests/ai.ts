@@ -2,7 +2,10 @@ import type { PluginManifest } from '@herta/shared';
 
 /**
  * AI FoundationのGuild opt-inとDiscord mention surfaceを表すcatalog manifest。
- * model / provider / quota / Secretはserver-side設定だけで解決し、Plugin configへ保存しない。
+ * model / provider / quota / Secretは原則としてserver-side設定だけで解決し、Plugin configへ保存しない。
+ * 例外は providerOverride / modelProfileOverride のGuild固定だけで、これはproviderの段階導入
+ * (例: Bedrock pilot、ivrm-platform issue #320)を対象Guildに限定するためのロールアウト制御であり、
+ * 未設定(null)が既定で、その場合は従来どおりserver-side設定だけが効く。
  * 会話・code/file artifact(attachment)・code execution・image generation・JMA天気groundingを
  * mention/reply trigger経由で提供する。`/ai ask`はmention無しで同じ経路を呼び出す入り口。
  */
@@ -93,6 +96,26 @@ export const aiManifest: PluginManifest = {
         'x-herta-ui': {
           section: '外部ツール連携 (MCP)',
           help: 'ONにすると会話中にHerta自身のデータ(現在はGuild XPランキングのみ)をAIが参照できるようになります。他Guildのデータは参照できません。新しい機能のため既定はOFFです（server側でOpenAI以外が選択されている場合は常にOFF相当です）。',
+        },
+      },
+      providerOverride: {
+        type: ['string', 'null'],
+        title: 'AIプロバイダのGuild固定（ロールアウト用）',
+        default: null,
+        'x-herta-ui': {
+          section: 'モデル選択',
+          placeholder: '未設定（サーバー既定）',
+          help: 'providerの段階導入をこのGuildだけに限定するための管理者用設定です。通常は未設定のままにしてください。設定すると個人のモデル設定より優先されます。指定できる値: openai / anthropic / google / moonshot / xai / deepseek / bedrock。未対応の組み合わせは安全側に倒れて応答しません。',
+        },
+      },
+      modelProfileOverride: {
+        type: ['string', 'null'],
+        title: 'AIモデルプロファイルのGuild固定（ロールアウト用）',
+        default: null,
+        'x-herta-ui': {
+          section: 'モデル選択',
+          placeholder: '未設定（balanced）',
+          help: 'providerOverrideと組み合わせて使います。指定できる値: quality / balanced / economy。未設定の場合はbalancedとして扱います。',
         },
       },
     },

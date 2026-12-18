@@ -3,14 +3,14 @@ export type AiProviderCredentialStatus =
   'ready' | 'missing_credential' | 'credential_store_unavailable';
 
 export interface AiProviderCredentialAvailability {
-  provider: 'openai' | 'anthropic' | 'google' | 'moonshot' | 'xai' | 'deepseek';
+  provider: 'openai' | 'anthropic' | 'google' | 'moonshot' | 'xai' | 'deepseek' | 'bedrock';
   available: boolean;
   source: AiProviderCredentialSource | null;
   status: AiProviderCredentialStatus;
 }
 
 async function resolveAiProviderCredentialAvailability(
-  provider: 'openai' | 'anthropic' | 'google' | 'moonshot' | 'xai' | 'deepseek',
+  provider: 'openai' | 'anthropic' | 'google' | 'moonshot' | 'xai' | 'deepseek' | 'bedrock',
   options: {
     readRuntimeCredential: () => Promise<string | null>;
     environmentCredential?: string;
@@ -93,4 +93,11 @@ export async function resolveDeepseekProviderCredentialAvailability(options: {
   environmentCredential?: string;
 }): Promise<AiProviderCredentialAvailability> {
   return resolveAiProviderCredentialAvailability('deepseek', options);
+}
+
+export async function resolveBedrockProviderCredentialAvailability(options: {
+  readRuntimeCredential: () => Promise<string | null>;
+  environmentCredential?: string;
+}): Promise<AiProviderCredentialAvailability> {
+  return resolveAiProviderCredentialAvailability('bedrock', options);
 }

@@ -4,7 +4,12 @@ import type { PluginRuntimeContext } from '@herta/plugin-sdk';
 import type { ChatInputCommandInteraction, Client } from 'discord.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AiArtifactDiscordMessage } from '../ai/artifact-message-handler.js';
-import { aiPlugin, normalizeAiPluginConfig, type AiPluginConfig } from './ai.js';
+import {
+  aiPlugin,
+  normalizeAiPluginConfig,
+  resolveGuildRuntimeOverride,
+  type AiPluginConfig,
+} from './ai.js';
 
 const BOT_USER_ID = '123456789';
 const OTHER_BOT_ID = '999999999';
@@ -326,6 +331,8 @@ describe('normalizeAiPluginConfig', () => {
       weatherGroundingEnabled: true,
       premiumModelRoleId: null,
       mcpEnabled: false,
+      providerOverride: null,
+      modelProfileOverride: null,
     });
   });
 
@@ -349,6 +356,50 @@ describe('normalizeAiPluginConfig', () => {
 
   it('enabledはtrueを明示しない限りfalseになる(オプトイン)', () => {
     expect(normalizeAiPluginConfig({ enabled: false }).enabled).toBe(false);
+  });
+
+  it('Guild固定はallowlist内の値だけを受け付け、不正値は未設定(null)に倒す', () => {
+    const pinned = normalizeAiPluginConfig({
+      enabled: true,
+      providerOverride: 'bedrock',
+      modelProfileOverride: 'balanced',
+    });
+    expect(pinned.providerOverride).toBe('bedrock');
+    expect(pinned.modelProfileOverride).toBe('balanced');
+
+    const invalid = normalizeAiPluginConfig({
+      enabled: true,
+      providerOverride: 'not-a-provider',
+      modelProfileOverride: 'ultra',
+    });
+    expect(invalid.providerOverride).toBeNull();
+    expect(invalid.modelProfileOverride).toBeNull();
+  });
+});
+
+describe('resolveGuildRuntimeOverride', () => {
+  it('固定が無ければnull(従来どおり個人設定/グローバル設定が効く)', () => {
+    expect(resolveGuildRuntimeOverride(normalizeAiPluginConfig({ enabled: true }))).toBeNull();
+  });
+
+  it('providerだけの固定はbalancedプロファイルで解決する', () => {
+    expect(
+      resolveGuildRuntimeOverride(
+        normalizeAiPluginConfig({ enabled: true, providerOverride: 'bedrock' }),
+      ),
+    ).toEqual({ provider: 'bedrock', modelProfile: 'balanced' });
+  });
+
+  it('provider+profileの固定はそのまま解決する', () => {
+    expect(
+      resolveGuildRuntimeOverride(
+        normalizeAiPluginConfig({
+          enabled: true,
+          providerOverride: 'anthropic',
+          modelProfileOverride: 'quality',
+        }),
+      ),
+    ).toEqual({ provider: 'anthropic', modelProfile: 'quality' });
   });
 });
 
