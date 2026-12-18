@@ -44,4 +44,32 @@ describe('MusicQueue', () => {
     queue.enqueue([track('a'), track('b'), track('c')]);
     expect(queue.list(2).map((t) => t.encoded)).toEqual(['a', 'b']);
   });
+
+  it('removeAt は指定位置を取り除き、範囲外は null', () => {
+    const queue = new MusicQueue(10);
+    queue.enqueue([track('a'), track('b'), track('c')]);
+    expect(queue.removeAt(1)?.encoded).toBe('b');
+    expect(queue.list().map((t) => t.encoded)).toEqual(['a', 'c']);
+    expect(queue.removeAt(2)).toBeNull();
+    expect(queue.removeAt(-1)).toBeNull();
+    expect(queue.removeAt(0.5)).toBeNull();
+  });
+
+  it('shuffle は要素の集合を保ったまま並び替える', () => {
+    const queue = new MusicQueue(10);
+    queue.enqueue([track('a'), track('b'), track('c'), track('d')]);
+    // 常に 0 を返す乱数では Fisher–Yates で各要素が先頭と入れ替わる
+    queue.shuffle(() => 0);
+    const result = queue.list().map((t) => t.encoded);
+    expect([...result].sort()).toEqual(['a', 'b', 'c', 'd']);
+    expect(result).toEqual(['b', 'c', 'd', 'a']);
+  });
+
+  it('shuffle は1件以下でも壊れない', () => {
+    const queue = new MusicQueue(10);
+    queue.shuffle();
+    queue.enqueue([track('a')]);
+    queue.shuffle();
+    expect(queue.list().map((t) => t.encoded)).toEqual(['a']);
+  });
 });
