@@ -23,6 +23,8 @@ import { eventRsvpManifest } from './manifests/event-rsvp.js';
 import { giveawayManifest } from './manifests/giveaway.js';
 import { fortuneManifest } from './manifests/fortune.js';
 import { gameAccountsManifest } from './manifests/game-accounts.js';
+import { hoyolabManifest } from './manifests/hoyolab.js';
+export { hoyolabManifest } from './manifests/hoyolab.js';
 import { questBoardManifest } from './manifests/quest-board.js';
 import { dailyBonusManifest } from './manifests/daily-bonus.js';
 export { dailyBonusManifest } from './manifests/daily-bonus.js';
@@ -178,6 +180,7 @@ const rawPluginManifests: PluginManifest[] = [
   mbtiManifest,
   fortuneManifest,
   gameAccountsManifest,
+  hoyolabManifest,
   questBoardManifest,
   dailyBonusManifest,
   dailyQuizManifest,
