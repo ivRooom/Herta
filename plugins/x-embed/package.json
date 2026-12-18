@@ -1,0 +1,46 @@
+{
+  "dependencies": {
+    "@herta/plugin-sdk": "workspace:*",
+    "@herta/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vitest": "^3.2.7"
+  },
+  "exports": {
+    ".": {
+      "default": "./dist/index.js",
+      "types": "./src/index.ts"
+    },
+    "./config": {
+      "default": "./dist/config.js",
+      "types": "./src/config.ts"
+    },
+    "./manifest": {
+      "default": "./dist/manifest.js",
+      "types": "./src/manifest.ts"
+    },
+    "./runtime": {
+      "default": "./dist/plugin.js",
+      "types": "./src/plugin.ts"
+    },
+    "./service": {
+      "default": "./dist/service.js",
+      "types": "./src/service.ts"
+    }
+  },
+  "main": "./dist/index.js",
+  "name": "@herta/plugin-x-embed",
+  "private": true,
+  "scripts": {
+    "build": "tsc",
+    "clean": "rm -rf dist",
+    "lint": "echo 'no lint configured'",
+    "test": "vitest run --passWithNoTests",
+    "test:unit": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "type": "module",
+  "types": "./src/index.ts",
+  "version": "1.0.0"
+}

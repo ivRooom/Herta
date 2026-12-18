@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import {
   AI_RUNTIME_CONFIGURATION,
   ANTHROPIC_API_KEY_RUNTIME_SECRET,
+  BEDROCK_API_KEY_RUNTIME_SECRET,
   DEEPSEEK_API_KEY_RUNTIME_SECRET,
   GOOGLE_GEMINI_API_KEY_RUNTIME_SECRET,
   MOONSHOT_API_KEY_RUNTIME_SECRET,
@@ -21,6 +22,7 @@ import {
 import { auth } from '@/auth';
 import {
   resolveAnthropicProviderCredentialAvailability,
+  resolveBedrockProviderCredentialAvailability,
   resolveDeepseekProviderCredentialAvailability,
   resolveGoogleProviderCredentialAvailability,
   resolveMoonshotProviderCredentialAvailability,
@@ -133,6 +135,7 @@ async function resolveProviderPolicyView(): Promise<ProviderPolicyView> {
     moonshotAvailability,
     xaiAvailability,
     deepseekAvailability,
+    bedrockAvailability,
   ] = await Promise.all([
     resolveOpenAiProviderCredentialAvailability({
       readRuntimeCredential: () =>
@@ -164,6 +167,11 @@ async function resolveProviderPolicyView(): Promise<ProviderPolicyView> {
         readRuntimeSecret(prisma, DEEPSEEK_API_KEY_RUNTIME_SECRET, process.env),
       environmentCredential: process.env.DEEPSEEK_API_KEY,
     }),
+    resolveBedrockProviderCredentialAvailability({
+      readRuntimeCredential: () =>
+        readRuntimeSecret(prisma, BEDROCK_API_KEY_RUNTIME_SECRET, process.env),
+      environmentCredential: process.env.AWS_BEARER_TOKEN_BEDROCK,
+    }),
   ]);
   const providerAvailability = [
     openAiAvailability,
@@ -172,6 +180,7 @@ async function resolveProviderPolicyView(): Promise<ProviderPolicyView> {
     moonshotAvailability,
     xaiAvailability,
     deepseekAvailability,
+    bedrockAvailability,
   ];
   const availableProviders = new Set(
     providerAvailability.filter((entry) => entry.available).map((entry) => entry.provider),

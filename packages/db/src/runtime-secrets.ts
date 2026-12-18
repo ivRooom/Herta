@@ -9,6 +9,7 @@ export const XAI_API_KEY_RUNTIME_SECRET = 'xai.api_key';
 export const DEEPSEEK_API_KEY_RUNTIME_SECRET = 'deepseek.api_key';
 export const AWS_TRANSCRIBE_ACCESS_KEY_ID_RUNTIME_SECRET = 'aws.transcribe_access_key_id';
 export const AWS_TRANSCRIBE_SECRET_ACCESS_KEY_RUNTIME_SECRET = 'aws.transcribe_secret_access_key';
+export const BEDROCK_API_KEY_RUNTIME_SECRET = 'aws.bedrock_api_key';
 export const RUNTIME_SECRET_KEY_VERSION = 1;
 
 const RUNTIME_SECRET_MASTER_KEY_ENV = 'HERTA_RUNTIME_SECRET_KEY';

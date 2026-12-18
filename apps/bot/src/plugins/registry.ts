@@ -5,6 +5,7 @@ import { lfgPlugin } from '@herta/plugin-catalog/lfg-runtime';
 import { moderationPlugin } from '@herta/plugin-catalog/moderation-runtime';
 import { quotePlugin } from '@herta/plugin-catalog/quote-runtime';
 import { teamSplitPlugin } from '@herta/plugin-catalog/team-split-runtime';
+import { xEmbedPlugin } from '@herta/plugin-catalog/x-embed-runtime';
 import type { Logger } from '@herta/logger';
 import { createPluginContext } from '@herta/plugin-sdk';
 import type { HertaPlugin } from '@herta/plugin-sdk';
@@ -30,6 +31,7 @@ import { mbtiPlugin } from './mbti.js';
 import { memberApplicationsPlugin } from './member-applications.js';
 import { miniGamesPlugin } from './mini-games.js';
 import { minecraftStatusPlugin } from './minecraft-status.js';
+import { musicPlugin } from './music.js';
 import { onboardingPlugin } from './onboarding.js';
 import { pollPlugin } from './poll.js';
 import { reminderPlugin } from './reminder.js';
@@ -271,6 +273,7 @@ const officialPluginIds = [
   'minecraft-status',
   'member-applications',
   'moderation',
+  'music',
   'onboarding',
   'poll',
   'reminder',
@@ -283,6 +286,7 @@ const officialPluginIds = [
   'tickets',
   'valorant',
   'vc-recap',
+  'x-embed',
   'xp-level',
 ] as const;
 
@@ -825,6 +829,23 @@ function createOfficialEntries(deps?: DefaultPluginRegistryDeps): RuntimePluginE
           }) as Parameters<NonNullable<typeof minecraftStatusPlugin.onEnable>>[0],
       )
     : undefined;
+  const musicEntry = deps
+    ? toRuntimePluginEntry(
+        musicPlugin,
+        (plugin, guildId, config) =>
+          createPluginContext({
+            client: deps.client,
+            prisma: deps.prisma,
+            logger: deps.logger,
+            guildId,
+            config,
+            manifest: plugin.manifest,
+            onCommunityAction: deps.onCommunityAction
+              ? (metric: string, userId: string) => deps.onCommunityAction!(guildId, metric, userId)
+              : undefined,
+          }) as Parameters<NonNullable<typeof musicPlugin.onEnable>>[0],
+      )
+    : undefined;
   const memberApplicationsEntry = deps
     ? toRuntimePluginEntry(
         memberApplicationsPlugin,
@@ -910,6 +931,23 @@ function createOfficialEntries(deps?: DefaultPluginRegistryDeps): RuntimePluginE
           }) as Parameters<NonNullable<typeof vcRecapPlugin.onEnable>>[0],
       )
     : undefined;
+  const xEmbedEntry = deps
+    ? toRuntimePluginEntry(
+        xEmbedPlugin,
+        (plugin, guildId, config) =>
+          createPluginContext({
+            client: deps.client,
+            prisma: deps.prisma,
+            logger: deps.logger,
+            guildId,
+            config,
+            manifest: plugin.manifest,
+            onCommunityAction: deps.onCommunityAction
+              ? (metric: string, userId: string) => deps.onCommunityAction!(guildId, metric, userId)
+              : undefined,
+          }) as Parameters<NonNullable<typeof xEmbedPlugin.onEnable>>[0],
+      )
+    : undefined;
 
   return officialPluginIds.flatMap((pluginId) => {
     if (pluginId === 'achievements' && achievementsEntry) return [achievementsEntry];
@@ -945,12 +983,14 @@ function createOfficialEntries(deps?: DefaultPluginRegistryDeps): RuntimePluginE
     if (pluginId === 'suggestion' && suggestionEntry) return [suggestionEntry];
     if (pluginId === 'server-stats' && serverStatsEntry) return [serverStatsEntry];
     if (pluginId === 'minecraft-status' && minecraftStatusEntry) return [minecraftStatusEntry];
+    if (pluginId === 'music' && musicEntry) return [musicEntry];
     if (pluginId === 'member-applications' && memberApplicationsEntry)
       return [memberApplicationsEntry];
     if (pluginId === 'team-split' && teamSplitEntry) return [teamSplitEntry];
     if (pluginId === 'tickets' && ticketsEntry) return [ticketsEntry];
     if (pluginId === 'valorant' && valorantEntry) return [valorantEntry];
     if (pluginId === 'vc-recap' && vcRecapEntry) return [vcRecapEntry];
+    if (pluginId === 'x-embed' && xEmbedEntry) return [xEmbedEntry];
     if (pluginId === 'xp-level' && xpLevelEntry) return [xpLevelEntry];
     return [{ pluginId }];
   });

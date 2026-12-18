@@ -30,8 +30,10 @@ import {
   OpenAiImageGenerationService,
   type AiImageGenerationService,
 } from './image-generation-service.js';
+import { resolveAiBedrockCredential } from './bedrock-credential.js';
 import {
   AnthropicRuntimeGenerationService,
+  BedrockRuntimeGenerationService,
   DeepseekRuntimeGenerationService,
   GoogleRuntimeGenerationService,
   MoonshotRuntimeGenerationService,
@@ -343,6 +345,21 @@ export async function createAiFoundationRuntime(
     services.deepseek = new DeepseekRuntimeGenerationService({
       baseConfig,
       apiKey: deepseekCredential.apiKey,
+      guardStore,
+      runtimeResolver,
+      telemetry: options.telemetry,
+      fetchImpl: options.fetchImpl,
+    });
+  }
+  // Bedrock credential (long-term API key) is resolved best-effort, same
+  // fail-closed-per-request contract as the other non-OpenAI providers above: without a
+  // registered `aws.bedrock_api_key` Runtime Secret (or AWS_BEARER_TOKEN_BEDROCK env
+  // fallback), selecting 'bedrock' via Studio Runtime Settings fails closed per-request.
+  const bedrockCredential = await resolveAiBedrockCredential(options);
+  if (bedrockCredential.apiKey) {
+    services.bedrock = new BedrockRuntimeGenerationService({
+      baseConfig,
+      apiKey: bedrockCredential.apiKey,
       guardStore,
       runtimeResolver,
       telemetry: options.telemetry,

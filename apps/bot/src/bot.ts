@@ -60,6 +60,7 @@ import {
   type ManualBirthdayDeliveryResult,
 } from './plugins/birthday-role.js';
 import { syncGuildCommands } from './plugins/sync.js';
+import { forwardRawVoicePacket, initLavalinkBackend } from './music/lavalink-backend.js';
 import type { SlashCommand } from './commands/registry.js';
 import { DiscordHealthTracker } from './health/discord-state.js';
 import {
@@ -416,12 +417,24 @@ export class HertaBot {
   }
 
   private setupEventHandlers(): void {
+    // 音楽再生 (Lavalink) は voice の raw パケット転送が必須。プラグインの
+    // イベント配信は raw を扱わないため、ここで直接転送する (未初期化時は no-op)。
+    this.client.on(Events.Raw, (packet) => {
+      forwardRawVoicePacket(packet);
+    });
+
     this.client.once(Events.ClientReady, async (client) => {
       this.discordHealth.markReady();
       this.logger.info(
         { username: client.user.tag, guilds: client.guilds.cache.size },
         'Herta Bot がログインしました',
       );
+
+      try {
+        await initLavalinkBackend(client, this.logger);
+      } catch (error) {
+        this.logger.warn({ err: error }, 'Lavalink 音楽再生基盤の初期化に失敗しました');
+      }
 
       const guildIds = this.resolveInitialSyncGuildIds(client);
       if (guildIds.length === 0) {

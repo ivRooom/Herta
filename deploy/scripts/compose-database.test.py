@@ -123,6 +123,13 @@ with tempfile.TemporaryDirectory(prefix='herta-compose-') as temp:
     assert local['services']['bot']['environment'].pop('VC_RECAP_ERASURE_TICKET_LINK_ENABLED') == 'false'
     assert 'whisper' not in local['services'], 'Opt-in Python Whisper must remain OFF by default'
     assert 'whisper-native' not in local['services'], 'Opt-in native Whisper must remain OFF by default'
+    # Music (Lavalink) settings are not a database topology change. The
+    # sidecar only exists under the opt-in `music` profile, and the bot
+    # password stays empty unless the operator env file provides it.
+    assert local['services']['bot']['environment'].pop('LAVALINK_HOST') == 'lavalink'
+    assert local['services']['bot']['environment'].pop('LAVALINK_PORT') == '2333'
+    assert local['services']['bot']['environment'].pop('LAVALINK_PASSWORD') == values.get('LAVALINK_PASSWORD', '')
+    assert 'lavalink' not in local['services'], 'Opt-in Lavalink must remain OFF by default'
     assert local == baseline, 'Default-local topology changed beyond the mode guard'
     enabled = render(ROOT / 'docker-compose.prod.yml', {'DAILY_BONUS_ENABLED': 'true', 'HERTA_POINTS_SECRET': 'fixture-points'})
     assert enabled['services']['bot']['environment']['HERTA_POINTS_SECRET'] == 'fixture-points'

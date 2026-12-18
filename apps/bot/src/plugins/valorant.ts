@@ -62,9 +62,14 @@ import {
 } from './valorant-session-repository.js';
 import {
   buildValorantNightMarketEmbeds,
+  buildValorantStoreAccessoryEmbeds,
+  buildValorantStoreBundleListEmbeds,
+  buildValorantStoreDailyComponents,
   buildValorantStoreDailyEmbeds,
   buildValorantWalletEmbed,
   fetchValorantStoreToday,
+  parseValorantStoreButton,
+  VALORANT_STORE_BUTTON_PREFIX,
 } from './valorant-store-api.js';
 import {
   drawValorantTrolls,
@@ -307,7 +312,11 @@ async function handleStoreView(
   }
   const view = result.view;
   if (kind === 'daily') {
-    await interaction.editReply({ embeds: buildValorantStoreDailyEmbeds(view) });
+    await interaction.editReply({
+      embeds: buildValorantStoreDailyEmbeds(view),
+      // S10-19 (#1159): アクセサリー／バンドルの詳細はボタン先で出す
+      components: buildValorantStoreDailyComponents(view, interaction.user.id),
+    });
   } else if (kind === 'nightmarket') {
     await interaction.editReply({ embeds: buildValorantNightMarketEmbeds(view) });
   } else if (!view.wallet) {
@@ -315,6 +324,67 @@ async function handleStoreView(
   } else {
     await interaction.editReply({ embeds: [buildValorantWalletEmbed(view)] });
   }
+}
+
+/**
+ * S10-19 (#1159): `/valorant daily` のボタン (アクセサリー／
+ * バンドル) の処理。Bot API は本人のストアしか返さないため、
+ * customId の所有者本人以外は取得せず案内だけを返す。応答は
+ * 押した本人にだけ見える (ephemeral)。
+ */
+async function handleValorantStoreButton(interaction: ButtonInteraction): Promise<void> {
+  const parsed = parseValorantStoreButton(interaction.customId);
+  if (!parsed) return;
+  if (interaction.user.id !== parsed.ownerId) {
+    await interaction.reply({
+      content:
+        'このボタンは、ストアを表示した本人だけが使えます。自分のストアは /valorant daily で確認できます。',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  const config = resolveValorantTrollApiConfig(process.env);
+  if (!config) {
+    await interaction.reply({
+      content: 'ストア表示は現在利用できません。時間をおいてもう一度お試しください。',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const result = await fetchValorantStoreToday(config, {
+    discordUserId: interaction.user.id,
+    guildId: interaction.guildId!,
+  });
+  if (result.status === 'not_linked' || result.status === 'member_not_found') {
+    const message = buildValorantStoreLinkMessage();
+    await interaction.editReply({ embeds: message.embeds, components: message.components });
+    return;
+  }
+  if (result.status === 'auth_expired') {
+    const message = buildValorantStoreLinkMessage();
+    await interaction.editReply({
+      content: 'Riotアカウント連携の有効期限が切れています。下の案内から再度連携してください。',
+      embeds: message.embeds,
+      components: message.components,
+    });
+    return;
+  }
+  if (result.status === 'disabled') {
+    await interaction.editReply('ストア表示は現在利用できません。');
+    return;
+  }
+  if (result.status !== 'ok') {
+    await interaction.editReply(
+      'ストア情報を取得できませんでした。時間をおいてもう一度お試しください。',
+    );
+    return;
+  }
+  const embeds =
+    parsed.action === 'accessory'
+      ? buildValorantStoreAccessoryEmbeds(result.view)
+      : buildValorantStoreBundleListEmbeds(result.view);
+  await interaction.editReply({ embeds });
 }
 
 export function buildValorantSessionMessage(
@@ -2896,6 +2966,14 @@ export const valorantPlugin = definePlugin<ValorantPluginConfig, unknown, Prisma
         event: 'interactionCreate',
         async handler(_context, ...args) {
           const candidate = args[0] as ValorantManagedInteraction | undefined;
+          // ストア表示のボタン (#1159) はピック用セッションとは
+          // 別プレフィックスで先に捌く
+          if (candidate?.customId?.startsWith(VALORANT_STORE_BUTTON_PREFIX)) {
+            if (candidate.isButton()) {
+              await handleValorantStoreButton(candidate as ButtonInteraction);
+            }
+            return;
+          }
           if (!candidate?.customId?.startsWith(VALORANT_SESSION_PREFIX)) return;
           const parsed = parseValorantSessionAction(candidate.customId);
           if (!parsed) return;

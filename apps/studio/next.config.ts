@@ -29,6 +29,7 @@ const nextConfig: NextConfig = {
     '@herta/plugin-moderation',
     '@herta/plugin-quote',
     '@herta/plugin-team-split',
+    '@herta/plugin-x-embed',
   ],
   async rewrites() {
     return {

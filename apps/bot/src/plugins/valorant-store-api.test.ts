@@ -2,13 +2,19 @@ import { createHmac } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildValorantNightMarketEmbeds,
+  buildValorantStoreAccessoryEmbeds,
   buildValorantStoreApiRequest,
+  buildValorantStoreBundleListEmbeds,
+  buildValorantStoreDailyComponents,
   buildValorantStoreDailyEmbeds,
   buildValorantWalletEmbed,
   fetchValorantStoreToday,
   formatValorantRemaining,
   formatValorantVp,
+  parseValorantStoreButton,
   parseValorantStoreTodayResponse,
+  valorantTierEmbedColor,
+  VALORANT_STORE_BUTTON_PREFIX,
   VALORANT_STORE_TODAY_PATH,
   type ValorantStoreTodayView,
 } from './valorant-store-api.js';
@@ -31,6 +37,13 @@ function sampleView(): ValorantStoreTodayView {
           nameEn: 'Prime Guardian',
           iconUrl: 'https://img.example.test/prime-guardian.png',
           tier: { name: 'プレミアム', iconUrl: null, highlightColor: null },
+          videos: {
+            levels: [
+              { name: 'プライム ガーディアン', videoUrl: 'https://cdn.example.test/lv1.mp4' },
+              { name: 'プライム ガーディアン', videoUrl: 'https://cdn.example.test/lv2.mp4' },
+            ],
+            chromas: [{ name: 'ブルー', videoUrl: 'https://cdn.example.test/chroma-blue.mp4' }],
+          },
         },
         {
           itemLevelUuid: 'level-2',
@@ -39,6 +52,7 @@ function sampleView(): ValorantStoreTodayView {
           nameEn: null,
           iconUrl: null,
           tier: null,
+          videos: null,
         },
       ],
     },
@@ -74,6 +88,28 @@ function sampleView(): ValorantStoreTodayView {
           nameEn: 'Singularity Phantom',
           iconUrl: 'https://img.example.test/singularity.png',
           tier: null,
+          videos: null,
+        },
+      ],
+    },
+    accessory: {
+      remainingSeconds: 2 * 24 * 3600,
+      offers: [
+        {
+          itemUuid: 'buddy-1',
+          itemKind: 'buddy',
+          costKc: 2500,
+          name: 'プライム バディー',
+          nameEn: 'Prime Buddy',
+          iconUrl: 'https://img.example.test/prime-buddy.png',
+        },
+        {
+          itemUuid: 'card-1',
+          itemKind: 'card',
+          costKc: null,
+          name: null,
+          nameEn: null,
+          iconUrl: null,
         },
       ],
     },
@@ -122,6 +158,42 @@ describe('parseValorantStoreTodayResponse', () => {
     expect(result.view.nightMarket?.offers[0]?.discountedCostVp).toBe(1044);
     expect(result.view.wallet?.valorantPoints).toBe(7100);
     expect(result.view.source).toBe('live');
+    // S10-19: videos and accessory ride along
+    expect(result.view.daily.offers[0]?.videos?.levels).toHaveLength(2);
+    expect(result.view.daily.offers[0]?.videos?.chromas[0]?.name).toBe('ブルー');
+    expect(result.view.daily.offers[1]?.videos).toBeNull();
+    expect(result.view.accessory?.offers).toHaveLength(2);
+    expect(result.view.accessory?.offers[0]?.itemKind).toBe('buddy');
+  });
+
+  it('parses an older answer without videos or accessory', () => {
+    const body = okBody(sampleView());
+    const daily = body['daily'] as { offers: Record<string, unknown>[] };
+    for (const offer of daily.offers) delete offer['videos'];
+    delete body['accessory'];
+    const result = parseValorantStoreTodayResponse(body);
+    expect(result?.status).toBe('ok');
+    if (result?.status !== 'ok') throw new Error('expected ok');
+    expect(result.view.daily.offers[0]?.videos).toBeNull();
+    expect(result.view.accessory).toBeNull();
+  });
+
+  it('degrades malformed videos to none and rejects a malformed accessory section', () => {
+    // videos はオファーの付加情報なので、不正なら「動画なし」に
+    // 落として表示自体は生かす (fail-soft)
+    const badVideos = okBody(sampleView());
+    (badVideos['daily'] as { offers: Record<string, unknown>[] }).offers[0]!['videos'] = {
+      levels: [{ name: 'x' }],
+      chromas: [],
+    };
+    const degraded = parseValorantStoreTodayResponse(badVideos);
+    expect(degraded?.status).toBe('ok');
+    if (degraded?.status !== 'ok') throw new Error('expected ok');
+    expect(degraded.view.daily.offers[0]?.videos).toBeNull();
+    // accessory はビューの一区分なので、不正なら応答ごと不正として扱う
+    const badAccessory = okBody(sampleView());
+    badAccessory['accessory'] = { offers: [{ costKc: 100 }] };
+    expect(parseValorantStoreTodayResponse(badAccessory)).toBeNull();
   });
 
   it('parses the unlinked answer', () => {
@@ -293,5 +365,128 @@ describe('embed builders', () => {
     expect(fields['VALORANTポイント']).toBe('7,100 VP');
     expect(fields['キングダムクレジット']).toBe('10,000 KC');
     expect(fields['ラジアナイト']).toBe('40 RP');
+  });
+});
+
+describe('S10-19 display enhancements', () => {
+  it('converts tier highlight colors and falls back for unusable values', () => {
+    expect(valorantTierEmbedColor({ name: null, iconUrl: null, highlightColor: 'f59552ff' })).toBe(
+      0xf59552,
+    );
+    expect(valorantTierEmbedColor({ name: null, iconUrl: null, highlightColor: '#0f1923' })).toBe(
+      0x0f1923,
+    );
+    expect(valorantTierEmbedColor({ name: null, iconUrl: null, highlightColor: null })).toBe(
+      0xff4655,
+    );
+    expect(valorantTierEmbedColor({ name: null, iconUrl: null, highlightColor: 'red' })).toBe(
+      0xff4655,
+    );
+    expect(valorantTierEmbedColor(null)).toBe(0xff4655);
+  });
+
+  it('puts the wallet line into the daily header', () => {
+    const embeds = buildValorantStoreDailyEmbeds(sampleView()).map((embed) => embed.data);
+    expect(embeds[0]?.description).toContain('ウォレット: VP 7,100・RP 40・KC 10,000');
+  });
+
+  it('adds video link fields to offers that carry videos', () => {
+    const embeds = buildValorantStoreDailyEmbeds(sampleView()).map((embed) => embed.data);
+    const withVideos = embeds[2];
+    const fields = Object.fromEntries(
+      (withVideos?.fields ?? []).map((field) => [field.name, field.value]),
+    );
+    expect(fields['各レベルの動画']).toBe(
+      '[レベル2](https://cdn.example.test/lv2.mp4) [レベル1](https://cdn.example.test/lv1.mp4)',
+    );
+    expect(fields['各ヴァリアントの動画']).toBe(
+      '[ブルー](https://cdn.example.test/chroma-blue.mp4)',
+    );
+    const withoutVideos = embeds[3];
+    expect(withoutVideos?.fields ?? []).toHaveLength(0);
+  });
+
+  it('colors offer cards by tier and uses the tier icon as thumbnail', () => {
+    const view = sampleView();
+    view.daily.offers[0]!.tier = {
+      name: 'プレミアム',
+      iconUrl: 'https://img.example.test/tier.png',
+      highlightColor: 'f59552ff',
+    };
+    const embeds = buildValorantStoreDailyEmbeds(view).map((embed) => embed.data);
+    expect(embeds[2]?.color).toBe(0xf59552);
+    expect(embeds[2]?.thumbnail?.url).toBe('https://img.example.test/tier.png');
+  });
+
+  it('builds the accessory store embeds behind the button', () => {
+    const embeds = buildValorantStoreAccessoryEmbeds(sampleView()).map((embed) => embed.data);
+    expect(embeds).toHaveLength(3);
+    expect(embeds[0]?.title).toBe('アクセサリーストア');
+    expect(embeds[1]?.title).toBe('プライム バディー');
+    expect(embeds[1]?.description).toContain('ガンバディ');
+    expect(embeds[1]?.description).toContain('2,500 KC');
+    // 名前が解決できないアイテムは種別と ID で出す
+    expect(embeds[2]?.description).toContain('プレイヤーカード');
+    expect(embeds[2]?.description).toContain('card-1');
+  });
+
+  it('answers with a notice when the accessory store is unavailable', () => {
+    const view = sampleView();
+    view.accessory = null;
+    const embeds = buildValorantStoreAccessoryEmbeds(view).map((embed) => embed.data);
+    expect(embeds).toHaveLength(1);
+    expect(embeds[0]?.description).toContain('取得できませんでした');
+  });
+
+  it('builds per-item bundle cards behind the button', () => {
+    const embeds = buildValorantStoreBundleListEmbeds(sampleView()).map((embed) => embed.data);
+    expect(embeds).toHaveLength(2);
+    expect(embeds[0]?.title).toBe('プライム バンドル');
+    expect(embeds[0]?.description).toContain('7,100 VP');
+    expect(embeds[1]?.title).toBe('プライム ガーディアン');
+    expect(embeds[1]?.description).toContain('1,775 VP');
+  });
+
+  it('answers with a notice when there is no featured bundle', () => {
+    const view = sampleView();
+    view.featuredBundle = null;
+    const embeds = buildValorantStoreBundleListEmbeds(view).map((embed) => embed.data);
+    expect(embeds).toHaveLength(1);
+    expect(embeds[0]?.description).toContain('フィーチャードバンドルはありません');
+  });
+
+  it('builds both buttons only when their targets exist', () => {
+    const rows = buildValorantStoreDailyComponents(sampleView(), 'owner-1');
+    expect(rows).toHaveLength(1);
+    const buttons = rows[0]!.components.map(
+      (button) => button.toJSON() as { custom_id?: string; label?: string },
+    );
+    expect(buttons.map((button) => button.custom_id)).toEqual([
+      `${VALORANT_STORE_BUTTON_PREFIX}accessory:owner-1`,
+      `${VALORANT_STORE_BUTTON_PREFIX}bundles:owner-1`,
+    ]);
+    expect(buttons.map((button) => button.label)).toEqual([
+      'アクセサリーストアを表示',
+      'バンドル一覧を表示',
+    ]);
+
+    const view = sampleView();
+    view.accessory = null;
+    view.featuredBundle = null;
+    expect(buildValorantStoreDailyComponents(view, 'owner-1')).toEqual([]);
+  });
+
+  it('parses store button customIds and rejects others', () => {
+    expect(parseValorantStoreButton(`${VALORANT_STORE_BUTTON_PREFIX}accessory:owner-1`)).toEqual({
+      action: 'accessory',
+      ownerId: 'owner-1',
+    });
+    expect(parseValorantStoreButton(`${VALORANT_STORE_BUTTON_PREFIX}bundles:owner-1`)).toEqual({
+      action: 'bundles',
+      ownerId: 'owner-1',
+    });
+    expect(parseValorantStoreButton('herta:valorant:pick:v1:join:session-1')).toBeNull();
+    expect(parseValorantStoreButton(`${VALORANT_STORE_BUTTON_PREFIX}unknown:owner-1`)).toBeNull();
+    expect(parseValorantStoreButton(`${VALORANT_STORE_BUTTON_PREFIX}accessory:`)).toBeNull();
   });
 });

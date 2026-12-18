@@ -4,6 +4,7 @@ import {
   AiFoundationError,
   AiFoundationService,
   AnthropicMessagesProvider,
+  BedrockInvokeModelProvider,
   DeepseekChatCompletionsProvider,
   GeminiGenerateContentProvider,
   MoonshotChatCompletionsProvider,
@@ -11,6 +12,7 @@ import {
   RedisAiGuardStore,
   XaiChatCompletionsProvider,
   estimateAnthropicCostMicroUsd,
+  estimateBedrockCostMicroUsd,
   estimateDeepseekCostMicroUsd,
   estimateGoogleCostMicroUsd,
   estimateInputTokens,
@@ -222,6 +224,45 @@ describe('resolveAiFoundationConfig', () => {
   it('deepseek providerで他providerのmodel IDを指定すると拒否する(Anthropic誤判定の回帰防止)', () => {
     expect(() =>
       resolveAiFoundationConfig({ HERTA_AI_PROVIDER: 'deepseek', HERTA_AI_MODEL: 'claude-opus-5' }),
+    ).toThrowError(
+      expect.objectContaining<Partial<AiConfigurationError>>({ code: 'invalid_model' }),
+    );
+  });
+
+  it('bedrock providerはbalanced profileをglobal推論プロファイルへ解決する', () => {
+    const config = resolveAiFoundationConfig({ HERTA_AI_PROVIDER: 'bedrock' });
+    expect(config.provider).toBe('bedrock');
+    expect(config.modelProfile).toBe('balanced');
+    expect(config.model).toBe('global.anthropic.claude-sonnet-5');
+  });
+
+  it('bedrock providerの未登録profile(quality/economy)はinvalid_modelで拒否する', () => {
+    for (const profile of ['quality', 'economy']) {
+      expect(() =>
+        resolveAiFoundationConfig({
+          HERTA_AI_PROVIDER: 'bedrock',
+          HERTA_AI_MODEL_PROFILE: profile,
+        }),
+      ).toThrowError(
+        expect.objectContaining<Partial<AiConfigurationError>>({ code: 'invalid_model' }),
+      );
+    }
+  });
+
+  it('bedrock providerでAnthropic APIのmodel IDを指定すると拒否する(プロファイルIDと素のIDの混同防止)', () => {
+    expect(() =>
+      resolveAiFoundationConfig({
+        HERTA_AI_PROVIDER: 'bedrock',
+        HERTA_AI_MODEL: 'claude-sonnet-5',
+      }),
+    ).toThrowError(
+      expect.objectContaining<Partial<AiConfigurationError>>({ code: 'invalid_model' }),
+    );
+    expect(() =>
+      resolveAiFoundationConfig({
+        HERTA_AI_PROVIDER: 'anthropic',
+        HERTA_AI_MODEL: 'global.anthropic.claude-sonnet-5',
+      }),
     ).toThrowError(
       expect.objectContaining<Partial<AiConfigurationError>>({ code: 'invalid_model' }),
     );
@@ -873,6 +914,104 @@ describe('AnthropicMessagesProvider', () => {
       throw new Error('expected rejection');
     } catch (error) {
       expect(String((error as Error).message)).not.toContain('RAW_ANTHROPIC_ERROR_DETAIL');
+    }
+  });
+});
+
+describe('BedrockInvokeModelProvider', () => {
+  const request: AiProviderRequest = {
+    requestId: 'req-1',
+    model: 'global.anthropic.claude-sonnet-5',
+    input: 'hello',
+    maxOutputTokens: 100,
+    timeoutMs: 100,
+    maxResponseBytes: 16_384,
+  };
+
+  it('InvokeModel URLへプロファイルIDを置き、Bearer認証とanthropic_version付きbodyを送る', async () => {
+    const fetchImpl = vi.fn(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      expect(String(input)).toBe(
+        'https://bedrock-runtime.ap-northeast-1.amazonaws.com/model/global.anthropic.claude-sonnet-5/invoke',
+      );
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      expect(body).toMatchObject({
+        anthropic_version: 'bedrock-2023-05-31',
+        max_tokens: 100,
+        messages: [{ role: 'user', content: 'hello' }],
+        output_config: { effort: 'high' },
+      });
+      expect(body).not.toHaveProperty('model');
+      const headers = init?.headers as Record<string, string>;
+      expect(headers['Authorization']).toBe('Bearer bedrock-secret');
+      expect(headers).not.toHaveProperty('x-api-key');
+      return Response.json({
+        id: 'msg_1',
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'text', text: 'world' }],
+        model: 'anthropic.claude-sonnet-5',
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 12, output_tokens: 7 },
+      });
+    });
+    const provider = new BedrockInvokeModelProvider({ apiKey: 'bedrock-secret', fetchImpl });
+
+    await expect(provider.generate(request)).resolves.toEqual({
+      text: 'world',
+      usage: { inputTokens: 12, outputTokens: 7, totalTokens: 19 },
+    });
+  });
+
+  it('allowlist外のmodel IDを送信前に拒否する', async () => {
+    const fetchImpl = vi.fn(async () => Response.json({}));
+    const provider = new BedrockInvokeModelProvider({ apiKey: 'secret', fetchImpl });
+    await expect(provider.generate({ ...request, model: 'claude-sonnet-5' })).rejects.toThrowError(
+      expect.objectContaining<Partial<AiConfigurationError>>({ code: 'invalid_model' }),
+    );
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('400/403/404をprovider_rejected、429/5xxをprovider_unavailableへ変換する', async () => {
+    for (const status of [400, 403, 404]) {
+      const provider = new BedrockInvokeModelProvider({
+        apiKey: 'secret',
+        fetchImpl: async () => new Response('bedrock raw error', { status }),
+      });
+      await expectCategory(provider.generate(request), 'provider_rejected');
+    }
+    for (const status of [429, 500, 503]) {
+      const provider = new BedrockInvokeModelProvider({
+        apiKey: 'secret',
+        fetchImpl: async () => new Response('bedrock raw error', { status }),
+      });
+      await expectCategory(provider.generate(request), 'provider_unavailable');
+    }
+  });
+
+  it('stop_reason max_tokensをoutput_too_largeへ変換する(Anthropic応答解釈の共有)', async () => {
+    const provider = new BedrockInvokeModelProvider({
+      apiKey: 'secret',
+      fetchImpl: async () =>
+        Response.json({
+          content: [{ type: 'text', text: 'partial' }],
+          stop_reason: 'max_tokens',
+          usage: { input_tokens: 3, output_tokens: 2 },
+        }),
+    });
+    await expectCategory(provider.generate(request), 'output_too_large');
+  });
+
+  it('raw error responseをAiFoundationErrorのmessageへ含めない', async () => {
+    const provider = new BedrockInvokeModelProvider({
+      apiKey: 'secret',
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ message: 'RAW_BEDROCK_ERROR_DETAIL' }), { status: 403 }),
+    });
+    try {
+      await provider.generate(request);
+      throw new Error('expected rejection');
+    } catch (error) {
+      expect(String((error as Error).message)).not.toContain('RAW_BEDROCK_ERROR_DETAIL');
     }
   });
 });
@@ -1545,6 +1684,16 @@ describe('cost estimation', () => {
     expect(estimateDeepseekCostMicroUsd('deepseek-v4-pro', 0, 1_000_000)).toBe(3_480_000);
     expect(estimateDeepseekCostMicroUsd('deepseek-v4-flash', 1_000_000, 0)).toBe(140_000);
     expect(estimateDeepseekCostMicroUsd('deepseek-v4-flash', 0, 1_000_000)).toBe(280_000);
+  });
+
+  it('Bedrock Global推論プロファイルのpricingを算出する(Anthropic APIの同モデルと同額だが別表)', () => {
+    expect(estimateBedrockCostMicroUsd('global.anthropic.claude-sonnet-5', 1_000_000, 0)).toBe(
+      2_000_000,
+    );
+    expect(estimateBedrockCostMicroUsd('global.anthropic.claude-sonnet-5', 0, 1_000_000)).toBe(
+      10_000_000,
+    );
+    expect(estimateBedrockCostMicroUsd('global.anthropic.claude-sonnet-5', 20, 10)).toBe(140);
   });
 });
 

@@ -1,6 +1,7 @@
 import type { PrismaClient, RuntimeConfigurationRecord } from '@herta/db';
 import {
   estimateAnthropicCostMicroUsd,
+  estimateBedrockCostMicroUsd,
   estimateDeepseekCostMicroUsd,
   estimateGoogleCostMicroUsd,
   estimateMoonshotCostMicroUsd,
@@ -14,6 +15,7 @@ import { AiRuntimeConfigurationResolver } from '@herta/plugin-catalog/ai-runtime
 import { describe, expect, it, vi } from 'vitest';
 import {
   AnthropicRuntimeGenerationService,
+  BedrockRuntimeGenerationService,
   DeepseekRuntimeGenerationService,
   GoogleRuntimeGenerationService,
   MoonshotRuntimeGenerationService,
@@ -782,6 +784,103 @@ describe('AnthropicRuntimeGenerationService', () => {
 
     expect(bodies[0]?.['messages']).toEqual([{ role: 'user', content: maliciousInput }]);
     expect(String(bodies[0]?.['system'])).not.toContain(maliciousInput);
+  });
+});
+
+function storedBedrock(
+  modelProfile: 'quality' | 'balanced' | 'economy',
+  reasoningEffort: 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max',
+  timezone = 'Asia/Tokyo',
+): RuntimeConfigurationRecord {
+  return {
+    name: 'ai.runtime',
+    value: { provider: 'bedrock', modelProfile, reasoningEffort, timezone },
+    updatedBy: 'admin-1',
+    updatedAt: new Date('2026-08-27T00:00:00Z'),
+  };
+}
+
+describe('BedrockRuntimeGenerationService', () => {
+  it('InvokeModel URLへプロファイルIDを置き、anthropic_version付きbody(system/messages/effort)で送信する', async () => {
+    const urls: string[] = [];
+    const bodies: Array<Record<string, unknown>> = [];
+    const service = new BedrockRuntimeGenerationService({
+      baseConfig: resolveAiFoundationConfig({ HERTA_AI_ENABLED: 'true' }),
+      apiKey: 'bedrock-key',
+      guardStore: guardStore(),
+      runtimeResolver: new AiRuntimeConfigurationResolver({
+        prisma,
+        env: {},
+        ttlMs: 0,
+        readConfiguration: vi.fn().mockResolvedValue(storedBedrock('balanced', 'high')),
+      }),
+      fetchImpl: async (input, init) => {
+        urls.push(String(input));
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return completedAnthropicResponse();
+      },
+    });
+
+    const result = await service.generate(request);
+
+    expect(urls[0]).toBe(
+      'https://bedrock-runtime.ap-northeast-1.amazonaws.com/model/global.anthropic.claude-sonnet-5/invoke',
+    );
+    expect(bodies[0]).toMatchObject({
+      anthropic_version: 'bedrock-2023-05-31',
+      messages: [{ role: 'user', content: 'hello' }],
+      output_config: { effort: 'high' },
+    });
+    expect(bodies[0]).not.toHaveProperty('model');
+    expect(String(bodies[0]?.['system'])).toContain('usually one to four short sentences');
+    expect(result.model).toBe('global.anthropic.claude-sonnet-5');
+    expect(result.provider).toBe('bedrock');
+    // usage from completedAnthropicResponse(): input_tokens 10, output_tokens 5.
+    expect(result.estimatedCost).toBe(
+      estimateBedrockCostMicroUsd('global.anthropic.claude-sonnet-5', 10, 5) / 1e6,
+    );
+  });
+
+  it('provider != bedrockのruntime selectionはdisabledでfail closedする', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const service = new BedrockRuntimeGenerationService({
+      baseConfig: resolveAiFoundationConfig({ HERTA_AI_ENABLED: 'true' }),
+      apiKey: 'bedrock-key',
+      guardStore: guardStore(),
+      runtimeResolver: new AiRuntimeConfigurationResolver({
+        prisma,
+        env: {},
+        ttlMs: 0,
+        readConfiguration: vi.fn().mockResolvedValue(stored('balanced', 'low')),
+      }),
+      fetchImpl,
+    });
+
+    await expect(service.generate(request)).rejects.toMatchObject({ category: 'disabled' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('runtimeOverride(Guild固定)でグローバルopenaiからbedrockへ切り替わる', async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const service = new BedrockRuntimeGenerationService({
+      baseConfig: resolveAiFoundationConfig({ HERTA_AI_ENABLED: 'true' }),
+      apiKey: 'bedrock-key',
+      guardStore: guardStore(),
+      runtimeResolver: resolverFor('balanced', 'low'),
+      fetchImpl: async (_input, init) => {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return completedAnthropicResponse();
+      },
+    });
+
+    const result = await service.generate({
+      ...request,
+      runtimeOverride: { provider: 'bedrock', modelProfile: 'balanced' },
+    });
+
+    expect(bodies[0]).toMatchObject({ anthropic_version: 'bedrock-2023-05-31' });
+    expect(result.provider).toBe('bedrock');
+    expect(result.model).toBe('global.anthropic.claude-sonnet-5');
   });
 });
 

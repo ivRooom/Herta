@@ -7,6 +7,7 @@ export const AI_SUPPORTED_PROVIDERS = [
   'moonshot',
   'xai',
   'deepseek',
+  'bedrock',
 ] as const;
 export const AI_MODEL_PROFILES = ['quality', 'balanced', 'economy'] as const;
 export const AI_OPENAI_MODELS = ['gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna'] as const;
@@ -23,6 +24,13 @@ export const AI_GOOGLE_MODELS = [
 export const AI_MOONSHOT_MODELS = ['kimi-k3', 'kimi-k2.6', 'kimi-k2.7-code'] as const;
 export const AI_XAI_MODELS = ['grok-4.7', 'grok-4.5', 'grok-4.3'] as const;
 export const AI_DEEPSEEK_MODELS = ['deepseek-v4-pro', 'deepseek-v4-flash'] as const;
+/**
+ * Bedrock model IDs are inference profile IDs, not bare model names: the pilot uses the
+ * Global inference profile for Claude Sonnet 5 (no JP profile exists for Sonnet 5 / Opus 5).
+ * The profile ID is what InvokeModel takes in the URL path and what cost guards key on, so it
+ * is the allowlist value here, distinct from the Anthropic API's 'claude-sonnet-5'.
+ */
+export const AI_BEDROCK_MODELS = ['global.anthropic.claude-sonnet-5'] as const;
 
 export type AiProviderName = (typeof AI_SUPPORTED_PROVIDERS)[number];
 export type AiModelProfile = (typeof AI_MODEL_PROFILES)[number];
@@ -32,8 +40,15 @@ export type AiGoogleModel = (typeof AI_GOOGLE_MODELS)[number];
 export type AiMoonshotModel = (typeof AI_MOONSHOT_MODELS)[number];
 export type AiXaiModel = (typeof AI_XAI_MODELS)[number];
 export type AiDeepseekModel = (typeof AI_DEEPSEEK_MODELS)[number];
+export type AiBedrockModel = (typeof AI_BEDROCK_MODELS)[number];
 export type AiModel =
-  AiOpenAiModel | AiAnthropicModel | AiGoogleModel | AiMoonshotModel | AiXaiModel | AiDeepseekModel;
+  | AiOpenAiModel
+  | AiAnthropicModel
+  | AiGoogleModel
+  | AiMoonshotModel
+  | AiXaiModel
+  | AiDeepseekModel
+  | AiBedrockModel;
 
 export type AiFailureCategory =
   | 'disabled'
@@ -56,7 +71,7 @@ export type AiResultCategory = 'success' | 'rejected' | 'failed';
  * map (or the explicit HERTA_AI_MODEL override, itself still validated against the resolved
  * provider's model allowlist below).
  */
-const MODEL_BY_PROFILE: Record<AiProviderName, Record<AiModelProfile, AiModel>> = {
+const MODEL_BY_PROFILE: Record<AiProviderName, Partial<Record<AiModelProfile, AiModel>>> = {
   openai: {
     quality: 'gpt-5.6-sol',
     balanced: 'gpt-5.6-terra',
@@ -102,6 +117,13 @@ const MODEL_BY_PROFILE: Record<AiProviderName, Record<AiModelProfile, AiModel>> 
     // compromise as Google/Moonshot's quality/balanced and economy notes above.
     balanced: 'deepseek-v4-flash',
     economy: 'deepseek-v4-flash',
+  },
+  bedrock: {
+    // Bedrock pilot (issue #320, stage 1): only the balanced profile is registered. quality /
+    // economy stay unregistered on purpose — resolving them for this provider fails the
+    // allowlist validation in resolveAiFoundationConfig instead of silently substituting a
+    // different model. Registering further profiles is a separate, reviewed step.
+    balanced: 'global.anthropic.claude-sonnet-5',
   },
 };
 
@@ -192,6 +214,21 @@ const DEEPSEEK_STANDARD_PRICING: Record<
 > = {
   'deepseek-v4-pro': { inputUsdPerMillion: 1.74, outputUsdPerMillion: 3.48 },
   'deepseek-v4-flash': { inputUsdPerMillion: 0.14, outputUsdPerMillion: 0.28 },
+};
+
+/**
+ * Amazon Bedrock pricing (USD / 1M tokens) for the Global inference profile, same code-reviewed
+ * convention as the other *_STANDARD_PRICING tables above. Claude Sonnet 5 Global pricing was
+ * confirmed against AWS's primary pricing data in ivrm-platform PR #322 (which registered the
+ * same $2.00 / $10.00 values in the development platform's Bedrock price catalog). Bedrock is a
+ * separate provider entry from the Anthropic API above even though the underlying model is the
+ * same: the billing source (AWS) and the preflight pricing source must stay distinct.
+ */
+const BEDROCK_STANDARD_PRICING: Record<
+  AiBedrockModel,
+  { inputUsdPerMillion: number; outputUsdPerMillion: number }
+> = {
+  'global.anthropic.claude-sonnet-5': { inputUsdPerMillion: 2, outputUsdPerMillion: 10 },
 };
 
 export const AI_DEFAULTS = {
@@ -424,7 +461,10 @@ export function resolveAiFoundationConfig(
 
   const configuredModel = env['HERTA_AI_MODEL']?.trim();
   const modelValue = configuredModel || MODEL_BY_PROFILE[providerValue][profileValue];
-  if (!isAiModelForProvider(providerValue, modelValue)) {
+  // A provider/profile pair with no registered allowlist entry (e.g. bedrock quality/economy
+  // during the stage-1 pilot) resolves to no model and is rejected here rather than falling
+  // back to another provider's model.
+  if (!modelValue || !isAiModelForProvider(providerValue, modelValue)) {
     throw new AiConfigurationError('invalid_model', 'HERTA_AI_MODEL');
   }
 
@@ -862,6 +902,103 @@ export class AnthropicMessagesProvider implements AiGenerationProvider {
         // (400/401/402/403/404/409/413) is a rejected request that must not be retried or
         // silently fall back to another provider. The raw Anthropic error body/message is never
         // read or logged here.
+        if (response.status === 429 || response.status >= 500) {
+          throw new AiFoundationError('provider_unavailable');
+        }
+        throw new AiFoundationError('provider_rejected');
+      }
+
+      const payload = await readBoundedJson(response, request.maxResponseBytes);
+      return parseAnthropicResponse(payload);
+    } catch (error) {
+      if (error instanceof AiFoundationError) throw error;
+      if (controller.signal.aborted) throw new AiFoundationError('timeout');
+      throw new AiFoundationError('provider_unavailable');
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+}
+
+const BEDROCK_RUNTIME_BASE_URL = 'https://bedrock-runtime.ap-northeast-1.amazonaws.com';
+const BEDROCK_ANTHROPIC_VERSION = 'bedrock-2023-05-31';
+
+export interface BedrockInvokeModelProviderOptions {
+  apiKey: string;
+  fetchImpl?: typeof fetch;
+  /** Base URL of the bedrock-runtime endpoint (no trailing path). Region is fixed per deployment. */
+  endpoint?: string;
+}
+
+/**
+ * Amazon Bedrock InvokeModel adapter for Anthropic models (issue #320 stage-1 pilot).
+ *
+ * The wire shape is Anthropic's Messages format with three Bedrock-specific differences from
+ * AnthropicMessagesProvider above: the model (an inference profile ID) moves from the body
+ * into the URL path (`/model/{profileId}/invoke`), the body carries
+ * `anthropic_version: "bedrock-2023-05-31"` instead of a `model` field, and authentication is
+ * a Bedrock API key sent as `Authorization: Bearer` (not Anthropic's `x-api-key`). The response
+ * is the native Anthropic Messages payload, so parsing reuses parseAnthropicResponse and the
+ * shared AiUsage contract (including its cache-token simplification, issue #340) is unchanged.
+ */
+export class BedrockInvokeModelProvider implements AiGenerationProvider {
+  private readonly apiKey: string;
+  private readonly fetchImpl: typeof fetch;
+  private readonly endpoint: string;
+
+  constructor(options: BedrockInvokeModelProviderOptions) {
+    const apiKey = options.apiKey.trim();
+    if (!apiKey) throw new AiConfigurationError('invalid_value', 'AWS_BEARER_TOKEN_BEDROCK');
+    this.apiKey = apiKey;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    let endpoint = options.endpoint ?? BEDROCK_RUNTIME_BASE_URL;
+    while (endpoint.endsWith('/')) {
+      endpoint = endpoint.slice(0, -1);
+    }
+    this.endpoint = endpoint;
+  }
+
+  async generate(request: AiProviderRequest): Promise<AiProviderResult> {
+    if (!isAiBedrockModel(request.model)) {
+      throw new AiConfigurationError('invalid_model', 'model');
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), request.timeoutMs);
+    try {
+      const body: Record<string, unknown> = {
+        anthropic_version: BEDROCK_ANTHROPIC_VERSION,
+        max_tokens: request.maxOutputTokens,
+        messages: [{ role: 'user', content: request.input }],
+        // Mirrors AnthropicMessagesProvider's base-adapter default: the bedrock allowlist's
+        // only model (Claude Sonnet 5) supports output_config.effort, and the runtime layer
+        // overrides this via a wrapped fetchImpl. If a future bedrock model rejects the field
+        // outright (the Haiku 4.5 case on the Anthropic API), track it per-model here the same
+        // way ANTHROPIC_MODELS_WITHOUT_EFFORT_SUPPORT does.
+        output_config: { effort: 'high' },
+      };
+
+      const response = await this.fetchImpl(
+        `${this.endpoint}/model/${encodeURIComponent(request.model)}/invoke`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${this.apiKey}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify(body),
+          cache: 'no-store',
+          signal: controller.signal,
+        },
+      );
+
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        // Bedrock error taxonomy -> shared category, mirroring AnthropicMessagesProvider's
+        // status bucketing: 429 (ThrottlingException) and 5xx are transient provider-side
+        // conditions; everything else (400 validation, 403 access denied, 404) is a rejected
+        // request that must not be retried or silently fall back to another provider. The raw
+        // Bedrock error body/message is never read or logged here.
         if (response.status === 429 || response.status >= 500) {
           throw new AiFoundationError('provider_unavailable');
         }
@@ -1330,6 +1467,21 @@ export function estimateDeepseekCostMicroUsd(
   );
 }
 
+export function estimateBedrockCostMicroUsd(
+  model: AiBedrockModel,
+  inputTokens: number,
+  outputTokens: number,
+): number {
+  const pricing = BEDROCK_STANDARD_PRICING[model];
+  return Math.max(
+    0,
+    Math.ceil(
+      Math.max(0, inputTokens) * pricing.inputUsdPerMillion +
+        Math.max(0, outputTokens) * pricing.outputUsdPerMillion,
+    ),
+  );
+}
+
 function estimateProviderCostMicroUsd(
   provider: AiProviderName,
   model: AiModel,
@@ -1350,6 +1502,9 @@ function estimateProviderCostMicroUsd(
   }
   if (provider === 'deepseek') {
     return estimateDeepseekCostMicroUsd(model as AiDeepseekModel, inputTokens, outputTokens);
+  }
+  if (provider === 'bedrock') {
+    return estimateBedrockCostMicroUsd(model as AiBedrockModel, inputTokens, outputTokens);
   }
   return estimateAnthropicCostMicroUsd(model as AiAnthropicModel, inputTokens, outputTokens);
 }
@@ -1812,12 +1967,17 @@ function isAiDeepseekModel(value: string): value is AiDeepseekModel {
   return (AI_DEEPSEEK_MODELS as readonly string[]).includes(value);
 }
 
+function isAiBedrockModel(value: string): value is AiBedrockModel {
+  return (AI_BEDROCK_MODELS as readonly string[]).includes(value);
+}
+
 function isAiModelForProvider(provider: AiProviderName, value: string): value is AiModel {
   if (provider === 'openai') return isAiOpenAiModel(value);
   if (provider === 'google') return isAiGoogleModel(value);
   if (provider === 'moonshot') return isAiMoonshotModel(value);
   if (provider === 'xai') return isAiXaiModel(value);
   if (provider === 'deepseek') return isAiDeepseekModel(value);
+  if (provider === 'bedrock') return isAiBedrockModel(value);
   return isAiAnthropicModel(value);
 }
 
