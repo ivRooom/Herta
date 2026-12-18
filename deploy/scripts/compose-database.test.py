@@ -82,6 +82,8 @@ with tempfile.TemporaryDirectory(prefix='herta-compose-') as temp:
     assert local['services']['bot']['environment'].pop('HERTA_REVIEW_BOT_SECRET') == values.get('HERTA_REVIEW_BOT_SECRET', '')
     # Deco gacha bot API secret is not a database topology change.
     assert local['services']['bot']['environment'].pop('HERTA_DECO_BOT_SECRET') == values.get('HERTA_DECO_BOT_SECRET', '')
+    # Hoyolab checkin bot API secret is not a database topology change.
+    assert local['services']['bot']['environment'].pop('HERTA_HOYOLAB_BOT_SECRET') == values.get('HERTA_HOYOLAB_BOT_SECRET', '')
     # Valorant troll gacha bot API secret is not a database topology change.
     assert local['services']['bot']['environment'].pop('HERTA_TROLL_BOT_SECRET') == values.get('HERTA_TROLL_BOT_SECRET', '')
     # Submit bot API secret (member-applications) is not a database topology change.
