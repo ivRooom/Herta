@@ -5,8 +5,6 @@ import { lfgManifest } from '@herta/plugin-lfg/manifest';
 import { moderationManifest } from '@herta/plugin-moderation/manifest';
 import { quoteManifest } from '@herta/plugin-quote/manifest';
 import { teamSplitManifest } from '@herta/plugin-team-split/manifest';
-import { xEmbedManifest } from '@herta/plugin-x-embed/manifest';
-export { xEmbedManifest } from '@herta/plugin-x-embed/manifest';
 import { ticketsManifest } from './manifests/tickets.js';
 export { ticketsManifest } from './manifests/tickets.js';
 import type { PluginManifest } from '@herta/shared';
@@ -35,6 +33,8 @@ import { memberApplicationsManifest } from './manifests/member-applications.js';
 export { memberApplicationsManifest } from './manifests/member-applications.js';
 import { miniGamesManifest } from './manifests/mini-games.js';
 import { minecraftStatusManifest } from './manifests/minecraft-status.js';
+import { musicManifest } from './manifests/music.js';
+export { musicManifest } from './manifests/music.js';
 import { onboardingManifest } from './manifests/onboarding.js';
 import { pollManifest } from './manifests/poll.js';
 import { reminderManifest } from './manifests/reminder.js';
@@ -184,6 +184,7 @@ const rawPluginManifests: PluginManifest[] = [
   miniGamesManifest,
   minecraftStatusManifest,
   moderationManifest,
+  musicManifest,
   onboardingManifest,
   pollManifest,
   reminderManifest,
@@ -196,7 +197,6 @@ const rawPluginManifests: PluginManifest[] = [
   ticketsManifest,
   valorantManifest,
   vcRecapManifest,
-  xEmbedManifest,
   xpLevelManifest,
 ];
 

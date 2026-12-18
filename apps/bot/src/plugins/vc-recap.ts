@@ -20,6 +20,7 @@ import {
   startVcRecap,
   stopVcRecap,
 } from '../voice/vc-recap-session-manager.js';
+import { isMusicActive } from '../music/session-manager.js';
 
 export interface VcRecapConfig {
   enabled: boolean;
@@ -89,6 +90,17 @@ async function executeStart(
   if (!config.enabled) {
     await interaction.reply({
       content: 'このサーバーではVC Recapが無効化されています。',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  // 音楽再生とは Guild 単位で双方向排他 (VoiceConnection は Guild に1本のみ)。
+  // 音楽側でも Recap 中は開始しないようになっている (music/session-manager)。
+  if (interaction.guildId && isMusicActive(interaction.guildId)) {
+    await interaction.reply({
+      content:
+        '音楽の再生中はVC Recapを開始できません。`/music leave`で退出してからお試しください。',
       flags: MessageFlags.Ephemeral,
     });
     return;

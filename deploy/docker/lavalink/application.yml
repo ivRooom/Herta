@@ -1,0 +1,48 @@
+# Lavalink v4 設定 (音楽再生 Plugin 用, Issue #1166 / #1168)
+# パスワードは repo に平文を置かず、compose の環境変数 LAVALINK_PASSWORD から注入する。
+server:
+  port: 2333
+  address: 0.0.0.0
+lavalink:
+  plugins:
+    # YouTube は組み込みソースが v4 で非推奨のため youtube-source プラグインを使う。
+    - dependency: 'dev.lavalink.youtube:youtube-plugin:1.18.2'
+      snapshot: false
+  server:
+    password: '${LAVALINK_PASSWORD}'
+    sources:
+      # 組み込み YouTube は無効化し、プラグイン側を使う (競合回避)。
+      youtube: false
+      bandcamp: true
+      soundcloud: true
+      twitch: false
+      vimeo: false
+      nico: false
+      # 任意 URL の直接再生は MVP 対象外 (SSRF 面を広げない)。
+      http: false
+      local: false
+    bufferDurationMs: 400
+    frameBufferDurationMs: 5000
+    opusEncodingQuality: 10
+    resamplingQuality: LOW
+    trackStuckThresholdMs: 10000
+    useSeekGhosting: true
+    youtubePlaylistLoadLimit: 6
+    playerUpdateInterval: 5
+    youtubeSearchEnabled: false
+    soundcloudSearchEnabled: true
+plugins:
+  youtube:
+    enabled: true
+    allowSearch: true
+    allowDirectVideoIds: true
+    allowDirectPlaylistIds: true
+metrics:
+  prometheus:
+    enabled: false
+sentry:
+  dsn: ''
+logging:
+  level:
+    root: INFO
+    lavalink: INFO
