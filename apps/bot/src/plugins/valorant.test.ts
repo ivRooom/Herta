@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ButtonStyle, MessageFlags, type ChatInputCommandInteraction } from 'discord.js';
 import {
   buildValorantStoreLinkMessage,
@@ -524,5 +524,195 @@ describe('VALORANT store view commands (#1153)', () => {
       vi.unstubAllGlobals();
       for (const key of ENV_KEYS) delete process.env[key];
     }
+  });
+});
+
+describe('VALORANT store display enhancements (#1159)', () => {
+  const ENV_KEYS = ['IVRM_WEB_API_BASE_URL', 'HERTA_TROLL_BOT_SECRET'] as const;
+
+  function storeBody() {
+    return {
+      status: 'ok',
+      linked: true,
+      state: 'active',
+      riotIdName: 'Player',
+      riotIdTag: 'JP1',
+      fetchedAt: '2026-12-17T00:00:00.000Z',
+      source: 'live',
+      daily: {
+        remainingSeconds: 3600,
+        offers: [
+          {
+            itemLevelUuid: 'level-1',
+            costVp: 1775,
+            name: 'プライム ガーディアン',
+            nameEn: 'Prime Guardian',
+            iconUrl: null,
+            tier: null,
+            videos: null,
+          },
+        ],
+      },
+      featuredBundle: {
+        bundleUuid: 'bundle-1',
+        name: 'プライム バンドル',
+        nameEn: 'Prime Bundle',
+        iconUrl: null,
+        totalBaseCostVp: 12625,
+        totalDiscountedCostVp: 7100,
+        discountPercent: 44,
+        durationRemainingSeconds: 3600,
+        items: [],
+      },
+      nightMarket: null,
+      accessory: {
+        remainingSeconds: 3600,
+        offers: [
+          {
+            itemUuid: 'buddy-1',
+            itemKind: 'buddy',
+            costKc: 2500,
+            name: 'プライム バディー',
+            nameEn: 'Prime Buddy',
+            iconUrl: null,
+          },
+        ],
+      },
+      wallet: { valorantPoints: 100, kingdomCredits: 200, radianitePoints: 3 },
+    };
+  }
+
+  function stubStoreFetch() {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify(storeBody()), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  function enableStoreApi(): void {
+    process.env['IVRM_WEB_API_BASE_URL'] = 'https://api.example.test';
+    process.env['HERTA_TROLL_BOT_SECRET'] = 'test-secret';
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    for (const key of ENV_KEYS) delete process.env[key];
+  });
+
+  it('attaches the accessory and bundle buttons to the daily reply', async () => {
+    enableStoreApi();
+    stubStoreFetch();
+    const reply = vi.fn().mockResolvedValue({});
+    const deferReply = vi.fn().mockResolvedValue({});
+    const editReply = vi.fn().mockResolvedValue({});
+    const interaction = {
+      guildId: 'guild',
+      channelId: 'channel',
+      user: { id: 'owner' },
+      appPermissions: null,
+      options: {
+        getSubcommand: () => 'daily',
+        getString: () => null,
+        getBoolean: () => null,
+        getUser: () => null,
+        getMember: () => null,
+      },
+      deferred: false,
+      replied: false,
+      deferReply,
+      reply,
+      editReply,
+      followUp: vi.fn().mockResolvedValue({}),
+      client: undefined,
+    };
+    const context = {
+      config: { enabled: true },
+      prisma: {},
+      logger: { error: vi.fn(), warn: vi.fn() },
+    } as unknown as Parameters<NonNullable<typeof valorantPlugin.provideCommands>>[0];
+    const commands = await valorantPlugin.provideCommands!(context);
+    await commands[0]!.execute(interaction as unknown as ChatInputCommandInteraction);
+    expect(editReply).toHaveBeenCalledOnce();
+    const payload = editReply.mock.calls[0]![0];
+    const customIds = (payload.components ?? []).flatMap((row: { components: unknown[] }) =>
+      row.components.map((button) => (button as { data: { custom_id?: string } }).data.custom_id),
+    );
+    expect(customIds).toEqual([
+      'herta:valorant:store:v1:accessory:owner',
+      'herta:valorant:store:v1:bundles:owner',
+    ]);
+    // ウォレット行が daily のヘッダーに入る
+    expect(payload.embeds[0].data.description).toContain('ウォレット: VP 100・RP 3・KC 200');
+  });
+
+  async function dispatchButton(customId: string, userId: string) {
+    const reply = vi.fn().mockResolvedValue({});
+    const deferReply = vi.fn().mockResolvedValue({});
+    const editReply = vi.fn().mockResolvedValue({});
+    const interaction = {
+      customId,
+      guildId: 'guild',
+      channelId: 'channel',
+      user: { id: userId },
+      isButton: () => true,
+      isStringSelectMenu: () => false,
+      deferReply,
+      reply,
+      editReply,
+    };
+    const context = {
+      config: { enabled: true },
+      prisma: {},
+      logger: { error: vi.fn(), warn: vi.fn() },
+    };
+    const events = valorantPlugin.provideEvents?.(context as never) ?? [];
+    const entry = events.find((event) => event.event === 'interactionCreate')!;
+    await entry.handler(context as never, interaction as never);
+    return { reply, deferReply, editReply };
+  }
+
+  it('opens the accessory store for the owner behind the button', async () => {
+    enableStoreApi();
+    const fetchMock = stubStoreFetch();
+    const { deferReply, editReply, reply } = await dispatchButton(
+      'herta:valorant:store:v1:accessory:owner',
+      'owner',
+    );
+    expect(reply).not.toHaveBeenCalled();
+    expect(deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(editReply).toHaveBeenCalledOnce();
+    const payload = editReply.mock.calls[0]![0];
+    expect(payload.embeds[0].data.title).toBe('アクセサリーストア');
+    expect(payload.embeds[1].data.title).toBe('プライム バディー');
+  });
+
+  it('opens the bundle list for the owner behind the button', async () => {
+    enableStoreApi();
+    stubStoreFetch();
+    const { editReply } = await dispatchButton('herta:valorant:store:v1:bundles:owner', 'owner');
+    const payload = editReply.mock.calls[0]![0];
+    expect(payload.embeds[0].data.title).toBe('プライム バンドル');
+  });
+
+  it('refuses other users without fetching their store', async () => {
+    enableStoreApi();
+    const fetchMock = stubStoreFetch();
+    const { reply, deferReply, editReply } = await dispatchButton(
+      'herta:valorant:store:v1:accessory:owner',
+      'someone-else',
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(deferReply).not.toHaveBeenCalled();
+    expect(editReply).not.toHaveBeenCalled();
+    expect(reply).toHaveBeenCalledOnce();
+    const payload = reply.mock.calls[0]![0];
+    expect(payload.flags).toBe(MessageFlags.Ephemeral);
+    expect(payload.content).toContain('本人だけが使えます');
   });
 });

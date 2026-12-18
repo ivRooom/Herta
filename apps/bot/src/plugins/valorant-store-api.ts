@@ -1,5 +1,11 @@
 import { createHmac, randomUUID } from 'node:crypto';
-import { EmbedBuilder, escapeMarkdown } from 'discord.js';
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  EmbedBuilder,
+  escapeMarkdown,
+} from 'discord.js';
 import {
   resolveValorantTrollApiConfig,
   type ValorantTrollApiConfig,
@@ -7,7 +13,8 @@ import {
 
 /**
  * VALORANT ストア Discord 内表示の Herta 側モジュール
- * (#1153、ivrm-web Epic #2010 の S10-11)。
+ * (#1153、ivrm-web Epic #2010 の S10-11。表示強化は #1159 /
+ * ivrm-web S10-19 #3103)。
  *
  * データの正本は ivrm-web の Bot API `POST /valorant/bot/store/today`
  * (ivrm-web #2923)。ポータルと同じビュー (デイリー／バンドル／
@@ -57,6 +64,16 @@ export interface ValorantStoreTierView {
   highlightColor: string | null;
 }
 
+export interface ValorantStoreVideoLinkView {
+  name: string | null;
+  videoUrl: string;
+}
+
+export interface ValorantStoreVideosView {
+  levels: ValorantStoreVideoLinkView[];
+  chromas: ValorantStoreVideoLinkView[];
+}
+
 export interface ValorantStoreOfferView {
   itemLevelUuid: string;
   costVp: number | null;
@@ -64,6 +81,8 @@ export interface ValorantStoreOfferView {
   nameEn: string | null;
   iconUrl: string | null;
   tier: ValorantStoreTierView | null;
+  /** 動画リンク (S10-19)。Bot API が付けない応答では null */
+  videos: ValorantStoreVideosView | null;
 }
 
 export interface ValorantStoreBundleItemView {
@@ -96,11 +115,28 @@ export interface ValorantStoreNightMarketOfferView {
   nameEn: string | null;
   iconUrl: string | null;
   tier: ValorantStoreTierView | null;
+  videos: ValorantStoreVideosView | null;
 }
 
 export interface ValorantStoreNightMarketView {
   remainingSeconds: number | null;
   offers: ValorantStoreNightMarketOfferView[];
+}
+
+export type ValorantStoreAccessoryKind = 'buddy' | 'spray' | 'card' | 'title';
+
+export interface ValorantStoreAccessoryOfferView {
+  itemUuid: string;
+  itemKind: ValorantStoreAccessoryKind | null;
+  costKc: number | null;
+  name: string | null;
+  nameEn: string | null;
+  iconUrl: string | null;
+}
+
+export interface ValorantStoreAccessoryView {
+  remainingSeconds: number | null;
+  offers: ValorantStoreAccessoryOfferView[];
 }
 
 export interface ValorantStoreWalletView {
@@ -121,6 +157,8 @@ export interface ValorantStoreTodayView {
   };
   featuredBundle: ValorantStoreBundleView | null;
   nightMarket: ValorantStoreNightMarketView | null;
+  /** 週次アクセサリーストア。live 取得でない応答では null */
+  accessory: ValorantStoreAccessoryView | null;
   wallet: ValorantStoreWalletView | null;
 }
 
@@ -184,6 +222,32 @@ function parseTier(value: unknown): ValorantStoreTierView | null {
   };
 }
 
+function parseVideoLink(value: unknown): ValorantStoreVideoLinkView | null {
+  if (!isRecord(value)) return null;
+  const videoUrl = value['videoUrl'];
+  if (typeof videoUrl !== 'string' || videoUrl.length === 0) return null;
+  return { name: asStringOrNull(value['name']), videoUrl };
+}
+
+function parseVideos(value: unknown): ValorantStoreVideosView | null {
+  if (!isRecord(value)) return null;
+  if (!Array.isArray(value['levels']) || !Array.isArray(value['chromas'])) return null;
+  const levels: ValorantStoreVideoLinkView[] = [];
+  for (const entry of value['levels']) {
+    const link = parseVideoLink(entry);
+    if (!link) return null;
+    levels.push(link);
+  }
+  const chromas: ValorantStoreVideoLinkView[] = [];
+  for (const entry of value['chromas']) {
+    const link = parseVideoLink(entry);
+    if (!link) return null;
+    chromas.push(link);
+  }
+  if (levels.length === 0 && chromas.length === 0) return null;
+  return { levels, chromas };
+}
+
 function parseOffer(value: unknown): ValorantStoreOfferView | null {
   if (!isRecord(value)) return null;
   const itemLevelUuid = value['itemLevelUuid'];
@@ -195,6 +259,7 @@ function parseOffer(value: unknown): ValorantStoreOfferView | null {
     nameEn: asStringOrNull(value['nameEn']),
     iconUrl: asStringOrNull(value['iconUrl']),
     tier: parseTier(value['tier']),
+    videos: parseVideos(value['videos']),
   };
 }
 
@@ -248,6 +313,7 @@ function parseNightMarketOffer(value: unknown): ValorantStoreNightMarketOfferVie
     nameEn: asStringOrNull(value['nameEn']),
     iconUrl: asStringOrNull(value['iconUrl']),
     tier: parseTier(value['tier']),
+    videos: parseVideos(value['videos']),
   };
 }
 
@@ -272,6 +338,39 @@ function parseWallet(value: unknown): ValorantStoreWalletView | null {
     kingdomCredits: asNumberOrNull(value['kingdomCredits']),
     radianitePoints: asNumberOrNull(value['radianitePoints']),
   };
+}
+
+const VALORANT_ACCESSORY_KINDS: readonly string[] = ['buddy', 'spray', 'card', 'title'];
+
+function parseAccessoryOffer(value: unknown): ValorantStoreAccessoryOfferView | null {
+  if (!isRecord(value)) return null;
+  const itemUuid = value['itemUuid'];
+  if (typeof itemUuid !== 'string' || itemUuid.length === 0) return null;
+  const kind = value['itemKind'];
+  return {
+    itemUuid,
+    itemKind:
+      typeof kind === 'string' && VALORANT_ACCESSORY_KINDS.includes(kind)
+        ? (kind as ValorantStoreAccessoryKind)
+        : null,
+    costKc: asNumberOrNull(value['costKc']),
+    name: asStringOrNull(value['name']),
+    nameEn: asStringOrNull(value['nameEn']),
+    iconUrl: asStringOrNull(value['iconUrl']),
+  };
+}
+
+function parseAccessory(value: unknown): ValorantStoreAccessoryView | null {
+  if (value === null || value === undefined) return null;
+  if (!isRecord(value)) return null;
+  if (!Array.isArray(value['offers'])) return null;
+  const offers: ValorantStoreAccessoryOfferView[] = [];
+  for (const entry of value['offers']) {
+    const offer = parseAccessoryOffer(entry);
+    if (!offer) return null;
+    offers.push(offer);
+  }
+  return { remainingSeconds: asNumberOrNull(value['remainingSeconds']), offers };
 }
 
 export type ValorantStoreTodayResult =
@@ -312,6 +411,8 @@ export function parseValorantStoreTodayResponse(
   if (data['featuredBundle'] != null && !featuredBundle) return null;
   const nightMarket = parseNightMarket(data['nightMarket']);
   if (data['nightMarket'] != null && !nightMarket) return null;
+  const accessory = parseAccessory(data['accessory']);
+  if (data['accessory'] != null && !accessory) return null;
   const wallet = parseWallet(data['wallet']);
   if (data['wallet'] != null && !wallet) return null;
   const fetchedAt = data['fetchedAt'];
@@ -326,6 +427,7 @@ export function parseValorantStoreTodayResponse(
       daily: { remainingSeconds: asNumberOrNull(daily['remainingSeconds']), offers },
       featuredBundle,
       nightMarket,
+      accessory,
       wallet,
     },
   };
@@ -397,6 +499,59 @@ function displayName(name: string | null, nameEn: string | null): string {
   return escapeMarkdown(name ?? nameEn ?? '名称未取得のアイテム');
 }
 
+/**
+ * ティアのハイライト色 (valorant-api.com の RRGGBBAA) を Embed の
+ * 色 (RRGGBB) に変換する。読めない色は共通色に落とす (fail-soft)。
+ */
+export function valorantTierEmbedColor(tier: ValorantStoreTierView | null): number {
+  const raw = tier?.highlightColor?.trim().replace(/^#/, '');
+  if (raw) {
+    if (/^[0-9a-fA-F]{8}$/.test(raw)) return parseInt(raw.slice(0, 6), 16);
+    if (/^[0-9a-fA-F]{6}$/.test(raw)) return parseInt(raw, 16);
+  }
+  return VALORANT_STORE_EMBED_COLOR;
+}
+
+/**
+ * 動画リンクのフィールド群 (S10-19)。Discord では動画を埋め込め
+ * ないため、レベル別・ヴァリアント別のリンクとして並べる。レベル
+ * はゲーム内の並びに合わせて降順 (レベルN → レベル1) にし、
+ * ラベルは位置から付ける (API のレベル名は全レベル同名のことが
+ * 多く、そのままでは区別が付かない)。ヴァリアントは API の名前
+ * (色名) で出す。
+ */
+function videoLinkFields(
+  videos: ValorantStoreVideosView | null,
+): { name: string; value: string }[] {
+  if (!videos) return [];
+  const fields: { name: string; value: string }[] = [];
+  if (videos.levels.length > 0) {
+    const links = videos.levels
+      .map((link, index) => ({ link, label: `レベル${index + 1}` }))
+      .reverse()
+      .map(({ link, label }) => `[${label}](${link.videoUrl})`);
+    fields.push({ name: '各レベルの動画', value: links.join(' ') });
+  }
+  if (videos.chromas.length > 0) {
+    const links = videos.chromas.map(
+      (link, index) =>
+        `[${escapeMarkdown(link.name ?? `ヴァリアント${index + 1}`)}](${link.videoUrl})`,
+    );
+    fields.push({ name: '各ヴァリアントの動画', value: links.join(' ') });
+  }
+  return fields;
+}
+
+/** ティア色・ティアアイコン・動画リンクを備えたオファーカードの共通部 */
+function applyOfferCardStyle(
+  embed: EmbedBuilder,
+  offer: { iconUrl: string | null; tier: ValorantStoreTierView | null },
+): void {
+  embed.setColor(valorantTierEmbedColor(offer.tier));
+  if (offer.iconUrl) embed.setImage(offer.iconUrl);
+  if (offer.tier?.iconUrl) embed.setThumbnail(offer.tier.iconUrl);
+}
+
 function storeHeaderLines(
   view: ValorantStoreTodayView,
   remainingSeconds: number | null,
@@ -444,26 +599,41 @@ function buildBundleEmbed(bundle: ValorantStoreBundleView): EmbedBuilder {
 }
 
 function buildOfferEmbed(offer: ValorantStoreOfferView): EmbedBuilder {
-  const embed = new EmbedBuilder()
-    .setColor(VALORANT_STORE_EMBED_COLOR)
-    .setTitle(displayName(offer.name, offer.nameEn));
-  if (offer.iconUrl) embed.setImage(offer.iconUrl);
+  const embed = new EmbedBuilder().setTitle(displayName(offer.name, offer.nameEn));
+  applyOfferCardStyle(embed, offer);
   const lines: string[] = [];
   if (offer.tier?.name) lines.push(offer.tier.name);
   lines.push(`**${formatValorantVp(offer.costVp)}**`);
   embed.setDescription(lines.join('\n'));
+  const fields = videoLinkFields(offer.videos);
+  if (fields.length > 0) embed.addFields(fields);
   return embed;
+}
+
+/** 通貨量を単位なしの数値表記にする (未取得は '―') */
+export function formatValorantAmount(value: number | null): string {
+  return value === null ? '―' : value.toLocaleString('ja-JP');
+}
+
+function walletHeaderLine(view: ValorantStoreTodayView): string | null {
+  const wallet = view.wallet;
+  if (!wallet) return null;
+  return (
+    `ウォレット: VP ${formatValorantAmount(wallet.valorantPoints)}` +
+    `・RP ${formatValorantAmount(wallet.radianitePoints)}` +
+    `・KC ${formatValorantAmount(wallet.kingdomCredits)}`
+  );
 }
 
 /** `/valorant daily`: ヘッダー＋バンドル＋デイリーオファー (最大6 Embed) */
 export function buildValorantStoreDailyEmbeds(view: ValorantStoreTodayView): EmbedBuilder[] {
+  const headerLines = storeHeaderLines(view, view.daily.remainingSeconds, 'ストア更新まで');
+  const walletLine = walletHeaderLine(view);
+  if (walletLine) headerLines.push(walletLine);
   const header = new EmbedBuilder()
     .setColor(VALORANT_STORE_EMBED_COLOR)
     .setTitle('今日のストア')
-    .setDescription(
-      storeHeaderLines(view, view.daily.remainingSeconds, 'ストア更新まで').join('\n') ||
-        '今日のオファー',
-    )
+    .setDescription(headerLines.join('\n') || '今日のオファー')
     .setFooter({ text: `取得: ${view.fetchedAt}` });
   const embeds = [header];
   if (view.featuredBundle) embeds.push(buildBundleEmbed(view.featuredBundle));
@@ -488,10 +658,8 @@ export function buildValorantNightMarketEmbeds(view: ValorantStoreTodayView): Em
     .setFooter({ text: `取得: ${view.fetchedAt}` });
   const embeds = [header];
   for (const offer of view.nightMarket.offers) {
-    const embed = new EmbedBuilder()
-      .setColor(VALORANT_STORE_EMBED_COLOR)
-      .setTitle(displayName(offer.name, offer.nameEn));
-    if (offer.iconUrl) embed.setImage(offer.iconUrl);
+    const embed = new EmbedBuilder().setTitle(displayName(offer.name, offer.nameEn));
+    applyOfferCardStyle(embed, offer);
     const lines: string[] = [];
     if (offer.tier?.name) lines.push(offer.tier.name);
     let price = `**${formatValorantVp(offer.discountedCostVp)}**`;
@@ -501,6 +669,8 @@ export function buildValorantNightMarketEmbeds(view: ValorantStoreTodayView): Em
     if (offer.discountPercent !== null) lines.push(`**-${offer.discountPercent}%**`);
     lines.push(price);
     embed.setDescription(lines.join('\n'));
+    const fields = videoLinkFields(offer.videos);
+    if (fields.length > 0) embed.addFields(fields);
     embeds.push(embed);
   }
   return embeds;
@@ -534,4 +704,154 @@ export function buildValorantWalletEmbed(view: ValorantStoreTodayView): EmbedBui
     embed.setDescription(`Riot ID: \`${view.riotIdName}#${view.riotIdTag ?? ''}\``);
   }
   return embed;
+}
+
+/* ------------------------------------------------------------------ */
+/* S10-19 (#1159): daily メッセージのボタンと、その先の表示            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * ストア表示ボタンの customId プレフィックス。ピック用セッション
+ * (`herta:valorant:pick:v1:`) とも、S10-18 (#3007) のナイト
+ * マーケット表示方式 (別メッセージ・別プレフィックス想定) とも
+ * 競合しない。customId には表示の所有者 (Discord ユーザー ID) を
+ * 埋め込み、他人のクリックでは取得しない (Bot API は本人の
+ * ストアしか返さないため、所有者以外には意味が無い)。
+ */
+export const VALORANT_STORE_BUTTON_PREFIX = 'herta:valorant:store:v1:';
+
+export type ValorantStoreButtonAction = 'accessory' | 'bundles';
+
+/** `/valorant daily` の下部ボタン。対象が無いボタンは出さない */
+export function buildValorantStoreDailyComponents(
+  view: ValorantStoreTodayView,
+  ownerId: string,
+): ActionRowBuilder<ButtonBuilder>[] {
+  const buttons: ButtonBuilder[] = [];
+  if (view.accessory && view.accessory.offers.length > 0) {
+    buttons.push(
+      new ButtonBuilder()
+        .setCustomId(`${VALORANT_STORE_BUTTON_PREFIX}accessory:${ownerId}`)
+        .setLabel('アクセサリーストアを表示')
+        .setStyle(ButtonStyle.Secondary),
+    );
+  }
+  if (view.featuredBundle) {
+    buttons.push(
+      new ButtonBuilder()
+        .setCustomId(`${VALORANT_STORE_BUTTON_PREFIX}bundles:${ownerId}`)
+        .setLabel('バンドル一覧を表示')
+        .setStyle(ButtonStyle.Secondary),
+    );
+  }
+  if (buttons.length === 0) return [];
+  return [new ActionRowBuilder<ButtonBuilder>().addComponents(buttons)];
+}
+
+export function parseValorantStoreButton(
+  customId: string,
+): { action: ValorantStoreButtonAction; ownerId: string } | null {
+  if (!customId.startsWith(VALORANT_STORE_BUTTON_PREFIX)) return null;
+  const rest = customId.slice(VALORANT_STORE_BUTTON_PREFIX.length);
+  const separator = rest.indexOf(':');
+  if (separator < 0) return null;
+  const action = rest.slice(0, separator);
+  const ownerId = rest.slice(separator + 1);
+  if ((action !== 'accessory' && action !== 'bundles') || ownerId.length === 0) return null;
+  return { action, ownerId };
+}
+
+const VALORANT_ACCESSORY_KIND_LABELS: Record<ValorantStoreAccessoryKind, string> = {
+  buddy: 'ガンバディ',
+  spray: 'スプレー',
+  card: 'プレイヤーカード',
+  title: 'タイトル',
+};
+
+/** ボタン先: アクセサリーストア (週次) の一覧 */
+export function buildValorantStoreAccessoryEmbeds(view: ValorantStoreTodayView): EmbedBuilder[] {
+  const header = new EmbedBuilder()
+    .setColor(VALORANT_STORE_EMBED_COLOR)
+    .setTitle('アクセサリーストア')
+    .setFooter({ text: `取得: ${view.fetchedAt}` });
+  const accessory = view.accessory;
+  if (!accessory || accessory.offers.length === 0) {
+    header.setDescription('アクセサリーストアの情報は取得できませんでした。');
+    return [header];
+  }
+  const lines = storeHeaderLines(view, accessory.remainingSeconds, '更新まで');
+  header.setDescription(lines.join('\n') || '今週のアクセサリー');
+  const embeds = [header];
+  for (const offer of accessory.offers) {
+    const kindLabel = offer.itemKind
+      ? VALORANT_ACCESSORY_KIND_LABELS[offer.itemKind]
+      : 'アクセサリー';
+    const embed = new EmbedBuilder()
+      .setColor(VALORANT_STORE_EMBED_COLOR)
+      .setTitle(displayName(offer.name, offer.nameEn));
+    if (offer.iconUrl) embed.setImage(offer.iconUrl);
+    const detail: string[] = [kindLabel];
+    // 名前が解決できなかったアイテムは種別と ID で出す (fail-soft)
+    if (!offer.name && !offer.nameEn) detail.push(`ID: \`${offer.itemUuid}\``);
+    detail.push(`**${formatValorantAmount(offer.costKc)} KC**`);
+    embed.setDescription(detail.join('\n'));
+    embeds.push(embed);
+  }
+  return embeds;
+}
+
+/**
+ * ボタン先: フィーチャードバンドルの中身をアイテム単位のカードで
+ * 出す。発売中の全バンドル一覧は Bot API の応答範囲外 (S10-12
+ * #2924) のため、ここでは現在のフィーチャードバンドルだけを
+ * 対象にする。バンドル内アイテムの名称未取得 (#2930) は範囲外で、
+ * 未取得のまま fail-soft 表示する。
+ */
+export function buildValorantStoreBundleListEmbeds(view: ValorantStoreTodayView): EmbedBuilder[] {
+  const bundle = view.featuredBundle;
+  if (!bundle) {
+    return [
+      new EmbedBuilder()
+        .setColor(VALORANT_STORE_EMBED_COLOR)
+        .setTitle('バンドル一覧')
+        .setDescription('現在フィーチャードバンドルはありません。')
+        .setFooter({ text: `取得: ${view.fetchedAt}` }),
+    ];
+  }
+  const bundleTitle = bundle.name ?? bundle.nameEn;
+  const header = new EmbedBuilder()
+    .setColor(VALORANT_STORE_EMBED_COLOR)
+    .setTitle(bundleTitle ? escapeMarkdown(bundleTitle) : 'フィーチャードバンドル')
+    .setFooter({ text: `取得: ${view.fetchedAt}` });
+  if (bundle.iconUrl) header.setImage(bundle.iconUrl);
+  const headerLines: string[] = [];
+  if (bundle.totalDiscountedCostVp !== null) {
+    let price = `**${formatValorantVp(bundle.totalDiscountedCostVp)}**`;
+    if (
+      bundle.totalBaseCostVp !== null &&
+      bundle.totalBaseCostVp !== bundle.totalDiscountedCostVp
+    ) {
+      price += `（定価 ${formatValorantVp(bundle.totalBaseCostVp)}`;
+      if (bundle.discountPercent !== null) price += `・-${bundle.discountPercent}%`;
+      price += '）';
+    }
+    headerLines.push(price);
+  }
+  const remaining = formatValorantRemaining(bundle.durationRemainingSeconds);
+  if (remaining) headerLines.push(`終了まで: ${remaining}`);
+  if (headerLines.length > 0) header.setDescription(headerLines.join('\n'));
+  const embeds = [header];
+  for (const item of bundle.items) {
+    const embed = new EmbedBuilder()
+      .setColor(VALORANT_STORE_EMBED_COLOR)
+      .setTitle(displayName(item.name, item.nameEn));
+    if (item.iconUrl) embed.setImage(item.iconUrl);
+    let price = `**${formatValorantVp(item.discountedCostVp)}**`;
+    if (item.baseCostVp !== null && item.baseCostVp !== item.discountedCostVp) {
+      price += `（単品 ${formatValorantVp(item.baseCostVp)}）`;
+    }
+    embed.setDescription(price);
+    embeds.push(embed);
+  }
+  return embeds;
 }
