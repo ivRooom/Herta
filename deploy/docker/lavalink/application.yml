@@ -1,5 +1,6 @@
 # Lavalink v4 設定 (音楽再生 Plugin 用, Issue #1166 / #1168)
-# パスワードは repo に平文を置かず、compose の環境変数 LAVALINK_PASSWORD から注入する。
+# パスワードと YouTube OAuth の refresh token は repo に平文を置かず、
+# compose の環境変数 (LAVALINK_PASSWORD / YOUTUBE_OAUTH_REFRESH_TOKEN) から注入する。
 server:
   port: 2333
   address: 0.0.0.0
@@ -37,6 +38,14 @@ plugins:
     allowSearch: true
     allowDirectVideoIds: true
     allowDirectPlaylistIds: true
+    # YouTube の LOGIN_REQUIRED (bot 判定) 回避のため OAuth を有効化する
+    # (youtube-source 1.18.2 の TV クライアントが OAuth を使う)。
+    # refreshToken が有効な値ならデバイスコード認証フローは走らない。
+    # 空のまま起動すると起動ログにデバイスコードと認証 URL が出るので、
+    # 初回はそのコードを承認して得た token を env に設定し直す (docs/MUSIC.md)。
+    oauth:
+      enabled: true
+      refreshToken: '${YOUTUBE_OAUTH_REFRESH_TOKEN:}'
 metrics:
   prometheus:
     enabled: false
