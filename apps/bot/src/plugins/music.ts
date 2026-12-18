@@ -16,11 +16,28 @@ import {
   DEFAULT_IDLE_LEAVE_MS,
   musicSessionManager,
   setMusicTrackChangeHandler,
+  setMusicTrackStartedHandler,
   type LoopMode,
   type MusicQueueSnapshot,
   type PlayRequestResult,
 } from '../music/session-manager.js';
 import type { QueuedTrack } from '../music/music-queue.js';
+import {
+  countUserMusicPlaylists,
+  createUserMusicPlaylist,
+  deleteUserMusicPlaylist,
+  findUserMusicPlaylist,
+  listRecentMusicHistory,
+  listUserMusicPlaylists,
+  MAX_MUSIC_PLAYLIST_NAME_LENGTH,
+  MAX_MUSIC_PLAYLIST_TRACKS,
+  MAX_MUSIC_PLAYLISTS_PER_USER,
+  MUSIC_HISTORY_DISPLAY_LIMIT,
+  normalizeMusicPlaylistName,
+  recordMusicPlayHistory,
+  toMusicPlaylistTrackData,
+  type MusicPlaylistTrackData,
+} from './music-repository.js';
 
 export interface MusicConfig {
   enabled: boolean;
@@ -319,6 +336,27 @@ function ensurePanelRuntime(context: MusicRuntimeContext): void {
   trackChangeHandlerRegistered = true;
   setMusicTrackChangeHandler((guildId) => {
     void refreshPanelOnTrackChange(guildId);
+  });
+}
+
+/* 再生履歴の記録 (S3a #1170)。セッション管理からの開始通知を DB へ書く。 */
+let libraryPrisma: PrismaClient | null = null;
+let libraryContext: MusicRuntimeContext | null = null;
+let historyHandlerRegistered = false;
+
+function ensureLibraryRuntime(context: MusicRuntimeContext): void {
+  libraryPrisma = context.prisma;
+  libraryContext = context;
+  if (historyHandlerRegistered) return;
+  historyHandlerRegistered = true;
+  setMusicTrackStartedHandler((guildId, track) => {
+    const prisma = libraryPrisma;
+    if (!prisma) return;
+    // 履歴記録の失敗で再生を止めない (fail-soft)。保持件数のローテーションは
+    // リポジトリ側で行う。
+    void recordMusicPlayHistory(prisma, { guildId, track }).catch((error: unknown) => {
+      libraryContext?.logger.warn({ err: error, guildId }, '音楽の再生履歴の記録に失敗しました');
+    });
   });
 }
 
@@ -768,6 +806,327 @@ async function executeClear(
   await replyEphemeral(interaction, '現在再生中の音楽はありません。');
 }
 
+/* プレイリスト・再生履歴 (S3a #1170) */
+
+const PLAYLIST_SHOW_LIMIT = 10;
+
+export type MusicPlaylistAction = 'save' | 'load' | 'list' | 'show' | 'delete';
+
+function formatStoredTrackLine(track: MusicPlaylistTrackData): string {
+  const duration = track.durationMs === null ? 'ライブ' : formatPlaybackTime(track.durationMs);
+  const title = track.uri ? `[${track.title}](${track.uri})` : track.title;
+  return `${title} — ${track.author} (${duration})`;
+}
+
+function playlistNameOption(
+  interaction: ChatInputCommandInteraction,
+): { name: string } | { error: string } {
+  const raw = interaction.options.getString('name');
+  if (!raw) return { error: 'プレイリスト名を指定してください。' };
+  const name = normalizeMusicPlaylistName(raw);
+  if (!name) {
+    return {
+      error: `プレイリスト名は1〜${MAX_MUSIC_PLAYLIST_NAME_LENGTH}文字で指定してください。`,
+    };
+  }
+  return { name };
+}
+
+async function executePlaylistSave(
+  context: MusicRuntimeContext,
+  interaction: ChatInputCommandInteraction,
+): Promise<void> {
+  const config = await checkEnabled(context, interaction);
+  if (!config) return;
+  if (!interaction.guildId) return;
+  const parsed = playlistNameOption(interaction);
+  if ('error' in parsed) {
+    await replyEphemeral(interaction, parsed.error);
+    return;
+  }
+  const snapshot = musicSessionManager.snapshot(interaction.guildId);
+  const tracks = [...(snapshot?.current ? [snapshot.current] : []), ...(snapshot?.upcoming ?? [])];
+  if (tracks.length === 0) {
+    await replyEphemeral(
+      interaction,
+      '保存できる曲がありません。再生中かキューに曲があるときに実行してください。',
+    );
+    return;
+  }
+  if (tracks.length > MAX_MUSIC_PLAYLIST_TRACKS) {
+    await replyEphemeral(
+      interaction,
+      `プレイリストに保存できるのは ${MAX_MUSIC_PLAYLIST_TRACKS} 件までです (現在 ${tracks.length} 件)。`,
+    );
+    return;
+  }
+  const existing = await findUserMusicPlaylist(
+    context.prisma,
+    interaction.guildId,
+    interaction.user.id,
+    parsed.name,
+  );
+  if (existing) {
+    await replyEphemeral(
+      interaction,
+      `プレイリスト「${parsed.name}」は既にあります。同名では保存できません (削除してから保存し直してください)。`,
+    );
+    return;
+  }
+  const count = await countUserMusicPlaylists(
+    context.prisma,
+    interaction.guildId,
+    interaction.user.id,
+  );
+  if (count >= MAX_MUSIC_PLAYLISTS_PER_USER) {
+    await replyEphemeral(
+      interaction,
+      `プレイリストは1人 ${MAX_MUSIC_PLAYLISTS_PER_USER} 件までです。不要なものを削除してください。`,
+    );
+    return;
+  }
+  await createUserMusicPlaylist(context.prisma, {
+    guildId: interaction.guildId,
+    ownerId: interaction.user.id,
+    name: parsed.name,
+    tracks: tracks.map(toMusicPlaylistTrackData),
+  });
+  await interaction.reply(
+    `💾 プレイリスト「${parsed.name}」を保存しました (${tracks.length} 件)。\`/music playlist load\` で呼び出せます。`,
+  );
+}
+
+async function executePlaylistList(
+  context: MusicRuntimeContext,
+  interaction: ChatInputCommandInteraction,
+): Promise<void> {
+  const config = await checkEnabled(context, interaction);
+  if (!config) return;
+  if (!interaction.guildId) return;
+  const playlists = await listUserMusicPlaylists(
+    context.prisma,
+    interaction.guildId,
+    interaction.user.id,
+  );
+  if (playlists.length === 0) {
+    await replyEphemeral(
+      interaction,
+      '保存済みのプレイリストはありません。`/music playlist save <名前>` で保存できます。',
+    );
+    return;
+  }
+  const lines = playlists.map(
+    (playlist) =>
+      `**${playlist.name}** — ${playlist.trackCount} 件 (更新: <t:${Math.floor(
+        playlist.updatedAt.getTime() / 1000,
+      )}:d>)`,
+  );
+  const embed = new EmbedBuilder()
+    .setTitle('💾 あなたのプレイリスト')
+    .setDescription(lines.join('\n'))
+    .setColor(0x5865f2);
+  await interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+}
+
+async function executePlaylistShow(
+  context: MusicRuntimeContext,
+  interaction: ChatInputCommandInteraction,
+): Promise<void> {
+  const config = await checkEnabled(context, interaction);
+  if (!config) return;
+  if (!interaction.guildId) return;
+  const parsed = playlistNameOption(interaction);
+  if ('error' in parsed) {
+    await replyEphemeral(interaction, parsed.error);
+    return;
+  }
+  const playlist = await findUserMusicPlaylist(
+    context.prisma,
+    interaction.guildId,
+    interaction.user.id,
+    parsed.name,
+  );
+  if (!playlist) {
+    await replyEphemeral(interaction, `プレイリスト「${parsed.name}」が見つかりません。`);
+    return;
+  }
+  const shown = playlist.tracks.slice(0, PLAYLIST_SHOW_LIMIT);
+  const lines = shown.map((track, index) => `${index + 1}. ${formatStoredTrackLine(track)}`);
+  if (playlist.tracks.length > shown.length) {
+    lines.push(`…ほか ${playlist.tracks.length - shown.length} 件`);
+  }
+  const embed = new EmbedBuilder()
+    .setTitle(`💾 プレイリスト「${playlist.name}」 (${playlist.tracks.length} 件)`)
+    .setDescription(lines.length > 0 ? lines.join('\n') : '曲が入っていません。')
+    .setColor(0x5865f2);
+  await interaction.reply({ embeds: [embed] });
+}
+
+async function executePlaylistDelete(
+  context: MusicRuntimeContext,
+  interaction: ChatInputCommandInteraction,
+): Promise<void> {
+  const config = await checkEnabled(context, interaction);
+  if (!config) return;
+  if (!interaction.guildId) return;
+  const parsed = playlistNameOption(interaction);
+  if ('error' in parsed) {
+    await replyEphemeral(interaction, parsed.error);
+    return;
+  }
+  const deleted = await deleteUserMusicPlaylist(
+    context.prisma,
+    interaction.guildId,
+    interaction.user.id,
+    parsed.name,
+  );
+  if (!deleted) {
+    await replyEphemeral(
+      interaction,
+      `プレイリスト「${parsed.name}」が見つかりません (削除できるのは自分のプレイリストだけです)。`,
+    );
+    return;
+  }
+  await interaction.reply(`🗑️ プレイリスト「${parsed.name}」を削除しました。`);
+}
+
+async function executePlaylistLoad(
+  context: MusicRuntimeContext,
+  interaction: ChatInputCommandInteraction,
+): Promise<void> {
+  const config = await checkEnabled(context, interaction);
+  if (!config) return;
+  if (!interaction.guild || !interaction.guildId) return;
+  const parsed = playlistNameOption(interaction);
+  if ('error' in parsed) {
+    await replyEphemeral(interaction, parsed.error);
+    return;
+  }
+  const playlist = await findUserMusicPlaylist(
+    context.prisma,
+    interaction.guildId,
+    interaction.user.id,
+    parsed.name,
+  );
+  if (!playlist) {
+    await replyEphemeral(interaction, `プレイリスト「${parsed.name}」が見つかりません。`);
+    return;
+  }
+  if (playlist.tracks.length === 0) {
+    await replyEphemeral(interaction, `プレイリスト「${parsed.name}」には曲が入っていません。`);
+    return;
+  }
+
+  const guildId = interaction.guildId;
+  const snapshot = musicSessionManager.snapshot(guildId);
+  let voiceChannelId: string;
+  if (snapshot) {
+    // 再生中は制御系と同じ権限ルール (同一VC・DJロール) に従う。
+    const control = await resolveControlContext(context, interaction, currentRequesterIds);
+    if (!control) return;
+    voiceChannelId = snapshot.voiceChannelId;
+  } else {
+    // セッションが無い場合は play と同じ前提 (チャンネル制限・VC参加) を確認する。
+    if (
+      config.allowedChannelIds.length > 0 &&
+      !config.allowedChannelIds.includes(interaction.channelId)
+    ) {
+      await replyEphemeral(interaction, 'このチャンネルでは `/music` を利用できません。');
+      return;
+    }
+    const member = await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
+    const voiceChannel = member?.voice.channel ?? null;
+    if (!voiceChannel) {
+      await replyEphemeral(interaction, '先にボイスチャンネルへ参加してから実行してください。');
+      return;
+    }
+    voiceChannelId = voiceChannel.id;
+  }
+
+  await interaction.deferReply();
+  const result = await musicSessionManager.requestTracks({
+    guildId,
+    voiceChannelId,
+    textChannelId: interaction.channelId,
+    requesterId: interaction.user.id,
+    tracks: playlist.tracks.map((track) => ({ ...track, requesterId: interaction.user.id })),
+    config: { maxQueueSize: config.maxQueueSize, idleLeaveMs: DEFAULT_IDLE_LEAVE_MS },
+    playlistName: playlist.name,
+  });
+  if (result.status === 'playing') {
+    const now = musicSessionManager.snapshot(guildId);
+    if (now?.current) {
+      const message = await interaction.editReply({
+        content: describePlayResult(result),
+        embeds: [buildNowPlayingEmbed(now)],
+        components: buildMusicControlRows(now),
+      });
+      await registerPanel(context.client, guildId, {
+        channelId: interaction.channelId,
+        messageId: message.id,
+      });
+      return;
+    }
+  }
+  await interaction.editReply(describePlayResult(result));
+}
+
+async function executePlaylist(
+  context: MusicRuntimeContext,
+  interaction: ChatInputCommandInteraction,
+): Promise<void> {
+  const action = interaction.options.getString('action', true) as MusicPlaylistAction;
+  switch (action) {
+    case 'save':
+      await executePlaylistSave(context, interaction);
+      return;
+    case 'load':
+      await executePlaylistLoad(context, interaction);
+      return;
+    case 'list':
+      await executePlaylistList(context, interaction);
+      return;
+    case 'show':
+      await executePlaylistShow(context, interaction);
+      return;
+    case 'delete':
+      await executePlaylistDelete(context, interaction);
+      return;
+    default:
+      await replyEphemeral(interaction, '不明な操作です。');
+      return;
+  }
+}
+
+async function executeRecent(
+  context: MusicRuntimeContext,
+  interaction: ChatInputCommandInteraction,
+): Promise<void> {
+  const config = await checkEnabled(context, interaction);
+  if (!config) return;
+  if (!interaction.guildId) return;
+  const history = await listRecentMusicHistory(
+    context.prisma,
+    interaction.guildId,
+    MUSIC_HISTORY_DISPLAY_LIMIT,
+  );
+  if (history.length === 0) {
+    await replyEphemeral(interaction, '再生履歴はまだありません。');
+    return;
+  }
+  const lines = history.map(
+    (record, index) =>
+      `${index + 1}. ${formatTrackLine(record)} ・ <t:${Math.floor(
+        record.playedAt.getTime() / 1000,
+      )}:R>`,
+  );
+  const embed = new EmbedBuilder()
+    .setTitle('🕘 最近再生した曲')
+    .setDescription(lines.join('\n'))
+    .setColor(0x5865f2);
+  await interaction.reply({ embeds: [embed] });
+}
+
 type MusicButtonAction = 'toggle' | 'skip' | 'stop' | 'loop' | 'vol-down' | 'vol-up';
 
 async function handleMusicButton(
@@ -906,6 +1265,7 @@ export const musicPlugin = definePlugin<MusicConfig, Client, PrismaClient>({
   },
   provideCommands(context) {
     ensurePanelRuntime(context);
+    ensureLibraryRuntime(context);
     return [
       {
         definition: musicManifest.commands[0]!,
@@ -954,6 +1314,12 @@ export const musicPlugin = definePlugin<MusicConfig, Client, PrismaClient>({
             case 'clear':
               await executeClear(context, interaction);
               return;
+            case 'playlist':
+              await executePlaylist(context, interaction);
+              return;
+            case 'recent':
+              await executeRecent(context, interaction);
+              return;
             default:
               await interaction.reply({
                 content: '不明な操作です。',
@@ -967,6 +1333,7 @@ export const musicPlugin = definePlugin<MusicConfig, Client, PrismaClient>({
   },
   provideEvents(context) {
     ensurePanelRuntime(context);
+    ensureLibraryRuntime(context);
     return [
       {
         event: 'voiceStateUpdate',

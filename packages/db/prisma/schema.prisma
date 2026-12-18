@@ -1939,3 +1939,48 @@ model ValorantMatchResult {
   @@index([guildId, createdAt])
   @@map("valorant_match_results")
 }
+
+// ============================================================
+// Music Plugin (S3a #1170: プレイリスト・再生履歴)
+// ============================================================
+
+/**
+ * `/music playlist` で保存する名前付きプレイリスト。Guild 内で所有者
+ * (Discord ユーザー) ごとに管理し、(guild_id, owner_id, name) で一意とする。
+ * 同名の保存は上書きせずエラーにする (Bot 側で事前に件数・同名を検証する)。
+ * 曲リストは再生に必要な情報 (encoded / title / author / durationMs / uri) を
+ * 持つ JSON 配列で、順序を持ったスナップショットとして保持する。
+ */
+model MusicPlaylist {
+  id        String   @id @default(uuid())
+  guildId   String   @map("guild_id")
+  ownerId   String   @map("owner_id")
+  name      String   @db.VarChar(100)
+  tracks    Json     @default("[]")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([guildId, ownerId, name])
+  @@index([guildId, ownerId, updatedAt(sort: Desc)])
+  @@map("music_playlists")
+}
+
+/**
+ * 再生開始した曲の履歴。Guild 単位で直近200件だけを保持し、古いものから
+ * 削除する (保持件数のローテーションは Bot 側リポジトリで行う)。
+ * encoded も保持するのは、履歴からの再キュー投入に備えるため。
+ */
+model MusicPlayHistory {
+  id          String   @id @default(uuid())
+  guildId     String   @map("guild_id")
+  title       String
+  author      String
+  durationMs  Int?     @map("duration_ms")
+  uri         String?
+  encoded     String
+  requesterId String   @map("requester_id")
+  playedAt    DateTime @default(now()) @map("played_at") @db.Timestamptz(3)
+
+  @@index([guildId, playedAt(sort: Desc)])
+  @@map("music_play_history")
+}
