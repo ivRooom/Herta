@@ -62,6 +62,14 @@ export interface AiPluginConfig {
   weatherGroundingEnabled?: boolean;
   premiumModelRoleId?: string | null;
   mcpEnabled?: boolean;
+  /**
+   * Guild-level runtime pin (provider + optional model profile), managed by server admins.
+   * The global ai.runtime setting stays a single server-wide value; this pin is how a
+   * provider rollout is limited to one guild (e.g. the Bedrock pilot, issue #320) without a
+   * per-guild runtime table. Absent/null means "no pin" (existing behavior).
+   */
+  providerOverride?: string | null;
+  modelProfileOverride?: string | null;
 }
 
 export interface NormalizedAiPluginConfig {
@@ -72,6 +80,8 @@ export interface NormalizedAiPluginConfig {
   weatherGroundingEnabled: boolean;
   premiumModelRoleId: string | null;
   mcpEnabled: boolean;
+  providerOverride: AiProviderName | null;
+  modelProfileOverride: AiModelProfile | null;
 }
 
 /** 既定は従来どおり全機能有効(`!== false`)。古いGuild configに新フィールドが無くても壊れない。
@@ -85,6 +95,34 @@ export function normalizeAiPluginConfig(value: AiPluginConfig): NormalizedAiPlug
     weatherGroundingEnabled: value.weatherGroundingEnabled !== false,
     premiumModelRoleId: normalizeAiTriggerRoleId(value.premiumModelRoleId ?? null),
     mcpEnabled: value.mcpEnabled === true,
+    // Guild runtime pin: validated against the same provider/profile allowlists as the
+    // per-user preference below. An unrecognized value means "no pin" rather than a hard
+    // failure, mirroring resolveUserRuntimeOverride's fail-soft handling of stale rows.
+    providerOverride:
+      typeof value.providerOverride === 'string' && isAiProvider(value.providerOverride)
+        ? value.providerOverride
+        : null,
+    modelProfileOverride:
+      typeof value.modelProfileOverride === 'string' && isAiModelProfile(value.modelProfileOverride)
+        ? value.modelProfileOverride
+        : null,
+  };
+}
+
+/**
+ * Resolves the guild-level runtime pin to a selection override, or null when the guild has
+ * no pin. A pin names a provider; the profile defaults to 'balanced' when the pin does not
+ * name one (balanced is the middle profile and the only profile the Bedrock pilot registers).
+ * Selection-time validation still applies downstream: pinning an unregistered combination
+ * (e.g. bedrock + quality) fails closed in resolveAiRuntimeSelection.
+ */
+export function resolveGuildRuntimeOverride(
+  config: NormalizedAiPluginConfig,
+): AiRuntimeSelectionOverride | null {
+  if (!config.providerOverride) return null;
+  return {
+    provider: config.providerOverride,
+    modelProfile: config.modelProfileOverride ?? 'balanced',
   };
 }
 
@@ -187,7 +225,12 @@ async function handleAiMessage(
   try {
     const runtime = await getSharedRuntime(context);
     const directReplyContext = getVerifiedAiReplyContext(message);
-    const runtimeOverride = await resolveUserRuntimeOverride(context, message.author.id);
+    // Guild pin wins over the per-user preference: the pin is how an admin confines a
+    // provider rollout to one guild (e.g. the Bedrock pilot), so a personal preference
+    // must not bypass it. Guilds without a pin keep the per-user behavior unchanged.
+    const runtimeOverride =
+      resolveGuildRuntimeOverride(config) ??
+      (await resolveUserRuntimeOverride(context, message.author.id));
     const baseGenerationService = runtime?.generationService
       ? withAiDirectReplyContext(runtime.generationService, directReplyContext)
       : null;
@@ -292,6 +335,7 @@ const AI_PROVIDER_LABELS: Record<AiProviderName, string> = {
   moonshot: 'Moonshot (Kimi)',
   xai: 'xAI (Grok)',
   deepseek: 'DeepSeek',
+  bedrock: 'Amazon Bedrock (Claude)',
 };
 
 const AI_MODEL_PROFILE_LABELS: Record<AiModelProfile, string> = {
@@ -584,7 +628,10 @@ async function executeAiAskCommand(
       return;
     }
 
-    const runtimeOverride = await resolveUserRuntimeOverride(context, interaction.user.id);
+    // Same precedence as handleAiMessage: a guild pin overrides the per-user preference.
+    const runtimeOverride =
+      resolveGuildRuntimeOverride(config) ??
+      (await resolveUserRuntimeOverride(context, interaction.user.id));
     const weatherWrapped = config.weatherGroundingEnabled
       ? withAiJmaWeatherGroundingContext(runtime.generationService, {
           onLookupFailed: ({ areaDisplayName, errorName }) =>

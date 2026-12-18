@@ -1,5 +1,6 @@
 import {
   AI_ANTHROPIC_MODELS,
+  AI_BEDROCK_MODELS,
   AI_DEEPSEEK_MODELS,
   AI_DEFAULTS,
   AI_GOOGLE_MODELS,
@@ -9,6 +10,7 @@ import {
   AI_SUPPORTED_PROVIDERS,
   AI_XAI_MODELS,
   estimateAnthropicCostMicroUsd,
+  estimateBedrockCostMicroUsd,
   estimateDeepseekCostMicroUsd,
   estimateGoogleCostMicroUsd,
   estimateMoonshotCostMicroUsd,
@@ -16,6 +18,7 @@ import {
   estimateXaiCostMicroUsd,
   isValidIanaTimezone,
   type AiAnthropicModel,
+  type AiBedrockModel,
   type AiDeepseekModel,
   type AiGoogleModel,
   type AiModel,
@@ -28,6 +31,7 @@ import {
 
 export {
   AI_ANTHROPIC_MODELS,
+  AI_BEDROCK_MODELS,
   AI_DEEPSEEK_MODELS,
   AI_GOOGLE_MODELS,
   AI_MODEL_PROFILES,
@@ -38,6 +42,7 @@ export {
 } from './ai-service.js';
 export type {
   AiAnthropicModel,
+  AiBedrockModel,
   AiDeepseekModel,
   AiGoogleModel,
   AiModel,
@@ -197,6 +202,9 @@ const AI_PROVIDER_CAPABILITY_POLICY: Record<AiProviderName, readonly AiProviderC
   // DeepSeek integration is plain-text generation only; no code-interpreter or
   // image-generation tool adapter exists for this provider.
   deepseek: ['text'],
+  // Bedrock integration is plain-text generation only (issue #320 stage-1 pilot); no
+  // server-side tool adapter exists for this provider.
+  bedrock: ['text'],
 };
 
 /**
@@ -204,7 +212,10 @@ const AI_PROVIDER_CAPABILITY_POLICY: Record<AiProviderName, readonly AiProviderC
  * Pricing metadata is derived from the same deterministic cost-guard function used by
  * AiFoundationService so Studio display and preflight/settlement cannot drift apart.
  */
-const AI_RUNTIME_POLICY: Record<AiProviderName, Record<AiModelProfile, AiRuntimePolicyEntry>> = {
+const AI_RUNTIME_POLICY: Record<
+  AiProviderName,
+  Partial<Record<AiModelProfile, AiRuntimePolicyEntry>>
+> = {
   openai: {
     quality: {
       provider: 'openai',
@@ -360,6 +371,20 @@ const AI_RUNTIME_POLICY: Record<AiProviderName, Record<AiModelProfile, AiRuntime
       pricing: deepseekTokenPricing('deepseek-v4-flash', null),
     },
   },
+  bedrock: {
+    // Stage-1 pilot (issue #320): only the balanced profile is registered. quality / economy
+    // have no entry, so resolveAiRuntimeSelection rejects them as unsupported_combination
+    // instead of substituting another model. The wire model is the Global inference profile
+    // ID; reasoning efforts mirror the Anthropic API's Sonnet 5 entry because Bedrock serves
+    // the same model with the same output_config.effort vocabulary.
+    balanced: {
+      provider: 'bedrock',
+      modelProfile: 'balanced',
+      model: 'global.anthropic.claude-sonnet-5',
+      supportedReasoningEfforts: ANTHROPIC_FULL_REASONING_EFFORTS,
+      pricing: bedrockTokenPricing('global.anthropic.claude-sonnet-5', null),
+    },
+  },
 };
 
 export const AI_RUNTIME_SAFE_DEFAULT: AiRuntimeStoredValue = {
@@ -410,7 +435,9 @@ export function resolveAiRuntimeSelection(value: AiRuntimeStoredValue): AiRuntim
   }
 
   const entry = AI_RUNTIME_POLICY[value.provider][value.modelProfile];
-  if (!entry.supportedReasoningEfforts.includes(value.reasoningEffort)) {
+  // A provider/profile pair with no registered policy entry (e.g. bedrock quality/economy
+  // during the stage-1 pilot) is an unsupported combination, never a silent substitution.
+  if (!entry || !entry.supportedReasoningEfforts.includes(value.reasoningEffort)) {
     throw new AiRuntimePolicyError('unsupported_combination');
   }
 
@@ -486,14 +513,19 @@ export function getAiRuntimePolicyMetadata() {
   return AI_SUPPORTED_PROVIDERS.map((provider) => ({
     provider,
     capabilities: [...AI_PROVIDER_CAPABILITY_POLICY[provider]],
-    profiles: AI_MODEL_PROFILES.map((modelProfile) => {
+    // Profiles with no registered policy entry (e.g. bedrock quality/economy during the
+    // stage-1 pilot) are omitted: they are not selectable, so they are not displayed either.
+    profiles: AI_MODEL_PROFILES.flatMap((modelProfile) => {
       const entry = AI_RUNTIME_POLICY[provider][modelProfile];
-      return {
-        modelProfile,
-        model: entry.model,
-        supportedReasoningEfforts: [...entry.supportedReasoningEfforts],
-        pricing: { ...entry.pricing },
-      };
+      if (!entry) return [];
+      return [
+        {
+          modelProfile,
+          model: entry.model,
+          supportedReasoningEfforts: [...entry.supportedReasoningEfforts],
+          pricing: { ...entry.pricing },
+        },
+      ];
     }),
   }));
 }
@@ -515,13 +547,15 @@ export function getAiRuntimePolicyEntry(
   provider: AiProviderName,
   modelProfile: AiModelProfile,
 ): AiRuntimePolicyEntry {
-  return AI_RUNTIME_POLICY[provider][modelProfile];
+  const entry = AI_RUNTIME_POLICY[provider][modelProfile];
+  if (!entry) throw new AiRuntimePolicyError('unsupported_combination');
+  return entry;
 }
 
 export function getOpenAiRuntimePolicyEntryByModel(model: AiOpenAiModel): AiRuntimePolicyEntry {
   for (const modelProfile of AI_MODEL_PROFILES) {
     const entry = AI_RUNTIME_POLICY.openai[modelProfile];
-    if (entry.model === model) return entry;
+    if (entry && entry.model === model) return entry;
   }
   throw new AiRuntimePolicyError('invalid_model_profile');
 }
@@ -556,6 +590,10 @@ export function isAiXaiModel(value: string): value is AiXaiModel {
 
 export function isAiDeepseekModel(value: string): value is AiDeepseekModel {
   return (AI_DEEPSEEK_MODELS as readonly string[]).includes(value);
+}
+
+export function isAiBedrockModel(value: string): value is AiBedrockModel {
+  return (AI_BEDROCK_MODELS as readonly string[]).includes(value);
 }
 
 export function isAiReasoningEffort(value: string): value is AiReasoningEffort {
@@ -615,6 +653,14 @@ function deepseekTokenPricing(
   return {
     inputUsdPerMillion: estimateDeepseekCostMicroUsd(model, 1_000_000, 0) / 1_000_000,
     outputUsdPerMillion: estimateDeepseekCostMicroUsd(model, 0, 1_000_000) / 1_000_000,
+    reviewAfterIso,
+  };
+}
+
+function bedrockTokenPricing(model: AiBedrockModel, reviewAfterIso: string | null): AiTokenPricing {
+  return {
+    inputUsdPerMillion: estimateBedrockCostMicroUsd(model, 1_000_000, 0) / 1_000_000,
+    outputUsdPerMillion: estimateBedrockCostMicroUsd(model, 0, 1_000_000) / 1_000_000,
     reviewAfterIso,
   };
 }

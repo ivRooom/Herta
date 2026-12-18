@@ -7,14 +7,14 @@ Hertaの生成AI機能をDiscord/RAG機能から分離し、provider呼び出し
 ## Rollout state
 
 - production既定: `HERTA_AI_ENABLED=false`
-- supported code-level provider identifiers: `openai`, `anthropic`, `google`, `moonshot`, `xai`, `deepseek` (runtime enablement and credentials require separate verification)
+- supported code-level provider identifiers: `openai`, `anthropic`, `google`, `moonshot`, `xai`, `deepseek`, `bedrock` (bedrock は issue #320 stage-1 pilot: balanced profile のみ。runtime enablement and credentials require separate verification)
 - OpenAI専用のcredential: Studio Runtime Secret Store `openai.api_key` をprimary source
 - OpenAI専用のmigration fallback: `OPENAI_API_KEY` (secret未登録時のみ) 他providerはそれぞれの資格情報解決を実コードで確認
 - model profile / reasoning: Studio global admin向けnon-secret Runtime Settings。未登録時のみallowlisted env defaultを使用
 - conversation / grounding policy: server-side common policy。clientから上書き不可
 - Discord Guild mention/Q&A surface: Issue #350で実装。global gate + AI Plugin + Guild config opt-inが必要
 - artifact intent: Issue #345の既存Artifact Runtimeを優先し、同一messageへconversation replyを重ねない
-- Guild Plugin configへprovider secret/model/quotaは保存しない
+- Guild Plugin configへprovider secret/model/quotaは保存しない (例外: 段階導入を対象Guildへ限定する provider/model profile の Guild固定のみ。secret/quota は引き続き保存しない)
 - RAG corpus / web retrievalは後続scope
 
 ## Model allowlist
@@ -171,6 +171,8 @@ Bot-side factory `apps/bot/src/ai/factory.ts` は次の順でOpenAI credential�
 Runtime Secret Storeのreadに失敗した場合はcredentialの有無を安全に判定できないため、legacy env fallbackへ逃がしません。credential値はstructured log、telemetry、Plugin configへ出しません。
 
 Studio global adminは`GET /api/admin/runtime-secrets/openai`で`configured` / `environmentFallbackConfigured` / `updatedAt` / `keyVersion`だけを安全に確認できます。API key値そのものはread-backしません。
+
+Bedrock (issue #320 stage-1 pilot) も同じ順序で解決します: Runtime Secret Store `aws.bedrock_api_key` を primary source とし、secret未登録時のみ `AWS_BEARER_TOKEN_BEDROCK` を migration fallback とします。Studio global adminは`GET /api/admin/runtime-secrets/bedrock`で同じ status だけを確認でき、登録は AWS コンソールで発行したキーを Studio Settings から貼り付ける運用です。allowlist は balanced profile の `global.anthropic.claude-sonnet-5` (Global推論プロファイル、$2.00 / $10.00 per 1M) のみで、quality / economy は未登録のため fail closed します。pilot の有効化手順と切り戻しは `docs/BEDROCK_PILOT_ROLLOUT.md` を参照してください。
 
 `GET /api/admin/runtime-config/ai`では`resolved` selection、`providerAvailability`、server `policy`を取得でき、allowlisted provider/model/reasoningとして解決可能か確認できます。保存済みinvalid/unsupported selectionはsilent downgradeせずfail closedします。
 
