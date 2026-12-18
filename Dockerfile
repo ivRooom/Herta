@@ -6,14 +6,14 @@
 # Alpine 3.21はOpenSSL 3.3系を提供するため、OpenSSL 3.5以降のQUIC実装由来CVEをruntimeへ持ち込まない。
 # Pin to the latest Node 22 security patch and a reviewed multi-arch manifest digest.
 # Bump the tag AND digest together after retesting linux/amd64 + linux/arm64.
-FROM node:22.23.5-alpine3.24@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS node-current
+FROM node:22.24.0-alpine3.24@sha256:c61d3350ca158f233d0089b94230c2225bbad04cf25d7c7b9f7dd1a113ff8a75 AS node-current
 
 FROM alpine:3.21 AS builder
 
 RUN apk add --no-cache libc6-compat openssl bash libstdc++
 COPY --from=node-current /usr/local /usr/local
 # Fail closed if an unexpected binary was copied from the pinned image.
-RUN test "$(node -p 'process.version')" = 'v22.23.5'
+RUN test "$(node -p 'process.version')" = 'v22.24.0'
 # node-currentのYarn shimは/usr/local外の/opt配下を参照するため、stage間copy後は壊れる。
 # HertaはpackageManagerでpnpmを固定しているので、不要なshimを除去してpnpmだけを有効化する。
 RUN rm -f /usr/local/bin/pnpm /usr/local/bin/pnpx /usr/local/bin/yarn /usr/local/bin/yarnpkg \
@@ -118,7 +118,7 @@ RUN apk add --no-cache libc6-compat openssl font-noto-cjk libstdc++ \
   && adduser -u 1000 -S -G node node
 COPY --from=node-current /usr/local /usr/local
 # Fail closed if an unexpected binary was copied from the pinned image.
-RUN test "$(node -p 'process.version')" = 'v22.23.5'
+RUN test "$(node -p 'process.version')" = 'v22.24.0'
 RUN rm -rf \
     /usr/local/lib/node_modules/npm \
     /usr/local/lib/node_modules/corepack \
