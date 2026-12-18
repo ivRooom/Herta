@@ -3,9 +3,9 @@ import type { PluginManifest } from '@herta/shared';
 export const musicManifest: PluginManifest = {
   id: 'music',
   name: 'Music',
-  version: '1.0.0',
+  version: '1.1.0',
   description:
-    'ボイスチャンネルで音楽を再生します。`/music play`で曲名検索またはYouTube / SoundCloudのURLから再生でき、キューへの追加や一覧表示ができます。再生にはLavalink基盤が必要です',
+    'ボイスチャンネルで音楽を再生します。`/music play`で曲名検索またはYouTube / SoundCloudのURLから再生でき、キューへの追加や一覧表示、スキップ・一時停止・ループ・音量などの制御もできます。再生にはLavalink基盤が必要です',
   author: { name: 'Herta' },
   category: 'fun',
   permissions: [
@@ -61,7 +61,7 @@ export const musicManifest: PluginManifest = {
           widget: 'discord-role',
           multiple: true,
           placeholder: '空の場合は全員が操作できます',
-          help: 'S1では参照のみで、制御コマンドの制限はS2で適用します。',
+          help: '設定すると、スキップ・停止・音量などの制御はDJロールを持つメンバーか、対象の曲をリクエストした本人だけが行えます。未設定の場合は、再生中のボイスチャンネルに参加している全員が操作できます。',
         },
       },
       maxQueueSize: {
@@ -103,6 +103,90 @@ export const musicManifest: PluginManifest = {
         {
           name: 'leave',
           description: '再生を止めてボイスチャンネルから退出します',
+        },
+        {
+          name: 'skip',
+          description: '再生中の曲をスキップして次の曲へ進みます',
+        },
+        {
+          name: 'pause',
+          description: '再生を一時停止します',
+        },
+        {
+          name: 'resume',
+          description: '一時停止した再生を再開します (停止後はキューの次の曲から再開します)',
+        },
+        {
+          name: 'stop',
+          description: '再生を停止します (キューは保持されます)',
+        },
+        {
+          name: 'nowplaying',
+          description: '再生中の曲と操作パネルを表示します',
+        },
+        {
+          name: 'loop',
+          description: 'ループ再生の方法を設定します',
+          options: [
+            {
+              name: 'mode',
+              description: 'オフ / 現在の曲 / キュー全体',
+              type: 'string',
+              required: true,
+              choices: [
+                { name: 'オフ', value: 'off' },
+                { name: '現在の曲', value: 'track' },
+                { name: 'キュー全体', value: 'queue' },
+              ],
+            },
+          ],
+        },
+        {
+          name: 'shuffle',
+          description: 'キューの順番をシャッフルします',
+        },
+        {
+          name: 'volume',
+          description: '音量を変更します',
+          options: [
+            {
+              name: 'volume',
+              description: '音量 (0〜100)',
+              type: 'integer',
+              required: true,
+              minValue: 0,
+              maxValue: 100,
+            },
+          ],
+        },
+        {
+          name: 'seek',
+          description: '指定した位置へ移動します',
+          options: [
+            {
+              name: 'position',
+              description: '移動先の位置 (mm:ss 形式、例: 1:30)',
+              type: 'string',
+              required: true,
+            },
+          ],
+        },
+        {
+          name: 'remove',
+          description: 'キューの指定した順番の曲を削除します',
+          options: [
+            {
+              name: 'position',
+              description: '削除する曲の順番 (キューの先頭が1)',
+              type: 'integer',
+              required: true,
+              minValue: 1,
+            },
+          ],
+        },
+        {
+          name: 'clear',
+          description: 'キューを空にします (再生中の曲はそのまま再生されます)',
         },
       ],
     },

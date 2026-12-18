@@ -160,6 +160,45 @@ class LavalinkBackend implements MusicBackend {
   async destroy(guildId: string): Promise<void> {
     await this.manager.destroyPlayer(guildId, 'music session ended');
   }
+
+  async pause(guildId: string): Promise<void> {
+    const player = this.manager.getPlayer(guildId);
+    if (!player) throw new Error('Lavalink プレイヤーが存在しません');
+    await player.pause();
+  }
+
+  async resume(guildId: string): Promise<void> {
+    const player = this.manager.getPlayer(guildId);
+    if (!player) throw new Error('Lavalink プレイヤーが存在しません');
+    await player.resume();
+  }
+
+  async stop(guildId: string): Promise<void> {
+    const player = this.manager.getPlayer(guildId);
+    if (!player) return;
+    // Herta 側でキューを管理するため、Lavalink 側キューの破棄は行わない。
+    // stopPlaying 由来の trackEnd (reason: stopped) は終端イベントとして扱わない
+    // (コンストラクタの trackEnd ハンドラで除外済み)。
+    await player.stopPlaying(false);
+  }
+
+  async setVolume(guildId: string, volume: number): Promise<void> {
+    const player = this.manager.getPlayer(guildId);
+    if (!player) throw new Error('Lavalink プレイヤーが存在しません');
+    await player.setVolume(volume);
+  }
+
+  async seek(guildId: string, positionMs: number): Promise<void> {
+    const player = this.manager.getPlayer(guildId);
+    if (!player) throw new Error('Lavalink プレイヤーが存在しません');
+    await player.seek(positionMs);
+  }
+
+  getPositionMs(guildId: string): number | null {
+    const player = this.manager.getPlayer(guildId);
+    if (!player) return null;
+    return player.position ?? null;
+  }
 }
 
 let backend: LavalinkBackend | null = null;

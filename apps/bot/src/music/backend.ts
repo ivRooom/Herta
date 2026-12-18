@@ -55,4 +55,16 @@ export interface MusicBackend {
   play(guildId: string, track: QueuedTrack): Promise<void>;
   /** プレイヤーを破棄し VC から退出する。 */
   destroy(guildId: string): Promise<void>;
+  /** 再生を一時停止する。 */
+  pause(guildId: string): Promise<void>;
+  /** 一時停止した再生を再開する。 */
+  resume(guildId: string): Promise<void>;
+  /** 現在の曲だけを止める (プレイヤーと VC 接続は維持する)。 */
+  stop(guildId: string): Promise<void>;
+  /** 音量を設定する (0〜100)。 */
+  setVolume(guildId: string, volume: number): Promise<void>;
+  /** 指定位置 (ms) へシークする。 */
+  seek(guildId: string, positionMs: number): Promise<void>;
+  /** 現在の再生位置 (ms)。プレイヤーが無ければ null。 */
+  getPositionMs(guildId: string): number | null;
 }
