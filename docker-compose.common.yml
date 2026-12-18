@@ -379,7 +379,11 @@ services:
     cpus: '1.0'
     pids_limit: 128
     environment:
-      LAVALINK_PASSWORD: ${LAVALINK_PASSWORD:?LAVALINK_PASSWORD is required}
+      # `:?` にすると profile 未使用時も含め全 compose 操作の interpolation が
+      # 未設定で失敗するため、bot 側と同じく未設定時は空で通す。パスワード
+      # 未設定時は Bot 側で音楽再生が無効化され、サイドカーは profile 起動
+      # 前に運用者が env を設定する前提 (docs/MUSIC.md)。
+      LAVALINK_PASSWORD: ${LAVALINK_PASSWORD:-}
       # JVM ヒープは mem_limit (768m) の範囲に収める。
       JAVA_OPTS: '-Xmx512m'
     volumes:
