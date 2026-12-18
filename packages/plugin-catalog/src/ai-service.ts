@@ -951,7 +951,11 @@ export class BedrockInvokeModelProvider implements AiGenerationProvider {
     if (!apiKey) throw new AiConfigurationError('invalid_value', 'AWS_BEARER_TOKEN_BEDROCK');
     this.apiKey = apiKey;
     this.fetchImpl = options.fetchImpl ?? fetch;
-    this.endpoint = (options.endpoint ?? BEDROCK_RUNTIME_BASE_URL).replace(/\/+$/, '');
+    let endpoint = options.endpoint ?? BEDROCK_RUNTIME_BASE_URL;
+    while (endpoint.endsWith('/')) {
+      endpoint = endpoint.slice(0, -1);
+    }
+    this.endpoint = endpoint;
   }
 
   async generate(request: AiProviderRequest): Promise<AiProviderResult> {
