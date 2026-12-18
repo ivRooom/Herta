@@ -17,7 +17,17 @@ Issue: Epic #1166 / S1 #1168 / S2 #1169 / S3a #1170 / 設計 S0 #1167
   設定した場合は、DJ ロール保持者か対象曲のリクエスト者本人だけが制御できる
   （コマンドとボタンで同一ルール）
 - 再生基盤: Lavalink v4.3.0 サイドカー（compose profile `music`、ホストへポート公開なし）
-- YouTube: youtube-source プラグイン 1.18.2（組み込み YouTube ソースは無効）
+- YouTube: youtube-source プラグイン（組み込み YouTube ソースは無効）
+  - バージョンはリリース版ではなく snapshot ビルド
+    `2be8e542d3f6f178e048dca565892684c2e40177` にピン留めする。リリース版
+    1.18.2 の TV クライアントは YouTube の User-Agent 拒否で再生できず
+    （upstream issue #226）、修正（TV UA / 長さ回復 / cipher）が未リリースの
+    ため。リリース版へ切り替える場合は TV の修正を含む版以降にすること
+  - クライアントは `clients` で明示する（MUSIC / ANDROID_VR / WEB /
+    WEBEMBEDDED / TV）。OAuth トークンを使うのは TV のみで、プラグイン
+    既定のクライアント集合には TV が含まれないため、TV の明示が必須
+  - データセンター IP では未認証リクエストが `LOGIN_REQUIRED`（bot 判定）で
+    弾かれるため、OAuth を有効化し TV クライアントで再生する（poToken は併用しない）
 - SoundCloud: Lavalink 組み込み
 - Spotify: S3b #1170 で LavaSrc により対応予定（S3a では未対応）
 
@@ -53,7 +63,44 @@ Issue: Epic #1166 / S1 #1168 / S2 #1169 / S3a #1170 / 設計 S0 #1167
 3. bot を再作成し、`LAVALINK_HOST=lavalink` / `LAVALINK_PORT=2333` / `LAVALINK_PASSWORD` が
    bot の env に入っていることを確認する（compose の bot 定義に配線済み）。
 4. Studio で対象 Guild の Music プラグインを有効化する（`enabled` は既定 false）。
-5. canary: VC で `/music play` の検索再生・キュー追加・leave・無人時自動退出を確認する。
+5. YouTube を使う場合は、下記「YouTube OAuth 初回認証」を済ませる。
+6. canary: VC で `/music play` の検索再生・キュー追加・leave・無人時自動退出を確認する。
+
+## YouTube OAuth 初回認証（本番作業は個別承認ゲート）
+
+前提: 認証に使う Google アカウントは**専用アカウント（burner）を用意し、
+本人のメインアカウントでは認証しない**。youtube-source 公式 README の警告どおり、
+OAuth の利用は最悪の場合アカウント停止につながり得るほか、高頻度利用では
+レート制限を受けることがある。
+
+加えて、OAuth が実際に使われるのは `plugins.youtube.clients` に `TV` が
+含まれている場合のみ（プラグイン既定のクライアント集合に TV は含まれない
+ため、`deploy/docker/lavalink/application.yml` で明示している）。また TV
+クライアントはリリース版 1.18.2 では YouTube の UA 拒否で壊れているため、
+プラグインは修正を含む snapshot ビルドにピン留めしている（同ファイル）。
+
+refresh token の正規の保管場所は本番 `.env.production` の
+`YOUTUBE_OAUTH_REFRESH_TOKEN`（repo には平文を置かない。compose 経由で
+Lavalink の `plugins.youtube.oauth.refreshToken` に注入される）。
+
+1. `.env.production` の `YOUTUBE_OAUTH_REFRESH_TOKEN` を空にしたまま、
+   Lavalink を profile 付きで起動（または再作成）する。
+2. 起動ログ（`docker compose ... logs lavalink`）に次の形式でデバイスコードと
+   認証 URL が出力される:
+   `OAUTH INTEGRATION: To give youtube-source access to your account, go to https://www.google.com/device and enter code XXXX-XXXX`
+3. **コードには有効期限がある**。期限切れになると
+   `OAUTH INTEGRATION: The device token has expired. OAuth integration has been canceled.`
+   と出て認証はキャンセルされ、Lavalink を再起動して新しいコードを取り直す
+   必要がある。ログが出たら間を置かず、専用アカウントで
+   https://www.google.com/device を開き、コードを入力して承認する
+   （この承認操作はアカウント所有者本人が行う）。
+4. 承認が成功すると起動ログに refresh token が出力される:
+   `OAUTH INTEGRATION: Token retrieved successfully. Store your refresh token as this can be reused. (<refresh token>)`
+5. その token を `.env.production` の `YOUTUBE_OAUTH_REFRESH_TOKEN` に設定し、
+   Lavalink を再作成する。次回からはデバイスコード認証なしで起動し、
+   ログに `YouTube access token refreshed successfully` が出る。
+6. refresh token はパスワードと同等の秘密情報として扱い、repo・Issue・
+   チャットに値を書かない。失効した場合は手順1からやり直す。
 
 ## 運用メモ
 
