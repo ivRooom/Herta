@@ -23,6 +23,7 @@ import { eventRsvpPlugin } from './event-rsvp.js';
 import { giveawayPlugin } from './giveaway.js';
 import { fortunePlugin } from './fortune.js';
 import { gameAccountsPlugin } from './game-accounts.js';
+import { hoyolabPlugin } from './hoyolab.js';
 import { questBoardPlugin } from './quest-board.js';
 import { dailyBonusPlugin } from './daily-bonus.js';
 import { dailyQuizPlugin } from './daily-quiz.js';
@@ -268,6 +269,7 @@ const officialPluginIds = [
   'mbti',
   'fortune',
   'game-accounts',
+  'hoyolab',
   'quest-board',
   'mini-games',
   'minecraft-status',
@@ -561,6 +563,23 @@ function createOfficialEntries(deps?: DefaultPluginRegistryDeps): RuntimePluginE
               ? (metric: string, userId: string) => deps.onCommunityAction!(guildId, metric, userId)
               : undefined,
           }) as Parameters<NonNullable<typeof gameAccountsPlugin.onEnable>>[0],
+      )
+    : undefined;
+  const hoyolabEntry = deps
+    ? toRuntimePluginEntry(
+        hoyolabPlugin,
+        (plugin, guildId, config) =>
+          createPluginContext({
+            client: deps.client,
+            prisma: deps.prisma,
+            logger: deps.logger,
+            guildId,
+            config,
+            manifest: plugin.manifest,
+            onCommunityAction: deps.onCommunityAction
+              ? (metric: string, userId: string) => deps.onCommunityAction!(guildId, metric, userId)
+              : undefined,
+          }) as Parameters<NonNullable<typeof hoyolabPlugin.onEnable>>[0],
       )
     : undefined;
   const questBoardEntry = deps
@@ -967,6 +986,7 @@ function createOfficialEntries(deps?: DefaultPluginRegistryDeps): RuntimePluginE
     if (pluginId === 'lfg' && lfgEntry) return [lfgEntry];
     if (pluginId === 'fortune' && fortuneEntry) return [fortuneEntry];
     if (pluginId === 'game-accounts' && gameAccountsEntry) return [gameAccountsEntry];
+    if (pluginId === 'hoyolab' && hoyolabEntry) return [hoyolabEntry];
     if (pluginId === 'quest-board' && questBoardEntry) return [questBoardEntry];
     if (pluginId === 'daily-bonus' && dailyBonusEntry) return [dailyBonusEntry];
     if (pluginId === 'daily-quiz' && dailyQuizEntry) return [dailyQuizEntry];
