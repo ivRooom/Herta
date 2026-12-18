@@ -384,6 +384,10 @@ services:
       # 未設定時は Bot 側で音楽再生が無効化され、サイドカーは profile 起動
       # 前に運用者が env を設定する前提 (docs/MUSIC.md)。
       LAVALINK_PASSWORD: ${LAVALINK_PASSWORD:-}
+      # YouTube OAuth の refresh token。未設定 (空) でも起動でき、その場合は
+      # 起動ログにデバイスコードが出るので初回認証フローで取得する
+      # (docs/MUSIC.md)。取得後は env に設定して再起動すると永続化される。
+      YOUTUBE_OAUTH_REFRESH_TOKEN: ${YOUTUBE_OAUTH_REFRESH_TOKEN:-}
       # JVM ヒープは mem_limit (768m) の範囲に収める。
       JAVA_OPTS: '-Xmx512m'
     volumes:
