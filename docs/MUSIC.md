@@ -1,6 +1,6 @@
 # 音楽再生 (Music Plugin) Runbook
 
-Issue: Epic #1166 / S1 #1168 / S2 #1169 / S3a #1170 / 設計 S0 #1167
+Issue: Epic #1166 / S1 #1168 / S2 #1169 / S3a #1170 / cipher 対策 #1194 / 設計 S0 #1167
 
 ## 構成
 
@@ -28,6 +28,16 @@ Issue: Epic #1166 / S1 #1168 / S2 #1169 / S3a #1170 / 設計 S0 #1167
     既定のクライアント集合には TV が含まれないため、TV の明示が必須
   - データセンター IP では未認証リクエストが `LOGIN_REQUIRED`（bot 判定）で
     弾かれるため、OAuth を有効化し TV クライアントで再生する（poToken は併用しない）
+  - 署名 cipher の解読は yt-cipher サイドカー（`remoteCipher`、#1194）へ委譲する。
+    ローカル抽出は YouTube のプレイヤースクリプト更新で壊れる（2026-12-19 実測:
+    player `32ecd6ef` で `Must find sig function from script` となり TV の
+    ログイン通過後も全曲再生失敗）ため使わない
+- cipher サイドカー: yt-cipher（`ghcr.io/kikkia/yt-cipher:master`、compose
+  profile `music`、ホストへポート公開なし、Lavalink からのみ到達可能）。
+  cipher の鮮度が要る性質上、upstream 公式 compose と同じく `:master` を使う。
+  認証は `API_TOKEN`（env `YT_CIPHER_PASSWORD`、Lavalink 側の
+  `remoteCipher.password` と同値）。プレイヤー変種は `OVERRIDE_PLAYER_VARIANT=IAS`
+  を固定する（upstream 推奨）
 - SoundCloud: Lavalink 組み込み
 - Spotify: S3b #1170 で LavaSrc により対応予定（S3a では未対応）
 
@@ -57,8 +67,8 @@ Issue: Epic #1166 / S1 #1168 / S2 #1169 / S3a #1170 / 設計 S0 #1167
 
 ## 有効化手順（本番反映は個別承認ゲート）
 
-1. 本番 env に `LAVALINK_PASSWORD` を設定する（値は repo・Issue に書かない）。
-2. Lavalink を profile 付きで起動する:
+1. 本番 env に `LAVALINK_PASSWORD` と `YT_CIPHER_PASSWORD` を設定する（値は repo・Issue に書かない）。
+2. Lavalink を profile 付きで起動する（yt-cipher は `depends_on` で一緒に起動する）:
    `docker compose -f docker-compose.external.yml --env-file .env.production --profile music up -d lavalink`
 3. bot を再作成し、`LAVALINK_HOST=lavalink` / `LAVALINK_PORT=2333` / `LAVALINK_PASSWORD` が
    bot の env に入っていることを確認する（compose の bot 定義に配線済み）。

@@ -389,6 +389,10 @@ services:
       # 起動ログにデバイスコードが出るので初回認証フローで取得する
       # (docs/MUSIC.md)。取得後は env に設定して再起動すると永続化される。
       YOUTUBE_OAUTH_REFRESH_TOKEN: ${YOUTUBE_OAUTH_REFRESH_TOKEN:-}
+      # yt-cipher サイドカーの認証パスワード (API_TOKEN と一致させる)。
+      # application.yml の remoteCipher.password へ渡る。未設定時は空で
+      # 通し、yt-cipher 側も認証なしになるため本番では必ず設定する。
+      YT_CIPHER_PASSWORD: ${YT_CIPHER_PASSWORD:-}
       # JVM ヒープは mem_limit (768m) の範囲に収める。
       JAVA_OPTS: '-Xmx512m'
     volumes:
@@ -400,6 +404,33 @@ services:
           create_host_path: false
     # No ports: other Compose services only, not public or host network.
     expose: ['2333']
+    depends_on:
+      - yt-cipher
+
+  # YouTube 署名 cipher の解読専用サイドカー (kikkia/yt-cipher, #1194)。
+  # youtube-source のローカル cipher 抽出が YouTube のプレイヤー更新に
+  # 追随できず再生が全滅したため、解読を分離して Lavalink の remoteCipher
+  # から参照する。cipher の鮮度が要る性質上、upstream 公式 compose と
+  # 同じく :master を使う (固定版では再び陳腐化して同じ障害になる)。
+  # ホストへは公開せず、compose ネットワーク内からのみ到達可能にする。
+  yt-cipher:
+    profiles: ['music']
+    image: ghcr.io/kikkia/yt-cipher:master
+    restart: unless-stopped
+    init: true
+    cap_drop: ['ALL']
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 256m
+    cpus: '0.5'
+    pids_limit: 128
+    environment:
+      # Lavalink 側 remoteCipher.password と一致させる。未設定 (空) の
+      # 場合は認証なしで動くため、本番では必ず env を設定すること。
+      API_TOKEN: ${YT_CIPHER_PASSWORD:-}
+      # 現行プレイヤースクリプトで安定する変種を固定する (upstream 推奨)。
+      OVERRIDE_PLAYER_VARIANT: 'IAS'
+    # No ports: other Compose services only, not public or host network.
+    expose: ['8001']
 
 volumes:
   redis_data:

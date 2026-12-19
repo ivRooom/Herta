@@ -59,6 +59,14 @@ plugins:
     oauth:
       enabled: true
       refreshToken: '${YOUTUBE_OAUTH_REFRESH_TOKEN:}'
+    # 署名 cipher の解読は yt-cipher サイドカーへ委譲する (#1194)。ローカル
+    # 抽出は YouTube のプレイヤースクリプト更新で壊れる (実測: player
+    # 32ecd6ef で "Must find sig function from script") ため使わない。
+    # password は yt-cipher 側の API_TOKEN と一致させる (env 注入)。
+    remoteCipher:
+      url: 'http://yt-cipher:8001'
+      password: '${YT_CIPHER_PASSWORD:}'
+      userAgent: 'Herta/ivRooom'
 metrics:
   prometheus:
     enabled: false
