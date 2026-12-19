@@ -8,6 +8,15 @@ export interface XEmbedConfig {
   linkVideoWithFixupx: boolean;
   /** 引用ツイートを Embed フィールドでネスト表示する */
   showQuotedTweet: boolean;
+  /** oEmbed プロバイダ (S3) のサービス別 ON/OFF */
+  providers: XEmbedProvidersConfig;
+}
+
+/** oEmbed 対応プロバイダのサービス別 ON/OFF。欠けたキーは既定値 (全て ON) で補う */
+export interface XEmbedProvidersConfig {
+  youtube: boolean;
+  spotify: boolean;
+  tiktok: boolean;
 }
 
 export const DEFAULT_X_EMBED_CONFIG: XEmbedConfig = {
@@ -18,6 +27,11 @@ export const DEFAULT_X_EMBED_CONFIG: XEmbedConfig = {
   maxEmbedsPerMessage: 2,
   linkVideoWithFixupx: true,
   showQuotedTweet: true,
+  providers: {
+    youtube: true,
+    spotify: true,
+    tiktok: true,
+  },
 };
 
 export const MIN_EMBEDS_PER_MESSAGE = 1;
@@ -40,6 +54,17 @@ export function normalizeXEmbedConfig(value: unknown): XEmbedConfig {
       DEFAULT_X_EMBED_CONFIG.linkVideoWithFixupx,
     ),
     showQuotedTweet: toBoolean(source.showQuotedTweet, DEFAULT_X_EMBED_CONFIG.showQuotedTweet),
+    providers: normalizeProviders(source.providers),
+  };
+}
+
+function normalizeProviders(value: unknown): XEmbedProvidersConfig {
+  const source = isRecord(value) ? value : {};
+  const defaults = DEFAULT_X_EMBED_CONFIG.providers;
+  return {
+    youtube: toBoolean(source.youtube, defaults.youtube),
+    spotify: toBoolean(source.spotify, defaults.spotify),
+    tiktok: toBoolean(source.tiktok, defaults.tiktok),
   };
 }
 

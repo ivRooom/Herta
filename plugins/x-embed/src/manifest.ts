@@ -3,8 +3,9 @@ import type { PluginManifest } from '@herta/shared';
 export const xEmbedManifest: PluginManifest = {
   id: 'x-embed',
   name: 'X Embed',
-  version: '1.1.0',
-  description: 'X (Twitter) のステータスリンクを投稿内容のEmbedへ自動展開します',
+  version: '1.2.0',
+  description:
+    'X (Twitter) のステータスリンクと YouTube / Spotify / TikTok のリンクを投稿内容のEmbedへ自動展開します',
   author: { name: 'Herta' },
   category: 'utility',
   permissions: [],
@@ -15,7 +16,9 @@ export const xEmbedManifest: PluginManifest = {
     properties: {
       enabled: {
         type: 'boolean',
-        title: 'Xリンクの自動展開を有効化',
+        title: 'リンクの自動展開を有効化',
+        description:
+          'X (Twitter) / YouTube / Spotify / TikTok の全サービスのリンク展開をまとめて有効/無効化します。サービスごとの ON/OFF は「サービス別リンク展開」で設定します',
         default: true,
       },
       suppressOriginal: {
@@ -61,6 +64,32 @@ export const xEmbedManifest: PluginManifest = {
         description: '引用ツイートがある場合に、展開Embedへ引用内容をネスト表示します',
         default: true,
       },
+      providers: {
+        type: 'object',
+        title: 'サービス別リンク展開 (YouTube / Spotify / TikTok)',
+        description:
+          '公式oEmbedで展開するサービスを個別に有効/無効化します。X (Twitter) はサービス別設定の対象外で、「リンクの自動展開を有効化」が無効な場合は全サービスの展開が止まります',
+        additionalProperties: false,
+        properties: {
+          youtube: {
+            type: 'boolean',
+            title: 'YouTubeリンクを展開',
+            default: true,
+          },
+          spotify: {
+            type: 'boolean',
+            title: 'Spotifyリンクを展開',
+            default: true,
+          },
+          tiktok: {
+            type: 'boolean',
+            title: 'TikTokリンクを展開',
+            default: true,
+          },
+        },
+        required: ['youtube', 'spotify', 'tiktok'],
+        default: { youtube: true, spotify: true, tiktok: true },
+      },
     },
     required: [
       'enabled',
@@ -70,6 +99,7 @@ export const xEmbedManifest: PluginManifest = {
       'maxEmbedsPerMessage',
       'linkVideoWithFixupx',
       'showQuotedTweet',
+      'providers',
     ],
   },
   events: ['messageCreate', 'interactionCreate'],

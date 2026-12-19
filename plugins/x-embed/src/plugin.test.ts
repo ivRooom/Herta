@@ -3,7 +3,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { XEmbedConfig } from './config.js';
 import { buildDeleteButtonRow } from './embed.js';
 import { xEmbedManifest } from './manifest.js';
-import { handleXEmbedComponent, handleXEmbedMessage, resetButtonCooldowns } from './plugin.js';
+import {
+  handleXEmbedComponent,
+  handleXEmbedMessage,
+  MAX_FETCH_ATTEMPTS_PER_MESSAGE,
+  resetButtonCooldowns,
+} from './plugin.js';
+import type { OEmbedData } from './oembed.js';
 import type { TweetData } from './service.js';
 
 type Context = PluginRuntimeContext<XEmbedConfig, unknown, unknown>;
@@ -167,6 +173,156 @@ describe('handleXEmbedMessage', () => {
     });
     const options = message.reply.mock.calls[0]?.[0] as unknown as { content?: string };
     expect(options.content).toBeUndefined();
+  });
+
+  it('YouTube リンクは oEmbed で展開し、削除ボタンだけが付く', async () => {
+    const message = createMessage({ content: '見て https://youtu.be/dQw4w9WgXcQ' });
+    const oembed: OEmbedData = {
+      provider: 'youtube',
+      url: 'https://youtu.be/dQw4w9WgXcQ',
+      title: '動画タイトル',
+      authorName: 'チャンネル名',
+      authorUrl: 'https://www.youtube.com/@example',
+      thumbnailUrl: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+      providerName: 'YouTube',
+    };
+    const fetchOEmbed = vi.fn(async () => oembed);
+    await handleXEmbedMessage(createContext(), message, {
+      fetchTweet: vi.fn(async () => tweet),
+      fetchOEmbed,
+    });
+    expect(fetchOEmbed).toHaveBeenCalledTimes(1);
+    expect(message.suppressEmbeds).toHaveBeenCalledWith(true);
+    expect(message.reply).toHaveBeenCalledTimes(1);
+    const options = message.reply.mock.calls[0]?.[0] as unknown as {
+      embeds: Array<{ title?: string; color: number; footer: { text: string } }>;
+      components: ReturnType<typeof buildDeleteButtonRow>[];
+    };
+    expect(options.embeds[0]).toMatchObject({
+      title: '動画タイトル',
+      color: 0xff0000,
+      footer: { text: 'YouTube' },
+    });
+    expect(options.components[0]?.components.map((component) => component.custom_id)).toEqual([
+      'x-embed:delete:333',
+    ]);
+  });
+
+  it('providers で無効化したサービスは展開しない', async () => {
+    const message = createMessage({ content: 'https://youtu.be/dQw4w9WgXcQ' });
+    const fetchOEmbed = vi.fn(async () => null);
+    await handleXEmbedMessage(createContext({ providers: { youtube: false } }), message, {
+      fetchTweet: vi.fn(async () => tweet),
+      fetchOEmbed,
+    });
+    expect(fetchOEmbed).not.toHaveBeenCalled();
+    expect(message.reply).not.toHaveBeenCalled();
+  });
+
+  it('oEmbed の取得失敗では何もしない (fail-soft)', async () => {
+    const message = createMessage({
+      content: 'https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT',
+    });
+    await handleXEmbedMessage(createContext(), message, {
+      fetchTweet: vi.fn(async () => tweet),
+      fetchOEmbed: vi.fn(async () => null),
+    });
+    expect(message.reply).not.toHaveBeenCalled();
+    expect(message.suppressEmbeds).not.toHaveBeenCalled();
+  });
+
+  it('展開数の上限は X と oEmbed の合算で効く', async () => {
+    const message = createMessage({
+      content:
+        'https://x.com/jack/status/20 https://youtu.be/dQw4w9WgXcQ https://youtu.be/abc123XYZ09',
+    });
+    const fetchOEmbed = vi.fn(async (): Promise<OEmbedData> => ({
+      provider: 'youtube',
+      url: 'https://youtu.be/dQw4w9WgXcQ',
+      title: '動画',
+      authorName: null,
+      authorUrl: null,
+      thumbnailUrl: null,
+      providerName: 'YouTube',
+    }));
+    await handleXEmbedMessage(createContext(), message, {
+      fetchTweet: vi.fn(async () => tweet),
+      fetchOEmbed,
+    });
+    // 既定の上限2件: X 1件 + oEmbed 1件まで
+    expect(message.reply).toHaveBeenCalledTimes(2);
+    expect(fetchOEmbed).toHaveBeenCalledTimes(1);
+    expect(message.suppressEmbeds).toHaveBeenCalledTimes(1);
+  });
+
+  it('取得失敗が続いても試行回数は上限で打ち止めになる', async () => {
+    const links = Array.from(
+      { length: MAX_FETCH_ATTEMPTS_PER_MESSAGE + 4 },
+      (_, index) => `https://x.com/jack/status/${100 + index}`,
+    );
+    const message = createMessage({ content: links.join(' ') });
+    const fetchTweet = vi.fn(async () => null);
+    await handleXEmbedMessage(createContext(), message, { fetchTweet });
+    expect(fetchTweet).toHaveBeenCalledTimes(MAX_FETCH_ATTEMPTS_PER_MESSAGE);
+    expect(message.reply).not.toHaveBeenCalled();
+  });
+
+  it('試行回数の上限は X と oEmbed の合算で効く', async () => {
+    const xLinks = Array.from(
+      { length: MAX_FETCH_ATTEMPTS_PER_MESSAGE },
+      (_, index) => `https://x.com/jack/status/${200 + index}`,
+    );
+    const message = createMessage({
+      content: [...xLinks, 'https://youtu.be/dQw4w9WgXcQ'].join(' '),
+    });
+    const fetchOEmbed = vi.fn(async () => null);
+    await handleXEmbedMessage(createContext(), message, {
+      fetchTweet: vi.fn(async () => null),
+      fetchOEmbed,
+    });
+    // X の失敗で試行枠を使い切るため、後続の oEmbed は取得を試みない
+    expect(fetchOEmbed).not.toHaveBeenCalled();
+    expect(message.reply).not.toHaveBeenCalled();
+  });
+
+  it('reply が失敗した場合は元投稿の埋め込みを抑制しない', async () => {
+    const failingReply = vi.fn(async () => {
+      throw new Error('reply failed');
+    });
+
+    const xMessage = createMessage({ reply: failingReply });
+    await handleXEmbedMessage(createContext(), xMessage, {
+      fetchTweet: vi.fn(async () => tweet),
+    });
+    expect(xMessage.suppressEmbeds).not.toHaveBeenCalled();
+
+    const oembedMessage = createMessage({
+      content: '見て https://youtu.be/dQw4w9WgXcQ',
+      reply: failingReply,
+    });
+    await handleXEmbedMessage(createContext(), oembedMessage, {
+      fetchTweet: vi.fn(async () => tweet),
+      fetchOEmbed: vi.fn(async (): Promise<OEmbedData> => ({
+        provider: 'youtube',
+        url: 'https://youtu.be/dQw4w9WgXcQ',
+        title: '動画',
+        authorName: null,
+        authorUrl: null,
+        thumbnailUrl: null,
+        providerName: 'YouTube',
+      })),
+    });
+    expect(oembedMessage.suppressEmbeds).not.toHaveBeenCalled();
+  });
+
+  it('元投稿の埋め込み抑制は reply の成功後に行う', async () => {
+    const message = createMessage();
+    await handleXEmbedMessage(createContext(), message, {
+      fetchTweet: vi.fn(async () => tweet),
+    });
+    expect(message.reply.mock.invocationCallOrder[0]).toBeLessThan(
+      message.suppressEmbeds.mock.invocationCallOrder[0] ?? Number.MAX_SAFE_INTEGER,
+    );
   });
 
   it('1メッセージの展開数は maxEmbedsPerMessage まで', async () => {

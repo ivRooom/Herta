@@ -14,6 +14,25 @@ describe('X Embed config', () => {
     expect(normalizeXEmbedConfig({ linkVideoWithFixupx: 'yes' }).linkVideoWithFixupx).toBe(true);
   });
 
+  it('providers は既定で全プロバイダ ON、欠けたキーは既定値で補う', () => {
+    expect(normalizeXEmbedConfig({}).providers).toEqual({
+      youtube: true,
+      spotify: true,
+      tiktok: true,
+    });
+    expect(normalizeXEmbedConfig({ providers: { spotify: false } }).providers).toEqual({
+      youtube: true,
+      spotify: false,
+      tiktok: true,
+    });
+    expect(normalizeXEmbedConfig({ providers: 'invalid' }).providers).toEqual({
+      youtube: true,
+      spotify: true,
+      tiktok: true,
+    });
+    expect(normalizeXEmbedConfig({ providers: { youtube: 'yes' } }).providers.youtube).toBe(true);
+  });
+
   it('最大展開数を1〜3へ丸める', () => {
     expect(normalizeXEmbedConfig({ maxEmbedsPerMessage: 0 }).maxEmbedsPerMessage).toBe(1);
     expect(normalizeXEmbedConfig({ maxEmbedsPerMessage: 99 }).maxEmbedsPerMessage).toBe(3);

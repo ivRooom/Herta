@@ -18,7 +18,9 @@ export const MAX_TOTAL_EMBED_TEXT_LENGTH = 6000;
 
 /** Discord Embed のプレーン表現 (discord.js の EmbedBuilder と同じ形) */
 export interface DiscordEmbedPayload {
-  author: { name: string; url: string; icon_url?: string };
+  /** oEmbed 展開 (Spotify 等) では著者が取得できない場合があるため任意 */
+  author?: { name: string; url: string; icon_url?: string };
+  title?: string;
   description?: string;
   url: string;
   color: number;
@@ -130,7 +132,8 @@ export function totalEmbedTextLength(embeds: DiscordEmbedPayload[]): number {
   return embeds.reduce(
     (sum, embed) =>
       sum +
-      embed.author.name.length +
+      (embed.author?.name.length ?? 0) +
+      (embed.title?.length ?? 0) +
       (embed.description?.length ?? 0) +
       embed.footer.text.length +
       fieldsTextLength(embed.fields ?? []),
