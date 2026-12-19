@@ -1,13 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_TOTAL_EMBED_TEXT_LENGTH,
   buildDeleteButtonRow,
   buildFooterText,
   buildTweetEmbeds,
+  buildVideoPlaybackContent,
+  buildXEmbedButtonRow,
   canDeleteExpansion,
+  describeMediaTypes,
   formatCount,
   parseDeleteButtonCustomId,
+  parseXEmbedButtonCustomId,
+  totalEmbedTextLength,
 } from './embed.js';
-import type { TweetData } from './service.js';
+import type { TweetData, TweetMedia } from './service.js';
 
 const baseTweet: TweetData = {
   id: '20',
@@ -21,9 +27,16 @@ const baseTweet: TweetData = {
   replies: 19256,
   views: null,
   createdAtEpochSeconds: 1142974214,
+  language: 'en',
   media: [],
+  quote: null,
   source: 'fxtwitter',
 };
+
+function photoMedia(index: number): TweetMedia {
+  const url = `https://pbs.twimg.com/media/${index}.jpg`;
+  return { type: 'photo', imageUrl: url, fileUrl: url, fileSizeBytes: null, renditions: [] };
+}
 
 describe('formatCount', () => {
   it('1000未満はそのまま、以上はK/Mへ丸める', () => {
@@ -57,10 +70,7 @@ describe('buildTweetEmbeds', () => {
   });
 
   it('複数画像は同一URLの複数Embedに分け、最大4枚まで', () => {
-    const media = Array.from({ length: 6 }, (_, index) => ({
-      type: 'photo' as const,
-      imageUrl: `https://pbs.twimg.com/media/${index}.jpg`,
-    }));
+    const media = Array.from({ length: 6 }, (_, index) => photoMedia(index));
     const embeds = buildTweetEmbeds({ ...baseTweet, media });
     expect(embeds).toHaveLength(4);
     expect(embeds.every((embed) => embed.url === baseTweet.url)).toBe(true);
@@ -76,6 +86,139 @@ describe('buildTweetEmbeds', () => {
     const embeds = buildTweetEmbeds({ ...baseTweet, text: 'a'.repeat(5000) });
     expect(embeds[0]?.description).toHaveLength(4096);
     expect(embeds[0]?.description?.endsWith('…')).toBe(true);
+  });
+
+  it('メディアがある場合は Media count/type フィールドを先頭Embedだけに付ける', () => {
+    const video: TweetMedia = {
+      type: 'video',
+      imageUrl: 'https://pbs.twimg.com/media/thumb.jpg',
+      fileUrl: 'https://video.twimg.com/example.mp4',
+      fileSizeBytes: 1000,
+      renditions: [],
+    };
+    const embeds = buildTweetEmbeds({ ...baseTweet, media: [photoMedia(0), photoMedia(1), video] });
+    expect(embeds[0]?.fields).toEqual([
+      { name: 'Media count', value: '3', inline: true },
+      { name: 'Media type', value: 'Image x2, Video x1', inline: true },
+    ]);
+    expect(embeds[1]?.fields).toBeUndefined();
+    expect(embeds[2]?.fields).toBeUndefined();
+  });
+
+  it('長文・引用・複数画像でも Embed 配列全体で合計6000文字に収まる', () => {
+    const media = Array.from({ length: 4 }, (_, index) => photoMedia(index));
+    const embeds = buildTweetEmbeds({
+      ...baseTweet,
+      text: 'a'.repeat(5000),
+      media,
+      quote: {
+        text: 'q'.repeat(2000),
+        authorName: 'Some One',
+        authorScreenName: 'someone',
+        url: 'https://x.com/someone/status/30',
+        media: [],
+      },
+    });
+    expect(embeds).toHaveLength(4);
+    expect(totalEmbedTextLength(embeds)).toBeLessThanOrEqual(MAX_TOTAL_EMBED_TEXT_LENGTH);
+    // 本文は先頭 Embed のみに載り、2枚目以降はテキストを持たない
+    expect(embeds[0]?.description).toBeDefined();
+    expect(embeds[1]?.description).toBeUndefined();
+    expect(embeds[1]?.fields).toBeUndefined();
+  });
+
+  it('引用ツイートをフィールドでネスト表示し、showQuote=false で消える', () => {
+    const quoted = {
+      ...baseTweet,
+      quote: {
+        text: 'quoted text',
+        authorName: 'Some One',
+        authorScreenName: 'someone',
+        url: 'https://x.com/someone/status/30',
+        media: [],
+      },
+    };
+    const embeds = buildTweetEmbeds(quoted);
+    expect(embeds[0]?.fields).toContainEqual({
+      name: '引用ツイート — Some One (@someone)',
+      value: 'quoted text',
+    });
+    expect(buildTweetEmbeds(quoted, { showQuote: false })[0]?.fields).toBeUndefined();
+  });
+});
+
+describe('describeMediaTypes', () => {
+  it('種別ごとに件数を数える', () => {
+    expect(describeMediaTypes([photoMedia(0)])).toBe('Image x1');
+    expect(describeMediaTypes([])).toBe('');
+  });
+});
+
+describe('動画リンク併記', () => {
+  it('動画/GIFがある場合だけ fixupx リンクを返す', () => {
+    expect(buildVideoPlaybackContent(baseTweet)).toBeNull();
+    expect(buildVideoPlaybackContent({ ...baseTweet, media: [photoMedia(0)] })).toBeNull();
+    const video: TweetMedia = {
+      type: 'video',
+      imageUrl: 'https://pbs.twimg.com/media/thumb.jpg',
+      fileUrl: 'https://video.twimg.com/example.mp4',
+      fileSizeBytes: null,
+      renditions: [],
+    };
+    expect(buildVideoPlaybackContent({ ...baseTweet, media: [video] })).toBe(
+      '🎬 https://fixupx.com/jack/status/20',
+    );
+  });
+});
+
+describe('ボタン行 (S2)', () => {
+  it('削除・翻訳に加え、メディアがある場合だけメディア添付ボタンが付く', () => {
+    const withoutMedia = buildXEmbedButtonRow({
+      originalAuthorId: '333',
+      screenName: 'jack',
+      tweetId: '20',
+      hasMedia: false,
+    });
+    expect(withoutMedia.components.map((component) => component.custom_id)).toEqual([
+      'x-embed:delete:333',
+      'x-embed:translate:333:jack:20',
+    ]);
+    const withMedia = buildXEmbedButtonRow({
+      originalAuthorId: '333',
+      screenName: 'jack',
+      tweetId: '20',
+      hasMedia: true,
+    });
+    expect(withMedia.components.map((component) => component.custom_id)).toEqual([
+      'x-embed:delete:333',
+      'x-embed:translate:333:jack:20',
+      'x-embed:media:333:jack:20',
+    ]);
+    expect(withMedia.components[1]).toMatchObject({ label: '翻訳', style: 1 });
+    expect(withMedia.components[2]).toMatchObject({
+      label: 'メディアを添付ファイルとして表示',
+      style: 2,
+    });
+  });
+
+  it('customId を解析できる (不正形式は null)', () => {
+    expect(parseXEmbedButtonCustomId('x-embed:delete:333')).toEqual({
+      action: 'delete',
+      originalAuthorId: '333',
+      screenName: null,
+      tweetId: null,
+    });
+    expect(parseXEmbedButtonCustomId('x-embed:translate:333:jack:20')).toEqual({
+      action: 'translate',
+      originalAuthorId: '333',
+      screenName: 'jack',
+      tweetId: '20',
+    });
+    expect(parseXEmbedButtonCustomId('x-embed:media:333:jack:20')?.action).toBe('media');
+    expect(parseXEmbedButtonCustomId('x-embed:translate:abc:jack:20')).toBeNull();
+    expect(parseXEmbedButtonCustomId('x-embed:translate:333:bad name:20')).toBeNull();
+    expect(parseXEmbedButtonCustomId('x-embed:translate:333:jack')).toBeNull();
+    expect(parseXEmbedButtonCustomId('giveaway:entry:1')).toBeNull();
   });
 });
 

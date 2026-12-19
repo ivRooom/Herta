@@ -2,21 +2,35 @@ import { definePlugin } from '@herta/plugin-sdk';
 import type { PluginEventHandler, PluginRuntimeContext } from '@herta/plugin-sdk';
 import { isChannelAllowed, normalizeXEmbedConfig, type XEmbedConfig } from './config.js';
 import {
-  buildDeleteButtonRow,
   buildTweetEmbeds,
+  buildVideoPlaybackContent,
+  buildXEmbedButtonRow,
   canDeleteExpansion,
-  parseDeleteButtonCustomId,
+  parseXEmbedButtonCustomId,
   type DiscordActionRowPayload,
   type DiscordEmbedPayload,
+  type ParsedXEmbedButtonCustomId,
 } from './embed.js';
 import { extractTweetRefs, type TweetRef } from './extract.js';
 import { xEmbedManifest } from './manifest.js';
-import { fetchTweet, type TweetData } from './service.js';
+import { downloadMediaFile, type DownloadMediaResult } from './media.js';
+import { fetchTweet, type TweetData, type TweetMedia } from './service.js';
+import { isJapaneseLanguage, translateText, type TranslateResult } from './translate.js';
 
 const EPHEMERAL_FLAG = 64;
 const MANAGE_MESSAGES_PERMISSION = 8192n;
+/** 翻訳・メディア添付ボタンの連打抑止 (ユーザ単位) */
+export const BUTTON_COOLDOWN_MS = 5000;
+const MAX_TRANSLATION_MESSAGE_LENGTH = 1900;
+const MAX_MEDIA_FILES_PER_POST = 4;
+
+interface XEmbedFilePayload {
+  attachment: Uint8Array;
+  name: string;
+}
 
 interface XEmbedReplyOptions {
+  content?: string;
   embeds: DiscordEmbedPayload[];
   components?: DiscordActionRowPayload[];
   allowedMentions: { parse: [] };
@@ -33,6 +47,13 @@ interface XEmbedMessage {
   reply(options: XEmbedReplyOptions): Promise<unknown>;
 }
 
+interface XEmbedInteractionReplyOptions {
+  content?: string;
+  files?: XEmbedFilePayload[];
+  flags?: number;
+  allowedMentions: { parse: [] };
+}
+
 interface XEmbedComponentInteraction {
   guildId: string | null;
   customId?: string;
@@ -41,17 +62,21 @@ interface XEmbedComponentInteraction {
   member?: { permissions?: { has(permission: bigint): boolean } | null } | null;
   message: { delete(): Promise<unknown> };
   isButton?(): boolean;
-  reply(options: {
-    content: string;
-    flags?: number;
-    allowedMentions: { parse: [] };
-  }): Promise<unknown>;
+  /** discord.js の Interaction の応答状態 (defer 済みかどうかで後続の応答方法が変わる) */
+  deferred?: boolean;
+  replied?: boolean;
+  reply(options: XEmbedInteractionReplyOptions): Promise<unknown>;
+  deferReply?(options?: { flags?: number }): Promise<unknown>;
+  followUp?(options: XEmbedInteractionReplyOptions): Promise<unknown>;
 }
 
 type XEmbedRuntimeContext = PluginRuntimeContext<XEmbedConfig, unknown, unknown>;
 
 export interface XEmbedDependencies {
   fetchTweet?: (ref: TweetRef) => Promise<TweetData | null>;
+  translateText?: (text: string) => Promise<TranslateResult | null>;
+  downloadMedia?: (media: TweetMedia, tweetId: string) => Promise<DownloadMediaResult>;
+  now?: () => number;
 }
 
 export const xEmbedPlugin = definePlugin<XEmbedConfig, unknown, unknown>({
@@ -121,10 +146,19 @@ export async function handleXEmbedMessage(
       }
     }
 
+    const videoContent = config.linkVideoWithFixupx ? buildVideoPlaybackContent(tweet) : null;
     try {
       await message.reply({
-        embeds: buildTweetEmbeds(tweet),
-        components: [buildDeleteButtonRow(message.author.id)],
+        ...(videoContent ? { content: videoContent } : {}),
+        embeds: buildTweetEmbeds(tweet, { showQuote: config.showQuotedTweet }),
+        components: [
+          buildXEmbedButtonRow({
+            originalAuthorId: message.author.id,
+            screenName: tweet.authorScreenName,
+            tweetId: tweet.id,
+            hasMedia: tweet.media.length > 0,
+          }),
+        ],
         allowedMentions: { parse: [] },
       });
     } catch (error) {
@@ -144,10 +178,11 @@ export async function handleXEmbedMessage(
 export async function handleXEmbedComponent(
   context: XEmbedRuntimeContext,
   interaction: XEmbedComponentInteraction | undefined,
+  dependencies: XEmbedDependencies = {},
 ): Promise<void> {
   if (!interaction?.isButton?.() || !interaction.customId) return;
-  const originalAuthorId = parseDeleteButtonCustomId(interaction.customId);
-  if (!originalAuthorId) return;
+  const parsed = parseXEmbedButtonCustomId(interaction.customId);
+  if (!parsed) return;
   if (!interaction.guildId || interaction.guildId !== context.guildId) return;
 
   const config = normalizeXEmbedConfig(context.config);
@@ -156,17 +191,23 @@ export async function handleXEmbedComponent(
     return;
   }
 
-  const canManageMessages =
-    interaction.memberPermissions?.has(MANAGE_MESSAGES_PERMISSION) ??
-    interaction.member?.permissions?.has(MANAGE_MESSAGES_PERMISSION) ??
-    false;
-  if (
-    !canDeleteExpansion({
-      requesterId: interaction.user.id,
-      originalAuthorId,
-      canManageMessages,
-    })
-  ) {
+  if (parsed.action === 'delete') {
+    await handleDeleteButton(context, interaction, parsed);
+    return;
+  }
+  if (parsed.action === 'translate') {
+    await handleTranslateButton(context, interaction, parsed, dependencies);
+    return;
+  }
+  await handleMediaButton(context, interaction, parsed, dependencies);
+}
+
+async function handleDeleteButton(
+  context: XEmbedRuntimeContext,
+  interaction: XEmbedComponentInteraction,
+  parsed: ParsedXEmbedButtonCustomId,
+): Promise<void> {
+  if (!canActOnExpansion(interaction, parsed.originalAuthorId)) {
     await replyEphemeral(
       interaction,
       'この展開を削除できるのは投稿者本人かメッセージ管理権限者だけです。',
@@ -182,12 +223,208 @@ export async function handleXEmbedComponent(
   }
 }
 
+async function handleTranslateButton(
+  context: XEmbedRuntimeContext,
+  interaction: XEmbedComponentInteraction,
+  parsed: ParsedXEmbedButtonCustomId,
+  dependencies: XEmbedDependencies,
+): Promise<void> {
+  // 翻訳は誰でも押せる。ただし連打抑止のためユーザ単位のクールダウンを入れる
+  if (!consumeButtonCooldown(`translate:${context.guildId}:${interaction.user.id}`, dependencies)) {
+    await replyEphemeral(interaction, '翻訳ボタンは少し時間を空けてから押してください。');
+    return;
+  }
+
+  // 再取得と翻訳は数秒かかり得るため、ネットワーク処理の前に ephemeral で応答を保留する
+  // (Discord は初回応答が3秒を超えるとインタラクショントークンを無効化する)
+  await deferInteraction(interaction, { flags: EPHEMERAL_FLAG });
+
+  const tweet = await refetchTweet(parsed, dependencies);
+  if (!tweet) {
+    await replyEphemeral(interaction, 'ツイートを取得できなかったため翻訳できませんでした。');
+    return;
+  }
+  if (isJapaneseLanguage(tweet.language)) {
+    await replyEphemeral(interaction, 'このツイートは日本語です。');
+    return;
+  }
+
+  const translate = dependencies.translateText ?? ((text: string) => translateText(text));
+  const result = await translate(tweet.text).catch(() => null);
+  if (!result) {
+    await replyEphemeral(interaction, '翻訳に失敗しました。時間をおいて再度お試しください。');
+    return;
+  }
+  if (isJapaneseLanguage(result.detectedLanguage)) {
+    await replyEphemeral(interaction, 'このツイートは日本語です。');
+    return;
+  }
+  await replyEphemeral(interaction, truncateForMessage(`🌐 日本語訳:\n${result.translatedText}`));
+}
+
+async function handleMediaButton(
+  context: XEmbedRuntimeContext,
+  interaction: XEmbedComponentInteraction,
+  parsed: ParsedXEmbedButtonCustomId,
+  dependencies: XEmbedDependencies,
+): Promise<void> {
+  // 権限モデルは削除ボタンに倣う (元投稿者本人かメッセージ管理権限者)
+  if (!canActOnExpansion(interaction, parsed.originalAuthorId)) {
+    await replyEphemeral(
+      interaction,
+      'メディアを表示できるのは投稿者本人かメッセージ管理権限者だけです。',
+    );
+    return;
+  }
+  if (!consumeButtonCooldown(`media:${context.guildId}:${interaction.user.id}`, dependencies)) {
+    await replyEphemeral(interaction, 'メディア添付ボタンは少し時間を空けてから押してください。');
+    return;
+  }
+
+  // 再取得とダウンロードは数秒かかり得るため、ネットワーク処理の前に応答を保留する
+  await deferInteraction(interaction);
+
+  const tweet = await refetchTweet(parsed, dependencies);
+  if (!tweet) {
+    await replyEphemeral(interaction, 'ツイートを取得できなかったためメディアを表示できません。');
+    return;
+  }
+  if (tweet.media.length === 0) {
+    await replyEphemeral(interaction, 'このツイートにメディアはありません。');
+    return;
+  }
+
+  const download =
+    dependencies.downloadMedia ??
+    ((media: TweetMedia, tweetId: string) => downloadMediaFile(media, tweetId));
+  const files: XEmbedFilePayload[] = [];
+  let tooLargeCount = 0;
+  for (const media of tweet.media.slice(0, MAX_MEDIA_FILES_PER_POST)) {
+    const result = await download(media, tweet.id).catch((): DownloadMediaResult => ({
+      status: 'unavailable',
+    }));
+    if (result.status === 'ok') {
+      // discord.js のファイル解決は Buffer を要求する (素の Uint8Array は弾かれる) ため境界で変換する
+      files.push({ attachment: Buffer.from(result.file.attachment), name: result.file.name });
+    } else if (result.status === 'too-large') {
+      tooLargeCount += 1;
+    }
+  }
+
+  if (files.length === 0) {
+    await replyEphemeral(
+      interaction,
+      tooLargeCount > 0
+        ? 'メディアが添付上限 (25MB) を超えているため表示できませんでした。'
+        : 'メディアの取得に失敗しました。時間をおいて再度お試しください。',
+    );
+    return;
+  }
+
+  const note =
+    tooLargeCount > 0
+      ? `📎 メディアを添付ファイルで表示します（一部は添付上限を超えたため省略）`
+      : '📎 メディアを添付ファイルで表示します';
+  try {
+    // 冒頭で defer 済みのため followUp で投稿する (defer が無い環境では reply にフォールバック)
+    if (interaction.followUp && (interaction.deferred || interaction.deferReply)) {
+      await interaction.followUp({ content: note, files, allowedMentions: { parse: [] } });
+    } else {
+      await interaction.reply({ content: note, files, allowedMentions: { parse: [] } });
+    }
+  } catch (error) {
+    context.logger.warn(
+      { err: error, guildId: context.guildId },
+      'X Embedのメディア添付に失敗しました',
+    );
+    await replyEphemeral(interaction, 'メディアの表示に失敗しました。').catch(() => undefined);
+  }
+}
+
+function canActOnExpansion(
+  interaction: XEmbedComponentInteraction,
+  originalAuthorId: string,
+): boolean {
+  const canManageMessages =
+    interaction.memberPermissions?.has(MANAGE_MESSAGES_PERMISSION) ??
+    interaction.member?.permissions?.has(MANAGE_MESSAGES_PERMISSION) ??
+    false;
+  return canDeleteExpansion({
+    requesterId: interaction.user.id,
+    originalAuthorId,
+    canManageMessages,
+  });
+}
+
+async function refetchTweet(
+  parsed: ParsedXEmbedButtonCustomId,
+  dependencies: XEmbedDependencies,
+): Promise<TweetData | null> {
+  if (!parsed.tweetId || !parsed.screenName) return null;
+  const ref: TweetRef = {
+    tweetId: parsed.tweetId,
+    screenName: parsed.screenName,
+    url: `https://x.com/${parsed.screenName}/status/${parsed.tweetId}`,
+  };
+  const fetchTweetFn = dependencies.fetchTweet ?? ((r: TweetRef) => fetchTweet(r));
+  return fetchTweetFn(ref).catch(() => null);
+}
+
+const buttonCooldowns = new Map<string, number>();
+
+/** クールダウン中なら false。消費したら true (テストからは now 注入で制御する) */
+export function consumeButtonCooldown(key: string, dependencies: XEmbedDependencies = {}): boolean {
+  const now = (dependencies.now ?? Date.now)();
+  const last = buttonCooldowns.get(key);
+  if (last !== undefined && now - last < BUTTON_COOLDOWN_MS) return false;
+  buttonCooldowns.set(key, now);
+  // 肥大化防止に古いエントリを間引く
+  if (buttonCooldowns.size > 1000) {
+    for (const [entryKey, entryAt] of buttonCooldowns) {
+      if (now - entryAt >= BUTTON_COOLDOWN_MS) buttonCooldowns.delete(entryKey);
+    }
+  }
+  return true;
+}
+
+export function resetButtonCooldowns(): void {
+  buttonCooldowns.clear();
+}
+
+function truncateForMessage(content: string): string {
+  if (content.length <= MAX_TRANSLATION_MESSAGE_LENGTH) return content;
+  return `${content.slice(0, MAX_TRANSLATION_MESSAGE_LENGTH - 1)}…`;
+}
+
+/** ネットワーク処理の前にインタラクションへ応答を保留する。失敗しても処理は続行する。 */
+async function deferInteraction(
+  interaction: XEmbedComponentInteraction,
+  options?: { flags?: number },
+): Promise<void> {
+  if (!interaction.deferReply) return;
+  try {
+    await interaction.deferReply(options ?? {});
+  } catch {
+    // defer 失敗時は後段の応答に委ねる
+  }
+}
+
 async function replyEphemeral(
   interaction: XEmbedComponentInteraction,
   content: string,
 ): Promise<void> {
+  const options: XEmbedInteractionReplyOptions = {
+    content,
+    flags: EPHEMERAL_FLAG,
+    allowedMentions: { parse: [] },
+  };
   try {
-    await interaction.reply({ content, flags: EPHEMERAL_FLAG, allowedMentions: { parse: [] } });
+    // defer/reply 済みのインタラクションでは reply() が弾かれるため followUp で届ける
+    if ((interaction.deferred || interaction.replied) && interaction.followUp) {
+      await interaction.followUp(options);
+    } else {
+      await interaction.reply(options);
+    }
   } catch {
     // 応答失敗は握りつぶす (Bot側の共通ハンドラが後段で処理する)
   }

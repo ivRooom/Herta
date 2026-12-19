@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
+import { buildVideoPlaybackUrl } from './embed.js';
 import type { TweetRef } from './extract.js';
-import { fetchTweet, normalizeFxTweet, normalizeVxTweet, type FetchLike } from './service.js';
+import {
+  fetchTweet,
+  isLikelyVideoFileUrl,
+  normalizeFxTweet,
+  normalizeVxTweet,
+  type FetchLike,
+} from './service.js';
 
 const ref: TweetRef = {
   tweetId: '20',
@@ -116,13 +123,25 @@ describe('normalizeFxTweet', () => {
       url: 'https://x.com/NASAMoonBase/status/2133702699040350586',
     });
     expect(tweet?.media).toEqual([
-      { type: 'photo', imageUrl: 'https://pbs.twimg.com/media/HZxp32JWYAA6LNu.jpg?name=orig' },
-      { type: 'photo', imageUrl: 'https://pbs.twimg.com/media/HZxqc_NXoAA_LnI.jpg?name=orig' },
+      {
+        type: 'photo',
+        imageUrl: 'https://pbs.twimg.com/media/HZxp32JWYAA6LNu.jpg?name=orig',
+        fileUrl: 'https://pbs.twimg.com/media/HZxp32JWYAA6LNu.jpg?name=orig',
+        fileSizeBytes: null,
+        renditions: [],
+      },
+      {
+        type: 'photo',
+        imageUrl: 'https://pbs.twimg.com/media/HZxqc_NXoAA_LnI.jpg?name=orig',
+        fileUrl: 'https://pbs.twimg.com/media/HZxqc_NXoAA_LnI.jpg?name=orig',
+        fileSizeBytes: null,
+        renditions: [],
+      },
     ]);
     expect(tweet?.views).toBe(162378);
   });
 
-  it('動画はサムネイルを画像として使う', () => {
+  it('動画はサムネイルを画像として使い、実ファイルURLと候補を保持する', () => {
     const payload = {
       code: 200,
       status: {
@@ -133,14 +152,62 @@ describe('normalizeFxTweet', () => {
               type: 'video',
               url: 'https://video.twimg.com/example.mp4',
               thumbnail_url: 'https://pbs.twimg.com/media/thumb.jpg',
+              filesize: 30_000_000,
+              formats: [
+                { container: 'mp4', url: 'https://video.twimg.com/low.mp4', size: 5_000_000 },
+                { container: 'm3u8', url: 'https://video.twimg.com/pl.m3u8', size: 100 },
+              ],
             },
           ],
         },
       },
     };
     expect(normalizeFxTweet(payload, ref)?.media).toEqual([
-      { type: 'video', imageUrl: 'https://pbs.twimg.com/media/thumb.jpg' },
+      {
+        type: 'video',
+        imageUrl: 'https://pbs.twimg.com/media/thumb.jpg',
+        fileUrl: 'https://video.twimg.com/example.mp4',
+        fileSizeBytes: 30_000_000,
+        renditions: [{ url: 'https://video.twimg.com/low.mp4', sizeBytes: 5_000_000 }],
+      },
     ]);
+  });
+
+  it('言語コードを取り出す', () => {
+    const payload = {
+      code: 200,
+      status: { ...fxTextPayload.status, lang: 'en' },
+    };
+    expect(normalizeFxTweet(payload, ref)?.language).toBe('en');
+    expect(normalizeFxTweet(fxTextPayload, ref)?.language).toBeNull();
+  });
+
+  it('引用ツイートを正規化する (tombstone は null)', () => {
+    const payload = {
+      code: 200,
+      status: {
+        ...fxTextPayload.status,
+        quote: {
+          id: '30',
+          url: 'https://x.com/someone/status/30',
+          text: 'quoted text',
+          author: { name: 'Some One', screen_name: 'someone' },
+          media: {},
+        },
+      },
+    };
+    expect(normalizeFxTweet(payload, ref)?.quote).toEqual({
+      text: 'quoted text',
+      authorName: 'Some One',
+      authorScreenName: 'someone',
+      url: 'https://x.com/someone/status/30',
+      media: [],
+    });
+    const tombstone = {
+      code: 200,
+      status: { ...fxTextPayload.status, quote: { type: 'tombstone' } },
+    };
+    expect(normalizeFxTweet(tombstone, ref)?.quote).toBeNull();
   });
 
   it('code が 200 でない場合は null', () => {
@@ -170,8 +237,36 @@ describe('normalizeVxTweet', () => {
       source: 'vxtwitter',
     });
     expect(tweet?.media).toEqual([
-      { type: 'photo', imageUrl: 'https://pbs.twimg.com/media/A7EiDWcCYAAZT1D.jpg' },
+      {
+        type: 'photo',
+        imageUrl: 'https://pbs.twimg.com/media/A7EiDWcCYAAZT1D.jpg',
+        fileUrl: 'https://pbs.twimg.com/media/A7EiDWcCYAAZT1D.jpg',
+        fileSizeBytes: null,
+        renditions: [],
+      },
     ]);
+  });
+
+  it('Vxの引用 (qrt) を正規化する', () => {
+    const payload = {
+      ...vxPhotoPayload,
+      qrt: {
+        tweetID: '30',
+        text: 'quoted via vx',
+        user_name: 'Some One',
+        user_screen_name: 'someone',
+        media_extended: [],
+      },
+      qrtURL: 'https://x.com/someone/status/30',
+    };
+    const tweet = normalizeVxTweet(payload, ref);
+    expect(tweet?.quote).toEqual({
+      text: 'quoted via vx',
+      authorName: 'Some One',
+      authorScreenName: 'someone',
+      url: 'https://x.com/someone/status/30',
+      media: [],
+    });
   });
 
   it('tweetIDが無い場合は null', () => {
@@ -220,5 +315,81 @@ describe('fetchTweet', () => {
       throw new Error('network down');
     });
     await expect(fetchTweet(ref, { fetchFn })).resolves.toBeNull();
+  });
+});
+
+describe('isLikelyVideoFileUrl', () => {
+  it('video.twimg.com のURLを通す', () => {
+    expect(
+      isLikelyVideoFileUrl('https://video.twimg.com/ext_tw_video/123/pu/vid/1280x720/example.mp4'),
+    ).toBe(true);
+  });
+
+  it('video.twimg.com のサブドメインを通す', () => {
+    expect(isLikelyVideoFileUrl('https://cdn.video.twimg.com/example.mp4')).toBe(true);
+  });
+
+  it('video.twimg.com を接尾辞に持つ別ホストを弾く', () => {
+    expect(isLikelyVideoFileUrl('https://video.twimg.com.evil.example/x.mp4')).toBe(false);
+  });
+
+  it('パスに video.twimg.com を含む別ホストを弾く', () => {
+    expect(isLikelyVideoFileUrl('https://evil.example/video.twimg.com/x.mp4')).toBe(false);
+  });
+
+  it('クエリに video.twimg.com を含む別ホストを弾く', () => {
+    expect(isLikelyVideoFileUrl('https://evil.example/?video.twimg.com')).toBe(false);
+  });
+
+  it('twimg.com でも video 以外のホストは弾く', () => {
+    expect(isLikelyVideoFileUrl('https://pbs.twimg.com/media/example.jpg')).toBe(false);
+  });
+
+  it('URLとして解釈できない文字列は弾く (fail-closed)', () => {
+    expect(isLikelyVideoFileUrl('video.twimg.com/x.mp4')).toBe(false);
+    expect(isLikelyVideoFileUrl('')).toBe(false);
+  });
+
+  it('Vx正規化でも悪性ホストの動画URLは fileUrl に採用しない', () => {
+    const payload = {
+      ...vxPhotoPayload,
+      media_extended: [
+        {
+          type: 'video',
+          url: 'https://video.twimg.com.evil.example/x.mp4',
+          thumbnail_url: 'https://pbs.twimg.com/media/thumb.jpg',
+        },
+      ],
+    };
+    const tweet = normalizeVxTweet(payload, {
+      tweetId: '266031293945503744',
+      screenName: 'BarackObama',
+      url: 'https://x.com/BarackObama/status/266031293945503744',
+    });
+    expect(tweet?.media[0]?.type).toBe('video');
+    expect(tweet?.media[0]?.fileUrl).toBeNull();
+  });
+
+  it("Vx の type:'gif' も GIF として正規化し、再生URLが組み立てられる", () => {
+    const payload = {
+      ...vxPhotoPayload,
+      media_extended: [
+        {
+          type: 'gif',
+          url: 'https://video.twimg.com/tweet_video/example.mp4',
+          thumbnail_url: 'https://pbs.twimg.com/media/thumb.jpg',
+        },
+      ],
+    };
+    const tweet = normalizeVxTweet(payload, {
+      tweetId: '266031293945503744',
+      screenName: 'BarackObama',
+      url: 'https://x.com/BarackObama/status/266031293945503744',
+    });
+    expect(tweet?.media[0]?.type).toBe('gif');
+    expect(tweet?.media[0]?.fileUrl).toBe('https://video.twimg.com/tweet_video/example.mp4');
+    expect(tweet && buildVideoPlaybackUrl(tweet)).toBe(
+      'https://fixupx.com/BarackObama/status/266031293945503744',
+    );
   });
 });

@@ -1,11 +1,20 @@
-import type { TweetData } from './service.js';
+import type { TweetData, TweetMedia } from './service.js';
 
 export const X_EMBED_COLOR = 0x000000;
 export const DELETE_BUTTON_CUSTOM_ID_PREFIX = 'x-embed:delete:';
+export const TRANSLATE_BUTTON_CUSTOM_ID_PREFIX = 'x-embed:translate:';
+export const MEDIA_BUTTON_CUSTOM_ID_PREFIX = 'x-embed:media:';
 export const MAX_EMBED_IMAGES = 4;
 
 const MAX_DESCRIPTION_LENGTH = 4096;
 const MAX_AUTHOR_NAME_LENGTH = 256;
+const MAX_FIELD_NAME_LENGTH = 256;
+const MAX_FIELD_VALUE_LENGTH = 1024;
+/**
+ * Discord の Embed 合計文字数上限 (全 Embed の author/description/footer/fields の合計)。
+ * 個別フィールドの切り詰めだけでは複数 Embed 合算で超過し得るため、配列全体で予算管理する。
+ */
+export const MAX_TOTAL_EMBED_TEXT_LENGTH = 6000;
 
 /** Discord Embed のプレーン表現 (discord.js の EmbedBuilder と同じ形) */
 export interface DiscordEmbedPayload {
@@ -14,18 +23,31 @@ export interface DiscordEmbedPayload {
   url: string;
   color: number;
   image?: { url: string };
+  fields?: DiscordEmbedField[];
   footer: { text: string };
   timestamp?: string;
+}
+
+export interface DiscordEmbedField {
+  name: string;
+  value: string;
+  inline?: boolean;
 }
 
 export interface DiscordActionRowPayload {
   type: 1;
   components: Array<{
     type: 2;
-    style: 4;
+    /** Discord ButtonStyle: 1=Primary / 2=Secondary / 4=Danger */
+    style: number;
     label: string;
     custom_id: string;
   }>;
+}
+
+export interface BuildTweetEmbedsOptions {
+  /** 引用ツイートをフィールドでネスト表示するか (既定 true) */
+  showQuote?: boolean;
 }
 
 /**
@@ -33,24 +55,139 @@ export interface DiscordActionRowPayload {
  * 複数画像は「同一URLの複数Embed」で Discord のギャラリー表示にする定石に従い、
  * 最大4枚まで Embed を分ける (動画はサムネイル画像として表示する)。
  */
-export function buildTweetEmbeds(tweet: TweetData): DiscordEmbedPayload[] {
-  const base: DiscordEmbedPayload = {
+export function buildTweetEmbeds(
+  tweet: TweetData,
+  options: BuildTweetEmbedsOptions = {},
+): DiscordEmbedPayload[] {
+  const authorName = truncate(
+    `${tweet.authorName} (@${tweet.authorScreenName})`,
+    MAX_AUTHOR_NAME_LENGTH,
+  );
+  const footerText = buildFooterText(tweet);
+  const images = tweet.media.slice(0, MAX_EMBED_IMAGES);
+  const embedCount = Math.max(1, images.length);
+  // フィールド (Media情報・引用) はギャラリー表示で重複しないよう先頭の Embed にだけ付ける
+  const fields = buildTweetFields(tweet, options);
+  // 合計6000文字の予算配分: 著者・フッター (Embed ごとに重複する分も含む) と
+  // フィールドを先に確保し、フィールドだけで予算を超える場合は末尾フィールド
+  // (引用) の値から切り詰め、残りを本文 (description) に割り当てる
+  let fixedTextLength =
+    embedCount * (authorName.length + footerText.length) + fieldsTextLength(fields);
+  if (fixedTextLength > MAX_TOTAL_EMBED_TEXT_LENGTH) {
+    for (
+      let index = fields.length - 1;
+      index >= 0 && fixedTextLength > MAX_TOTAL_EMBED_TEXT_LENGTH;
+      index -= 1
+    ) {
+      const field = fields[index];
+      if (!field) continue;
+      const excess = fixedTextLength - MAX_TOTAL_EMBED_TEXT_LENGTH;
+      const newValue = truncate(field.value, Math.max(0, field.value.length - excess));
+      fixedTextLength -= field.value.length - newValue.length;
+      fields[index] = { ...field, value: newValue };
+    }
+  }
+  const descriptionBudget = Math.max(
+    0,
+    Math.min(MAX_DESCRIPTION_LENGTH, MAX_TOTAL_EMBED_TEXT_LENGTH - fixedTextLength),
+  );
+  const description = truncate(tweet.text, descriptionBudget);
+  const first: DiscordEmbedPayload = {
     author: {
-      name: truncate(`${tweet.authorName} (@${tweet.authorScreenName})`, MAX_AUTHOR_NAME_LENGTH),
+      name: authorName,
       url: tweet.url,
       ...(tweet.authorAvatarUrl ? { icon_url: tweet.authorAvatarUrl } : {}),
     },
-    description: truncate(tweet.text, MAX_DESCRIPTION_LENGTH),
+    ...(description ? { description } : {}),
     url: tweet.url,
     color: X_EMBED_COLOR,
-    footer: { text: buildFooterText(tweet) },
+    footer: { text: footerText },
     ...(tweet.createdAtEpochSeconds !== null
       ? { timestamp: new Date(tweet.createdAtEpochSeconds * 1000).toISOString() }
       : {}),
+    ...(fields.length > 0 ? { fields } : {}),
   };
-  const images = tweet.media.slice(0, MAX_EMBED_IMAGES);
-  if (images.length === 0) return [base];
-  return images.map((media) => ({ ...base, image: { url: media.imageUrl } }));
+  if (images.length === 0) return [first];
+  // 2枚目以降は本文・フィールドを持たせない (同一URLでギャラリー表示になる)
+  return images.map((media, index) => ({
+    ...(index === 0 ? first : baseWithoutText(first)),
+    image: { url: media.imageUrl },
+  }));
+}
+
+/** ギャラリー2枚目以降用に、本文とフィールドを除いた Embed を返す */
+function baseWithoutText(embed: DiscordEmbedPayload): DiscordEmbedPayload {
+  const { description: _description, fields: _fields, ...rest } = embed;
+  return rest;
+}
+
+function fieldsTextLength(fields: DiscordEmbedField[]): number {
+  return fields.reduce((sum, field) => sum + field.name.length + field.value.length, 0);
+}
+
+/** Embed 配列のテキスト総量 (Discord の合計6000文字上限の対象) */
+export function totalEmbedTextLength(embeds: DiscordEmbedPayload[]): number {
+  return embeds.reduce(
+    (sum, embed) =>
+      sum +
+      embed.author.name.length +
+      (embed.description?.length ?? 0) +
+      embed.footer.text.length +
+      fieldsTextLength(embed.fields ?? []),
+    0,
+  );
+}
+
+/** Media count/type と引用ツイートのフィールドを組み立てる。 */
+export function buildTweetFields(
+  tweet: TweetData,
+  options: BuildTweetEmbedsOptions = {},
+): DiscordEmbedField[] {
+  const fields: DiscordEmbedField[] = [];
+  if (tweet.media.length > 0) {
+    fields.push(
+      { name: 'Media count', value: String(tweet.media.length), inline: true },
+      { name: 'Media type', value: describeMediaTypes(tweet.media), inline: true },
+    );
+  }
+  if (tweet.quote && options.showQuote !== false) {
+    fields.push({
+      name: truncate(
+        `引用ツイート — ${tweet.quote.authorName} (@${tweet.quote.authorScreenName})`,
+        MAX_FIELD_NAME_LENGTH,
+      ),
+      value: truncate(tweet.quote.text, MAX_FIELD_VALUE_LENGTH),
+    });
+  }
+  return fields;
+}
+
+const MEDIA_TYPE_LABEL: Record<TweetMedia['type'], string> = {
+  photo: 'Image',
+  video: 'Video',
+  gif: 'GIF',
+};
+
+/** 'Image x2, Video x1' のように種別ごとの件数を並べる (ComebackTwitterEmbed の表示に倣う) */
+export function describeMediaTypes(media: TweetMedia[]): string {
+  const counts = new Map<TweetMedia['type'], number>();
+  for (const item of media) counts.set(item.type, (counts.get(item.type) ?? 0) + 1);
+  return [...counts.entries()]
+    .map(([type, count]) => `${MEDIA_TYPE_LABEL[type]} x${count}`)
+    .join(', ');
+}
+
+/** 動画/GIF がある場合にインライン再生用 fixupx リンクを返す。無ければ null。 */
+export function buildVideoPlaybackUrl(tweet: TweetData): string | null {
+  const hasPlayable = tweet.media.some((media) => media.type === 'video' || media.type === 'gif');
+  if (!hasPlayable) return null;
+  return `https://fixupx.com/${tweet.authorScreenName}/status/${tweet.id}`;
+}
+
+/** 展開メッセージ本文に併記する動画再生リンク行。対象が無ければ null。 */
+export function buildVideoPlaybackContent(tweet: TweetData): string | null {
+  const url = buildVideoPlaybackUrl(tweet);
+  return url ? `🎬 ${url}` : null;
 }
 
 export function buildFooterText(tweet: TweetData): string {
@@ -86,6 +223,88 @@ export function buildDeleteButtonRow(originalAuthorId: string): DiscordActionRow
   };
 }
 
+export interface XEmbedButtonParams {
+  originalAuthorId: string;
+  screenName: string;
+  tweetId: string;
+  hasMedia: boolean;
+}
+
+/**
+ * 展開メッセージのボタン行。
+ * 並びは [削除 (Danger), 翻訳 (Primary), メディア添付 (Secondary, メディアがある時だけ)]。
+ * 削除を先頭に置くのは S1 からの並びを維持するため。
+ */
+export function buildXEmbedButtonRow(params: XEmbedButtonParams): DiscordActionRowPayload {
+  const components: DiscordActionRowPayload['components'] = [
+    {
+      type: 2,
+      style: 4,
+      label: '削除',
+      custom_id: `${DELETE_BUTTON_CUSTOM_ID_PREFIX}${params.originalAuthorId}`,
+    },
+    {
+      type: 2,
+      style: 1,
+      label: '翻訳',
+      custom_id: buildTranslateButtonCustomId(params),
+    },
+  ];
+  if (params.hasMedia) {
+    components.push({
+      type: 2,
+      style: 2,
+      label: 'メディアを添付ファイルとして表示',
+      custom_id: buildMediaButtonCustomId(params),
+    });
+  }
+  return { type: 1, components };
+}
+
+export function buildTranslateButtonCustomId(
+  params: Pick<XEmbedButtonParams, 'originalAuthorId' | 'screenName' | 'tweetId'>,
+): string {
+  return `${TRANSLATE_BUTTON_CUSTOM_ID_PREFIX}${params.originalAuthorId}:${params.screenName}:${params.tweetId}`;
+}
+
+export function buildMediaButtonCustomId(
+  params: Pick<XEmbedButtonParams, 'originalAuthorId' | 'screenName' | 'tweetId'>,
+): string {
+  return `${MEDIA_BUTTON_CUSTOM_ID_PREFIX}${params.originalAuthorId}:${params.screenName}:${params.tweetId}`;
+}
+
+export type XEmbedButtonAction = 'delete' | 'translate' | 'media';
+
+export interface ParsedXEmbedButtonCustomId {
+  action: XEmbedButtonAction;
+  originalAuthorId: string;
+  /** translate / media のときのみ (再取得に使う) */
+  screenName: string | null;
+  tweetId: string | null;
+}
+
+/** x-embed のボタン customId を解析する。形式が違えば null */
+export function parseXEmbedButtonCustomId(customId: string): ParsedXEmbedButtonCustomId | null {
+  const deleteAuthorId = parseDeleteButtonCustomId(customId);
+  if (deleteAuthorId) {
+    return { action: 'delete', originalAuthorId: deleteAuthorId, screenName: null, tweetId: null };
+  }
+  for (const [prefix, action] of [
+    [TRANSLATE_BUTTON_CUSTOM_ID_PREFIX, 'translate'],
+    [MEDIA_BUTTON_CUSTOM_ID_PREFIX, 'media'],
+  ] as const) {
+    if (!customId.startsWith(prefix)) continue;
+    const parts = customId.slice(prefix.length).split(':');
+    if (parts.length !== 3) return null;
+    const [originalAuthorId, screenName, tweetId] = parts as [string, string, string];
+    if (!/^\d{1,20}$/.test(originalAuthorId)) return null;
+    if (!/^[A-Za-z0-9_]{1,15}$/.test(screenName)) return null;
+    if (!/^\d{1,25}$/.test(tweetId)) return null;
+    return { action, originalAuthorId, screenName, tweetId };
+  }
+  return null;
+}
+
 /** customId から元投稿者のIDを取り出す。形式が違えば null */
 export function parseDeleteButtonCustomId(customId: string): string | null {
   if (!customId.startsWith(DELETE_BUTTON_CUSTOM_ID_PREFIX)) return null;
@@ -108,6 +327,7 @@ function trimDecimal(value: number): string {
 }
 
 function truncate(value: string, maxLength: number): string {
+  if (maxLength <= 0) return '';
   if (value.length <= maxLength) return value;
   return `${value.slice(0, maxLength - 1)}…`;
 }

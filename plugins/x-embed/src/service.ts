@@ -13,14 +13,41 @@ export interface TweetData {
   replies: number;
   views: number | null;
   createdAtEpochSeconds: number | null;
+  /** ISO 639-1 等の言語コード (取得できない場合は null) */
+  language: string | null;
   media: TweetMedia[];
+  /** 引用ツイート (引用が無い・取得できない場合は null) */
+  quote: TweetQuote | null;
   source: 'fxtwitter' | 'vxtwitter';
+}
+
+/** 引用ツイートの要約表現。引用の引用は辿らない (1段まで)。 */
+export interface TweetQuote {
+  text: string;
+  authorName: string;
+  authorScreenName: string;
+  url: string;
+  media: TweetMedia[];
 }
 
 export interface TweetMedia {
   type: 'photo' | 'video' | 'gif';
   /** Embedのimageへ設定できる静止画URL (動画はサムネイル) */
   imageUrl: string;
+  /**
+   * 添付ファイル再投稿に使える実ファイルのURL (写真は画像そのもの、動画/GIFはMP4)。
+   * 取得できない場合は null。
+   */
+  fileUrl: string | null;
+  /** 実ファイルのバイト数が判明している場合のサイズ (不明なら null) */
+  fileSizeBytes: number | null;
+  /** 動画/GIF の別解像度候補 (添付上限に収まるものを選ぶために使う) */
+  renditions: TweetMediaRendition[];
+}
+
+export interface TweetMediaRendition {
+  url: string;
+  sizeBytes: number | null;
 }
 
 export interface FetchResponseLike {
@@ -106,8 +133,28 @@ export function normalizeFxTweet(payload: unknown, ref: TweetRef): TweetData | n
     replies: toCount(status.replies),
     views: toNullableCount(status.views),
     createdAtEpochSeconds: toEpochSeconds(status.created_timestamp),
+    language: toText(status.lang),
     media: normalizeFxMedia(status.media),
+    quote: normalizeFxQuote(status.quote),
     source: 'fxtwitter',
+  };
+}
+
+/** FxTwitter v2 の quote は APITwitterStatus と同形 (再帰) か tombstone。表示できる形だけ通す。 */
+function normalizeFxQuote(value: unknown): TweetQuote | null {
+  if (!isRecord(value)) return null;
+  const text = toText(value.text) ?? toText(recordText(value.raw_text));
+  if (text === null) return null;
+  const author = isRecord(value.author) ? value.author : {};
+  const screenName = toText(author.screen_name);
+  const id = toIdString(value.id);
+  if (!screenName || !id) return null;
+  return {
+    text,
+    authorName: toText(author.name) ?? screenName,
+    authorScreenName: screenName,
+    url: toText(value.url) ?? `https://x.com/${screenName}/status/${id}`,
+    media: normalizeFxMedia(value.media),
   };
 }
 
@@ -129,8 +176,27 @@ export function normalizeVxTweet(payload: unknown, ref: TweetRef): TweetData | n
     replies: toCount(payload.replies),
     views: null,
     createdAtEpochSeconds: toEpochSeconds(payload.date_epoch),
+    language: toText(payload.lang),
     media: normalizeVxMedia(payload),
+    quote: normalizeVxQuote(payload),
     source: 'vxtwitter',
+  };
+}
+
+/** VxTwitter の引用は qrt (同形オブジェクト) + qrtURL で返る。表示できる形だけ通す。 */
+function normalizeVxQuote(payload: Record<string, unknown>): TweetQuote | null {
+  const qrt = isRecord(payload.qrt) ? payload.qrt : null;
+  if (!qrt) return null;
+  const text = toText(qrt.text);
+  const screenName = toText(qrt.user_screen_name);
+  const id = toIdString(qrt.tweetID);
+  if (text === null || !screenName || !id) return null;
+  return {
+    text,
+    authorName: toText(qrt.user_name) ?? screenName,
+    authorScreenName: screenName,
+    url: toText(payload.qrtURL) ?? `https://x.com/${screenName}/status/${id}`,
+    media: normalizeVxMedia(qrt),
   };
 }
 
@@ -149,7 +215,32 @@ function normalizeFxMedia(media: unknown): TweetMedia[] {
     // 動画/GIFはmp4 URLをimageへ入れられないためサムネイルを使う。無い場合は表示しない
     const imageUrl = type === 'photo' ? toText(entry.url) : (toText(entry.thumbnail_url) ?? null);
     if (!imageUrl) continue;
-    result.push({ type, imageUrl });
+    if (type === 'photo') {
+      result.push({ type, imageUrl, fileUrl: imageUrl, fileSizeBytes: null, renditions: [] });
+      continue;
+    }
+    // 動画/GIF: url が実ファイル (MP4)、formats が解像度別候補 (2026-12-19 OpenAPI 実測)
+    result.push({
+      type,
+      imageUrl,
+      fileUrl: toText(entry.url),
+      fileSizeBytes: toNullableCount(entry.filesize),
+      renditions: normalizeFxRenditions(entry.formats),
+    });
+  }
+  return result;
+}
+
+/** FxTwitter v2 の formats[] から MP4 候補だけを取り出す (m3u8 は添付に使えない)。 */
+function normalizeFxRenditions(formats: unknown): TweetMediaRendition[] {
+  if (!Array.isArray(formats)) return [];
+  const result: TweetMediaRendition[] = [];
+  for (const format of formats) {
+    if (!isRecord(format)) continue;
+    if (format.container !== undefined && format.container !== 'mp4') continue;
+    const url = toText(format.url);
+    if (!url) continue;
+    result.push({ url, sizeBytes: toNullableCount(format.size) });
   }
   return result;
 }
@@ -159,17 +250,60 @@ function normalizeVxMedia(payload: Record<string, unknown>): TweetMedia[] {
   const result: TweetMedia[] = [];
   for (const entry of extended) {
     if (!isRecord(entry)) continue;
-    const type = entry.type === 'video' ? 'video' : entry.type === 'animated_gif' ? 'gif' : 'photo';
+    // Vx は GIF を 'animated_gif' のほか 'gif' でも返す (実応答で確認済み)
+    const type =
+      entry.type === 'video'
+        ? 'video'
+        : entry.type === 'animated_gif' || entry.type === 'gif'
+          ? 'gif'
+          : 'photo';
     const imageUrl = type === 'photo' ? toText(entry.url) : (toText(entry.thumbnail_url) ?? null);
     if (!imageUrl) continue;
-    result.push({ type, imageUrl });
+    if (type === 'photo') {
+      result.push({ type, imageUrl, fileUrl: imageUrl, fileSizeBytes: null, renditions: [] });
+      continue;
+    }
+    // Vx の動画/GIF は url が実ファイルとは限らないため、動画ファイルらしい URL の時だけ採用する
+    const candidate = toText(entry.url);
+    result.push({
+      type,
+      imageUrl,
+      fileUrl: candidate && isLikelyVideoFileUrl(candidate) ? candidate : null,
+      fileSizeBytes: null,
+      renditions: [],
+    });
   }
   if (result.length > 0) return result;
   const urls = Array.isArray(payload.mediaURLs) ? payload.mediaURLs : [];
   return urls
     .map((url) => toText(url))
     .filter((url): url is string => url !== null)
-    .map((imageUrl) => ({ type: 'photo' as const, imageUrl }));
+    .map((imageUrl) => ({
+      type: 'photo' as const,
+      imageUrl,
+      fileUrl: imageUrl,
+      fileSizeBytes: null,
+      renditions: [],
+    }));
+}
+
+/**
+ * 動画ファイルURLらしいかをホスト名で判定する。
+ * 部分文字列判定だと `video.twimg.com.evil.example` やパス・クエリに
+ * `video.twimg.com` を含む任意ホストのURLが通ってしまう (CodeQL
+ * js/incomplete-url-substring-sanitization) ため、URLをパースして
+ * hostname が video.twimg.com 本人かそのサブドメインの場合のみ許可する。
+ * パースできないURLは許可しない (fail-closed)。
+ */
+export function isLikelyVideoFileUrl(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  return host === 'video.twimg.com' || host.endsWith('.video.twimg.com');
 }
 
 function recordText(value: unknown): unknown {

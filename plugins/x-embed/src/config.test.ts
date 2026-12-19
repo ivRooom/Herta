@@ -6,6 +6,12 @@ describe('X Embed config', () => {
     expect(normalizeXEmbedConfig({})).toEqual(DEFAULT_X_EMBED_CONFIG);
     expect(normalizeXEmbedConfig(undefined)).toEqual(DEFAULT_X_EMBED_CONFIG);
     expect(normalizeXEmbedConfig('invalid')).toEqual(DEFAULT_X_EMBED_CONFIG);
+    expect(DEFAULT_X_EMBED_CONFIG.linkVideoWithFixupx).toBe(true);
+    expect(DEFAULT_X_EMBED_CONFIG.showQuotedTweet).toBe(true);
+    expect(
+      normalizeXEmbedConfig({ linkVideoWithFixupx: false, showQuotedTweet: false }),
+    ).toMatchObject({ linkVideoWithFixupx: false, showQuotedTweet: false });
+    expect(normalizeXEmbedConfig({ linkVideoWithFixupx: 'yes' }).linkVideoWithFixupx).toBe(true);
   });
 
   it('最大展開数を1〜3へ丸める', () => {
