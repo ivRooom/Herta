@@ -3,7 +3,7 @@ import type { PluginManifest } from '@herta/shared';
 export const xEmbedManifest: PluginManifest = {
   id: 'x-embed',
   name: 'X Embed',
-  version: '1.0.0',
+  version: '1.1.0',
   description: 'X (Twitter) のステータスリンクを投稿内容のEmbedへ自動展開します',
   author: { name: 'Herta' },
   category: 'utility',
@@ -48,6 +48,19 @@ export const xEmbedManifest: PluginManifest = {
         maximum: 3,
         default: 2,
       },
+      linkVideoWithFixupx: {
+        type: 'boolean',
+        title: '動画/GIFにfixupxリンクを併記',
+        description:
+          '動画やGIFを含むツイートの展開に fixupx リンクを併記し、Discord上でインライン再生できるようにします',
+        default: true,
+      },
+      showQuotedTweet: {
+        type: 'boolean',
+        title: '引用ツイートを表示',
+        description: '引用ツイートがある場合に、展開Embedへ引用内容をネスト表示します',
+        default: true,
+      },
     },
     required: [
       'enabled',
@@ -55,6 +68,8 @@ export const xEmbedManifest: PluginManifest = {
       'allowedChannelIds',
       'blockedChannelIds',
       'maxEmbedsPerMessage',
+      'linkVideoWithFixupx',
+      'showQuotedTweet',
     ],
   },
   events: ['messageCreate', 'interactionCreate'],

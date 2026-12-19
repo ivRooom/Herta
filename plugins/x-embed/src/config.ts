@@ -4,6 +4,10 @@ export interface XEmbedConfig {
   allowedChannelIds: string[];
   blockedChannelIds: string[];
   maxEmbedsPerMessage: number;
+  /** 動画/GIF がある場合に fixupx リンクを併記してインライン再生できるようにする */
+  linkVideoWithFixupx: boolean;
+  /** 引用ツイートを Embed フィールドでネスト表示する */
+  showQuotedTweet: boolean;
 }
 
 export const DEFAULT_X_EMBED_CONFIG: XEmbedConfig = {
@@ -12,6 +16,8 @@ export const DEFAULT_X_EMBED_CONFIG: XEmbedConfig = {
   allowedChannelIds: [],
   blockedChannelIds: [],
   maxEmbedsPerMessage: 2,
+  linkVideoWithFixupx: true,
+  showQuotedTweet: true,
 };
 
 export const MIN_EMBEDS_PER_MESSAGE = 1;
@@ -29,6 +35,11 @@ export function normalizeXEmbedConfig(value: unknown): XEmbedConfig {
       MIN_EMBEDS_PER_MESSAGE,
       MAX_EMBEDS_PER_MESSAGE,
     ),
+    linkVideoWithFixupx: toBoolean(
+      source.linkVideoWithFixupx,
+      DEFAULT_X_EMBED_CONFIG.linkVideoWithFixupx,
+    ),
+    showQuotedTweet: toBoolean(source.showQuotedTweet, DEFAULT_X_EMBED_CONFIG.showQuotedTweet),
   };
 }
 
