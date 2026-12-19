@@ -2,6 +2,7 @@ import { definePlugin } from '@herta/plugin-sdk';
 import type { PluginEventHandler, PluginRuntimeContext } from '@herta/plugin-sdk';
 import { isChannelAllowed, normalizeXEmbedConfig, type XEmbedConfig } from './config.js';
 import {
+  buildDeleteButtonRow,
   buildTweetEmbeds,
   buildVideoPlaybackContent,
   buildXEmbedButtonRow,
@@ -14,6 +15,13 @@ import {
 import { extractTweetRefs, type TweetRef } from './extract.js';
 import { xEmbedManifest } from './manifest.js';
 import { downloadMediaFile, type DownloadMediaResult } from './media.js';
+import {
+  buildOEmbedEmbed,
+  extractOEmbedRefs,
+  fetchOEmbed,
+  type OEmbedData,
+  type OEmbedRef,
+} from './oembed.js';
 import { fetchTweet, type TweetData, type TweetMedia } from './service.js';
 import { isJapaneseLanguage, translateText, type TranslateResult } from './translate.js';
 
@@ -23,6 +31,13 @@ const MANAGE_MESSAGES_PERMISSION = 8192n;
 export const BUTTON_COOLDOWN_MS = 5000;
 const MAX_TRANSLATION_MESSAGE_LENGTH = 1900;
 const MAX_MEDIA_FILES_PER_POST = 4;
+/**
+ * 1メッセージあたりの取得試行回数の上限 (X / oEmbed 合算)。
+ * 成功数の上限 (maxEmbedsPerMessage) とは別枠で持つ。取得失敗は成功枠を消費しないため、
+ * 失敗するリンクが大量にあるメッセージでも試行回数で打ち止めになり、
+ * 後続リンクや後続のメッセージハンドラを無制限に待たせない。
+ */
+export const MAX_FETCH_ATTEMPTS_PER_MESSAGE = 6;
 
 interface XEmbedFilePayload {
   attachment: Uint8Array;
@@ -74,6 +89,7 @@ type XEmbedRuntimeContext = PluginRuntimeContext<XEmbedConfig, unknown, unknown>
 
 export interface XEmbedDependencies {
   fetchTweet?: (ref: TweetRef) => Promise<TweetData | null>;
+  fetchOEmbed?: (ref: OEmbedRef) => Promise<OEmbedData | null>;
   translateText?: (text: string) => Promise<TranslateResult | null>;
   downloadMedia?: (media: TweetMedia, tweetId: string) => Promise<DownloadMediaResult>;
   now?: () => number;
@@ -127,24 +143,33 @@ export async function handleXEmbedMessage(
   if (!config.enabled) return;
   if (!isChannelAllowed(config, message.channelId)) return;
 
-  const refs = extractTweetRefs(message.content).slice(0, config.maxEmbedsPerMessage);
-  if (refs.length === 0) return;
+  const tweetRefs = extractTweetRefs(message.content);
+  const oembedRefs = extractOEmbedRefs(message.content, config.providers);
+  if (tweetRefs.length === 0 && oembedRefs.length === 0) return;
+
+  // 展開数の上限は全プロバイダ合算 (X を先に処理し、残り枠で oEmbed を処理する)。
+  // 取得試行回数にも別枠の上限を設け、失敗リンクの連続で処理が長引かないようにする
+  let remaining = config.maxEmbedsPerMessage;
+  let fetchAttemptsLeft = MAX_FETCH_ATTEMPTS_PER_MESSAGE;
+  let suppressed = false;
+  // 公式埋め込みの抑制は「実際に展開できた場合だけ」元投稿へ適用する
+  const suppressOriginalOnce = async (): Promise<void> => {
+    if (!config.suppressOriginal || suppressed) return;
+    suppressed = true;
+    try {
+      await message.suppressEmbeds(true);
+    } catch {
+      // 権限不足等で抑制できなくても展開は続行する
+    }
+  };
 
   const fetchTweetFn = dependencies.fetchTweet ?? ((ref: TweetRef) => fetchTweet(ref));
-  let suppressed = false;
-  for (const ref of refs) {
+  for (const ref of tweetRefs) {
+    if (remaining <= 0 || fetchAttemptsLeft <= 0) break;
+    fetchAttemptsLeft -= 1;
     const tweet = await fetchTweetFn(ref).catch(() => null);
     if (!tweet) continue;
-
-    // 公式埋め込みの抑制は「実際に展開できた場合だけ」元投稿へ適用する
-    if (config.suppressOriginal && !suppressed) {
-      suppressed = true;
-      try {
-        await message.suppressEmbeds(true);
-      } catch {
-        // 権限不足等で抑制できなくても展開は続行する
-      }
-    }
+    remaining -= 1;
 
     const videoContent = config.linkVideoWithFixupx ? buildVideoPlaybackContent(tweet) : null;
     try {
@@ -161,6 +186,8 @@ export async function handleXEmbedMessage(
         ],
         allowedMentions: { parse: [] },
       });
+      // 抑制は reply の成功後にだけ行う (失敗時に公式埋め込みだけ消えて代替が出ない状態を防ぐ)
+      await suppressOriginalOnce();
     } catch (error) {
       context.logger.warn(
         {
@@ -170,6 +197,36 @@ export async function handleXEmbedMessage(
           tweetId: ref.tweetId,
         },
         'X Embedの送信に失敗しました',
+      );
+    }
+  }
+
+  const fetchOEmbedFn = dependencies.fetchOEmbed ?? ((ref: OEmbedRef) => fetchOEmbed(ref));
+  for (const ref of oembedRefs) {
+    if (remaining <= 0 || fetchAttemptsLeft <= 0) break;
+    fetchAttemptsLeft -= 1;
+    const data = await fetchOEmbedFn(ref).catch(() => null);
+    if (!data) continue;
+    remaining -= 1;
+
+    try {
+      await message.reply({
+        embeds: [buildOEmbedEmbed(data)],
+        // oEmbed 展開のボタンは削除のみ (X 展開と同じ権限モデルで処理される)
+        components: [buildDeleteButtonRow(message.author.id)],
+        allowedMentions: { parse: [] },
+      });
+      // 抑制は reply の成功後にだけ行う (X 側と同じ)
+      await suppressOriginalOnce();
+    } catch (error) {
+      context.logger.warn(
+        {
+          err: error,
+          guildId: context.guildId,
+          channelId: message.channelId,
+          url: ref.url,
+        },
+        'リンク展開 (oEmbed) の送信に失敗しました',
       );
     }
   }

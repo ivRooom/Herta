@@ -16,9 +16,19 @@ export {
   isChannelAllowed,
   normalizeXEmbedConfig,
 } from './config.js';
-export type { XEmbedConfig } from './config.js';
-export { extractTweetRefs, parseTweetUrl } from './extract.js';
+export type { XEmbedConfig, XEmbedProvidersConfig } from './config.js';
+export { extractCandidateUrls, extractTweetRefs, parseTweetUrl } from './extract.js';
 export type { TweetRef } from './extract.js';
+export {
+  OEMBED_PROVIDER_COLORS,
+  OEMBED_TIMEOUT_MS,
+  buildOEmbedEmbed,
+  extractOEmbedRefs,
+  fetchOEmbed,
+  normalizeOEmbed,
+  parseOEmbedUrl,
+} from './oembed.js';
+export type { FetchOEmbedOptions, OEmbedData, OEmbedProviderId, OEmbedRef } from './oembed.js';
 export {
   DEFAULT_FETCH_TIMEOUT_MS,
   fetchTweet,
