@@ -124,6 +124,73 @@ function isKnownOutcome(outcome: string): boolean {
 }
 
 // ---------------------------------------------------------------------------
+// 前回受け取り (ivrm-web #3193 / Herta #1191): Bot API が返す
+// タイトル別の前回試行 (今回より前の直近1件)。経路ラベルは
+// API の route 語彙から、結果は outcome の短い語彙で出す。
+// 前回が無いタイトルでは行自体を出さない。
+// ---------------------------------------------------------------------------
+
+export interface HoyolabCheckinPreviousAttempt {
+  occurredAt: string;
+  outcome: string;
+  route: string | null;
+  actorType: string;
+}
+
+export const HOYOLAB_PREVIOUS_ROUTE_LABELS: Record<string, string> = {
+  server_checkin: 'サーバー自動',
+  discord_command: 'Discordコマンド',
+};
+
+export const HOYOLAB_PREVIOUS_OUTCOME_LABELS: Record<string, string> = {
+  success: '受け取り',
+  already_done: '受け取り済み',
+  profile_not_found: 'プロフィールなし',
+  not_logged_in: '連携切れ',
+  rate_limited: '混雑で失敗',
+  risk_control: '要手動確認',
+  failed: '失敗',
+};
+
+const jstDateTimeFormat = new Intl.DateTimeFormat('ja-JP', {
+  timeZone: 'Asia/Tokyo',
+  month: 'numeric',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+function formatJstDateTime(iso: string): string | null {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  return jstDateTimeFormat.format(date);
+}
+
+export function hoyolabPreviousRouteLabel(previous: HoyolabCheckinPreviousAttempt): string | null {
+  if (previous.route && HOYOLAB_PREVIOUS_ROUTE_LABELS[previous.route]) {
+    return HOYOLAB_PREVIOUS_ROUTE_LABELS[previous.route]!;
+  }
+  if (previous.actorType === 'member') return 'Discordコマンド';
+  if (previous.actorType === 'batch' || previous.actorType === 'system') {
+    return 'サーバー自動';
+  }
+  return null;
+}
+
+/** 「前回：12/19 01:01（サーバー自動・受け取り済み）」の1行。日時にできない場合は null */
+export function hoyolabPreviousLine(previous: HoyolabCheckinPreviousAttempt): string | null {
+  const when = formatJstDateTime(previous.occurredAt);
+  if (!when) return null;
+  const parts: string[] = [];
+  const routeLabel = hoyolabPreviousRouteLabel(previous);
+  if (routeLabel) parts.push(routeLabel);
+  const outcomeLabel = HOYOLAB_PREVIOUS_OUTCOME_LABELS[previous.outcome];
+  if (outcomeLabel) parts.push(outcomeLabel);
+  return parts.length > 0 ? `前回：${when}（${parts.join('・')}）` : `前回：${when}`;
+}
+
+// ---------------------------------------------------------------------------
 // HoYoLAB Bot API クライアント (deco-gacha と同型の HMAC 署名)
 // ---------------------------------------------------------------------------
 
@@ -247,6 +314,26 @@ export function formatHoyolabApiError(result: HoyolabApiResult): string {
 export interface HoyolabCheckinGameResult {
   gameCode: HoyolabGameCode;
   outcome: string;
+  // 前回試行 (ivrm-web #3193 で追加)。旧 API の応答には
+  // 無いため、欠けている場合も null として扱う。
+  previous: HoyolabCheckinPreviousAttempt | null;
+}
+
+function parseHoyolabPreviousAttempt(
+  raw: unknown,
+): HoyolabCheckinPreviousAttempt | null | undefined {
+  if (raw === null || raw === undefined) return null;
+  if (!isRecord(raw)) return undefined;
+  const occurredAt = apiString(raw['occurredAt']);
+  const outcome = apiString(raw['outcome']);
+  const actorType = apiString(raw['actorType']);
+  const route = raw['route'];
+  if (!occurredAt || !outcome || !isKnownOutcome(outcome) || !actorType) {
+    return undefined;
+  }
+  if (route !== null && typeof route !== 'string') return undefined;
+  if (!formatJstDateTime(occurredAt)) return undefined;
+  return { occurredAt, outcome, route, actorType };
 }
 
 export interface HoyolabCheckinRun {
@@ -273,7 +360,9 @@ export function parseHoyolabCheckinRun(
     }
     if (seen.has(gameCode)) return null;
     seen.add(gameCode);
-    results.push({ gameCode: gameCode as HoyolabGameCode, outcome });
+    const previous = parseHoyolabPreviousAttempt(raw['previous']);
+    if (previous === undefined) return null;
+    results.push({ gameCode: gameCode as HoyolabGameCode, outcome, previous });
   }
   return { dateKey, results };
 }
@@ -283,7 +372,7 @@ export function parseHoyolabCheckinRun(
 // ---------------------------------------------------------------------------
 
 export function buildHoyolabCheckinEmbed(run: HoyolabCheckinRun): EmbedBuilder {
-  const byCode = new Map(run.results.map((entry) => [entry.gameCode, entry.outcome]));
+  const byCode = new Map(run.results.map((entry) => [entry.gameCode, entry]));
   const claimed = run.results.filter((entry) => entry.outcome === 'success').length;
   const alreadyDone = run.results.filter((entry) => entry.outcome === 'already_done').length;
   const failed = run.results.length - claimed - alreadyDone;
@@ -295,10 +384,13 @@ export function buildHoyolabCheckinEmbed(run: HoyolabCheckinRun): EmbedBuilder {
     .setColor(failed === 0 ? 0x57f287 : 0xf5b942)
     .setDescription(summary.join(' · '))
     .addFields(
-      HOYOLAB_CHECKIN_GAMES.filter((game) => byCode.has(game.code)).map((game) => ({
-        name: game.label,
-        value: hoyolabOutcomeLine(byCode.get(game.code)!),
-      })),
+      HOYOLAB_CHECKIN_GAMES.filter((game) => byCode.has(game.code)).map((game) => {
+        const entry = byCode.get(game.code)!;
+        const lines = [hoyolabOutcomeLine(entry.outcome)];
+        const previousLine = entry.previous ? hoyolabPreviousLine(entry.previous) : null;
+        if (previousLine) lines.push(previousLine);
+        return { name: game.label, value: lines.join('\n') };
+      }),
     )
     .setFooter({ text: `${run.dateKey} のチェックイン` });
   if (needsRelink) {
