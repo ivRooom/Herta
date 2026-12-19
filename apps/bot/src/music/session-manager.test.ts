@@ -411,3 +411,118 @@ describe('createMusicSessionManager の制御系 (S2)', () => {
     expect(snapshot?.textChannelId).toBe('tc-1');
   });
 });
+
+describe('createMusicSessionManager.requestTracks (S3a プレイリスト呼び出し)', () => {
+  const storedInput = {
+    guildId: 'guild-1',
+    voiceChannelId: 'vc-1',
+    textChannelId: 'tc-1',
+    requesterId: 'user-2',
+    config: { maxQueueSize: 200, idleLeaveMs: 60_000 },
+  };
+
+  function stored(...encodeds: string[]): QueuedTrack[] {
+    return encodeds.map((encoded) => ({ ...loaded(encoded), requesterId: 'user-2' }));
+  }
+
+  it('新規セッションでは先頭を再生し、残りをキューへ入れる (検索を経由しない)', async () => {
+    const { backend, manager } = setup();
+    const result = await manager.requestTracks({
+      ...storedInput,
+      tracks: stored('x', 'y'),
+      playlistName: 'お気に入り',
+    });
+    expect(result.status).toBe('playing');
+    if (result.status === 'playing') {
+      expect(result.track.encoded).toBe('x');
+      expect(result.addedCount).toBe(2);
+      expect(result.playlistName).toBe('お気に入り');
+    }
+    expect(backend.played.map((t) => t.encoded)).toEqual(['x']);
+    expect(manager.snapshot('guild-1')?.upcoming.map((t) => t.encoded)).toEqual(['y']);
+  });
+
+  it('再生中はキューへ追加される', async () => {
+    const { backend, manager } = setup();
+    backend.loadOutcome = tracksOutcome('a');
+    await manager.requestPlay(baseInput);
+    const result = await manager.requestTracks({ ...storedInput, tracks: stored('x') });
+    expect(result.status).toBe('queued');
+    expect(manager.snapshot('guild-1')?.upcoming.map((t) => t.encoded)).toEqual(['x']);
+  });
+
+  it('空のトラック列は not_found', async () => {
+    const { manager } = setup();
+    const result = await manager.requestTracks({ ...storedInput, tracks: [] });
+    expect(result.status).toBe('not_found');
+    expect(manager.isActive('guild-1')).toBe(false);
+  });
+
+  it('Recap 記録中は recap_active で開始しない', async () => {
+    const { backend, manager } = setup(true);
+    const result = await manager.requestTracks({ ...storedInput, tracks: stored('x') });
+    expect(result.status).toBe('recap_active');
+    expect(backend.connectCalls).toBe(0);
+  });
+
+  it('backend が未準備なら backend_unavailable', async () => {
+    const { backend, manager } = setup();
+    backend.ready = false;
+    const result = await manager.requestTracks({ ...storedInput, tracks: stored('x') });
+    expect(result.status).toBe('backend_unavailable');
+  });
+});
+
+describe('createMusicSessionManager の再生開始通知 (S3a 履歴記録)', () => {
+  function setupWithStarted() {
+    const backend = new FakeBackend();
+    const started: Array<{ guildId: string; encoded: string }> = [];
+    const manager = createMusicSessionManager({
+      getBackend: () => backend,
+      isRecapActive: () => false,
+      onTrackStarted: (guildId, track) => started.push({ guildId, encoded: track.encoded }),
+    });
+    return { backend, manager, started };
+  }
+
+  it('初回再生と次の曲への進行で通知される', async () => {
+    const { backend, manager, started } = setupWithStarted();
+    backend.loadOutcome = tracksOutcome('a', 'b');
+    await manager.requestPlay(baseInput);
+    expect(started).toEqual([{ guildId: 'guild-1', encoded: 'a' }]);
+    await manager.handleTerminal({ guildId: 'guild-1', kind: 'ended', encoded: 'a' });
+    expect(started).toEqual([
+      { guildId: 'guild-1', encoded: 'a' },
+      { guildId: 'guild-1', encoded: 'b' },
+    ]);
+  });
+
+  it('トラックループの再生し直しでは通知されない', async () => {
+    const { backend, manager, started } = setupWithStarted();
+    backend.loadOutcome = tracksOutcome('a');
+    await manager.requestPlay(baseInput);
+    manager.setLoopMode('guild-1', 'track');
+    await manager.handleTerminal({ guildId: 'guild-1', kind: 'ended', encoded: 'a' });
+    expect(backend.played.map((t) => t.encoded)).toEqual(['a', 'a']);
+    expect(started).toEqual([{ guildId: 'guild-1', encoded: 'a' }]);
+  });
+
+  it('skip での進行と requestTracks での開始でも通知される', async () => {
+    const { backend, manager, started } = setupWithStarted();
+    backend.loadOutcome = tracksOutcome('a', 'b');
+    await manager.requestPlay(baseInput);
+    await manager.skip('guild-1');
+    expect(started.map((entry) => entry.encoded)).toEqual(['a', 'b']);
+    await manager.leave('guild-1');
+    started.length = 0;
+    await manager.requestTracks({
+      guildId: 'guild-1',
+      voiceChannelId: 'vc-1',
+      textChannelId: 'tc-1',
+      requesterId: 'user-2',
+      tracks: [{ ...loaded('z'), requesterId: 'user-2' }],
+      config: { maxQueueSize: 200, idleLeaveMs: 60_000 },
+    });
+    expect(started).toEqual([{ guildId: 'guild-1', encoded: 'z' }]);
+  });
+});

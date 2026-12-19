@@ -15,6 +15,8 @@ import { classifyMusicQuery } from './query.js';
  *
  * 制御系 (S2 #1169) もここで扱う。キュー・ループ・音量・一時停止状態は
  * Herta 側が正本で、Lavalink への反映は MusicBackend 経由でのみ行う。
+ * S3a (#1170) では保存済みプレイリストの直接投入 (requestTracks) と、
+ * 再生開始の通知 (onTrackStarted、履歴記録用) を追加した。
  */
 
 export interface MusicSessionConfig {
@@ -129,6 +131,11 @@ export interface MusicSessionDeps {
   isRecapActive: (guildId: string) => boolean;
   /** 再生中の曲が変わったときの通知 (プラグインのパネル更新用)。 */
   onTrackChanged?: (guildId: string) => void;
+  /**
+   * 新しい曲の再生が実際に開始されたときの通知 (再生履歴の記録用、S3a #1170)。
+   * トラックループでの再生し直しや一時停止からの再開では通知しない。
+   */
+  onTrackStarted?: (guildId: string, track: QueuedTrack) => void;
 }
 
 export interface MusicSessionManager {
@@ -139,6 +146,20 @@ export interface MusicSessionManager {
     requesterId: string;
     rawQuery: string;
     config: MusicSessionConfig;
+  }): Promise<PlayRequestResult>;
+  /**
+   * 解決済みトラック (保存済みプレイリスト等) を直接キューへ投入する (S3a #1170)。
+   * 検索・URL解決を経由しない以外は requestPlay と同じ進行規則に従う。
+   */
+  requestTracks(input: {
+    guildId: string;
+    voiceChannelId: string;
+    textChannelId: string;
+    requesterId: string;
+    tracks: readonly QueuedTrack[];
+    config: MusicSessionConfig;
+    /** 結果表示用の由来名 (保存済みプレイリスト名など)。 */
+    playlistName?: string | null;
   }): Promise<PlayRequestResult>;
   leave(guildId: string): Promise<boolean>;
   snapshot(guildId: string): MusicQueueSnapshot | null;
@@ -163,6 +184,10 @@ export function createMusicSessionManager(deps: MusicSessionDeps): MusicSessionM
 
   function notifyTrackChanged(session: MusicSession): void {
     deps.onTrackChanged?.(session.guildId);
+  }
+
+  function notifyTrackStarted(session: MusicSession): void {
+    if (session.current) deps.onTrackStarted?.(session.guildId, session.current);
   }
 
   function clearIdleTimer(session: MusicSession): void {
@@ -214,6 +239,7 @@ export function createMusicSessionManager(deps: MusicSessionDeps): MusicSessionM
       await advance(session, false);
       return;
     }
+    notifyTrackStarted(session);
     notifyTrackChanged(session);
   }
 
@@ -256,29 +282,30 @@ export function createMusicSessionManager(deps: MusicSessionDeps): MusicSessionM
     };
   }
 
-  async function requestPlay(input: {
+  interface EnqueueInput {
     guildId: string;
     voiceChannelId: string;
     textChannelId: string;
-    requesterId: string;
-    rawQuery: string;
     config: MusicSessionConfig;
-  }): Promise<PlayRequestResult> {
-    const classified = classifyMusicQuery(input.rawQuery);
-    if (classified.kind === 'unsupported') {
-      return { status: 'unsupported', reason: classified.reason };
-    }
+  }
 
+  /**
+   * 解決済みトラック列をセッションへ投入する共通処理。
+   * 既存セッションがあればキュー追加 (停止中なら再生再開)、無ければ
+   * Recap 排他と二重起動を確認して新規セッションを開始する。
+   */
+  async function enqueueLoadedTracks(
+    input: EnqueueInput,
+    tracks: readonly QueuedTrack[],
+    playlistName: string | null,
+  ): Promise<PlayRequestResult> {
     const backend = deps.getBackend();
     if (!backend || !backend.isReady()) return { status: 'backend_unavailable' };
+    const [first, ...rest] = tracks;
+    if (!first) return { status: 'not_found' };
 
     const existing = sessions.get(input.guildId);
     if (existing) {
-      const loaded = await loadTracks(backend, input.rawQuery, input.requesterId);
-      if (loaded.status !== 'tracks') return loaded;
-      const [first, ...rest] = loaded.tracks;
-      if (!first) return { status: 'not_found' };
-
       if (!existing.current) {
         // idle 退出待ち・停止中の間に来たリクエストは再生を再開する。
         clearIdleTimer(existing);
@@ -296,26 +323,27 @@ export function createMusicSessionManager(deps: MusicSessionDeps): MusicSessionM
           scheduleIdleLeave(existing);
           return { status: 'load_failed', message: '再生の開始に失敗しました' };
         }
+        notifyTrackStarted(existing);
         notifyTrackChanged(existing);
         return {
           status: 'playing',
           track: first,
           addedCount: 1 + addedRest,
-          loadedCount: loaded.tracks.length,
-          playlistName: loaded.playlistName,
+          loadedCount: tracks.length,
+          playlistName,
         };
       }
 
       const position = existing.queue.size + 1;
-      const added = existing.queue.enqueue(loaded.tracks);
+      const added = existing.queue.enqueue(tracks);
       if (added === 0) return { status: 'queue_full' };
       return {
         status: 'queued',
         track: first,
         position,
         addedCount: added,
-        loadedCount: loaded.tracks.length,
-        playlistName: loaded.playlistName,
+        loadedCount: tracks.length,
+        playlistName,
       };
     }
 
@@ -324,11 +352,6 @@ export function createMusicSessionManager(deps: MusicSessionDeps): MusicSessionM
 
     pendingStarts.add(input.guildId);
     try {
-      const loaded = await loadTracks(backend, input.rawQuery, input.requesterId);
-      if (loaded.status !== 'tracks') return loaded;
-      const [first, ...rest] = loaded.tracks;
-      if (!first) return { status: 'not_found' };
-
       const session: MusicSession = {
         guildId: input.guildId,
         voiceChannelId: input.voiceChannelId,
@@ -355,17 +378,59 @@ export function createMusicSessionManager(deps: MusicSessionDeps): MusicSessionM
         await backend.destroy(input.guildId).catch(() => undefined);
         return { status: 'load_failed', message: 'VCへの接続または再生の開始に失敗しました' };
       }
+      notifyTrackStarted(session);
       notifyTrackChanged(session);
       return {
         status: 'playing',
         track: first,
         addedCount: 1 + addedRest,
-        loadedCount: loaded.tracks.length,
-        playlistName: loaded.playlistName,
+        loadedCount: tracks.length,
+        playlistName,
       };
     } finally {
       pendingStarts.delete(input.guildId);
     }
+  }
+
+  async function requestPlay(input: {
+    guildId: string;
+    voiceChannelId: string;
+    textChannelId: string;
+    requesterId: string;
+    rawQuery: string;
+    config: MusicSessionConfig;
+  }): Promise<PlayRequestResult> {
+    const classified = classifyMusicQuery(input.rawQuery);
+    if (classified.kind === 'unsupported') {
+      return { status: 'unsupported', reason: classified.reason };
+    }
+
+    const backend = deps.getBackend();
+    if (!backend || !backend.isReady()) return { status: 'backend_unavailable' };
+
+    // 新規セッションの場合だけ、読み込み前に二重起動と Recap 排他を先に弾く
+    // (enqueueLoadedTracks 側でも再確認する)。
+    if (!sessions.has(input.guildId)) {
+      if (pendingStarts.has(input.guildId)) return { status: 'busy' };
+      if (deps.isRecapActive(input.guildId)) return { status: 'recap_active' };
+    }
+
+    const loaded = await loadTracks(backend, input.rawQuery, input.requesterId);
+    if (loaded.status !== 'tracks') return loaded;
+    return enqueueLoadedTracks(input, loaded.tracks, loaded.playlistName);
+  }
+
+  async function requestTracks(input: {
+    guildId: string;
+    voiceChannelId: string;
+    textChannelId: string;
+    requesterId: string;
+    tracks: readonly QueuedTrack[];
+    config: MusicSessionConfig;
+    playlistName?: string | null;
+  }): Promise<PlayRequestResult> {
+    if (input.tracks.length === 0) return { status: 'not_found' };
+    return enqueueLoadedTracks(input, input.tracks, input.playlistName ?? null);
   }
 
   async function handleTerminal(event: MusicTerminalEvent): Promise<void> {
@@ -521,6 +586,7 @@ export function createMusicSessionManager(deps: MusicSessionDeps): MusicSessionM
 
   return {
     requestPlay,
+    requestTracks,
     leave,
     handleTerminal,
     handleVoiceEmpty,
@@ -562,11 +628,21 @@ export function setMusicTrackChangeHandler(handler: (guildId: string) => void): 
   trackChangeHandler = handler;
 }
 
+let trackStartedHandler: ((guildId: string, track: QueuedTrack) => void) | null = null;
+
+/** プラグイン側が「新しい曲の再生が開始された」通知の受け口を登録する (履歴記録用)。 */
+export function setMusicTrackStartedHandler(
+  handler: (guildId: string, track: QueuedTrack) => void,
+): void {
+  trackStartedHandler = handler;
+}
+
 /** Bot プロセス全体で使う既定マネージャー (Lavalink backend + Recap 排他)。 */
 export const musicSessionManager: MusicSessionManager = createMusicSessionManager({
   getBackend: () => getMusicBackend(),
   isRecapActive: (guildId) => isVcRecapActive(guildId),
   onTrackChanged: (guildId) => trackChangeHandler?.(guildId),
+  onTrackStarted: (guildId, track) => trackStartedHandler?.(guildId, track),
 });
 
 setMusicTerminalHandler((event) => {
