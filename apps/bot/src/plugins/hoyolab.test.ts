@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hoyolabManifest } from '@herta/plugin-catalog';
+import type { APIButtonComponentWithURL } from 'discord.js';
 import {
   HOYOLAB_CHECKIN_PATH,
   HOYOLAB_IN_PROGRESS_MESSAGE,
@@ -478,14 +479,18 @@ describe('hoyolab link status', () => {
 
   it('always offers the portal button and adds the starrail page while unsaved', () => {
     const savedRows = buildHoyolabLinkStatusComponents(registered);
-    const savedButtons = savedRows[0]!.components.map((button) => button.data);
+    const savedButtons = savedRows[0]!.components.map(
+      (button) => button.data as APIButtonComponentWithURL,
+    );
     expect(savedButtons).toHaveLength(1);
     expect(savedButtons[0]?.url).toBe(HOYOLAB_SETTINGS_URL);
     const unsavedRows = buildHoyolabLinkStatusComponents({
       ...registered,
       easy: { starrail: { state: 'not_saved', expiresAt: null } },
     });
-    const unsavedButtons = unsavedRows[0]!.components.map((button) => button.data);
+    const unsavedButtons = unsavedRows[0]!.components.map(
+      (button) => button.data as APIButtonComponentWithURL,
+    );
     expect(unsavedButtons.map((button) => button.url)).toEqual([
       HOYOLAB_SETTINGS_URL,
       HOYOLAB_STARRAIL_GACHA_URL,
