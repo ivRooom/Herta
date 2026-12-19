@@ -281,8 +281,23 @@ function normalizeVxMedia(payload: Record<string, unknown>): TweetMedia[] {
     }));
 }
 
-function isLikelyVideoFileUrl(url: string): boolean {
-  return url.includes('video.twimg.com') || /\.mp4($|\?)/i.test(url);
+/**
+ * 動画ファイルURLらしいかをホスト名で判定する。
+ * 部分文字列判定だと `video.twimg.com.evil.example` やパス・クエリに
+ * `video.twimg.com` を含む任意ホストのURLが通ってしまう (CodeQL
+ * js/incomplete-url-substring-sanitization) ため、URLをパースして
+ * hostname が video.twimg.com 本人かそのサブドメインの場合のみ許可する。
+ * パースできないURLは許可しない (fail-closed)。
+ */
+export function isLikelyVideoFileUrl(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  return host === 'video.twimg.com' || host.endsWith('.video.twimg.com');
 }
 
 function recordText(value: unknown): unknown {

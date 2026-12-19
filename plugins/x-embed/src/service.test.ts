@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { TweetRef } from './extract.js';
-import { fetchTweet, normalizeFxTweet, normalizeVxTweet, type FetchLike } from './service.js';
+import {
+  fetchTweet,
+  isLikelyVideoFileUrl,
+  normalizeFxTweet,
+  normalizeVxTweet,
+  type FetchLike,
+} from './service.js';
 
 const ref: TweetRef = {
   tweetId: '20',
@@ -308,5 +314,58 @@ describe('fetchTweet', () => {
       throw new Error('network down');
     });
     await expect(fetchTweet(ref, { fetchFn })).resolves.toBeNull();
+  });
+});
+
+describe('isLikelyVideoFileUrl', () => {
+  it('video.twimg.com のURLを通す', () => {
+    expect(
+      isLikelyVideoFileUrl('https://video.twimg.com/ext_tw_video/123/pu/vid/1280x720/example.mp4'),
+    ).toBe(true);
+  });
+
+  it('video.twimg.com のサブドメインを通す', () => {
+    expect(isLikelyVideoFileUrl('https://cdn.video.twimg.com/example.mp4')).toBe(true);
+  });
+
+  it('video.twimg.com を接尾辞に持つ別ホストを弾く', () => {
+    expect(isLikelyVideoFileUrl('https://video.twimg.com.evil.example/x.mp4')).toBe(false);
+  });
+
+  it('パスに video.twimg.com を含む別ホストを弾く', () => {
+    expect(isLikelyVideoFileUrl('https://evil.example/video.twimg.com/x.mp4')).toBe(false);
+  });
+
+  it('クエリに video.twimg.com を含む別ホストを弾く', () => {
+    expect(isLikelyVideoFileUrl('https://evil.example/?video.twimg.com')).toBe(false);
+  });
+
+  it('twimg.com でも video 以外のホストは弾く', () => {
+    expect(isLikelyVideoFileUrl('https://pbs.twimg.com/media/example.jpg')).toBe(false);
+  });
+
+  it('URLとして解釈できない文字列は弾く (fail-closed)', () => {
+    expect(isLikelyVideoFileUrl('video.twimg.com/x.mp4')).toBe(false);
+    expect(isLikelyVideoFileUrl('')).toBe(false);
+  });
+
+  it('Vx正規化でも悪性ホストの動画URLは fileUrl に採用しない', () => {
+    const payload = {
+      ...vxPhotoPayload,
+      media_extended: [
+        {
+          type: 'video',
+          url: 'https://video.twimg.com.evil.example/x.mp4',
+          thumbnail_url: 'https://pbs.twimg.com/media/thumb.jpg',
+        },
+      ],
+    };
+    const tweet = normalizeVxTweet(payload, {
+      tweetId: '266031293945503744',
+      screenName: 'BarackObama',
+      url: 'https://x.com/BarackObama/status/266031293945503744',
+    });
+    expect(tweet?.media[0]?.type).toBe('video');
+    expect(tweet?.media[0]?.fileUrl).toBeNull();
   });
 });
