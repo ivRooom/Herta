@@ -36,7 +36,7 @@ Botには Message Content Intent が必要です (Auto Response 等で有効化�
 - Bot・Webhook・システムメッセージ
 - `fxtwitter.com` / `vxtwitter.com` / `fixupx.com` / `fixvx.com` 等の代替ドメインのリンク
 - プロフィールURLなどステータス以外のURL、YouTube のチャンネルURL、Spotify のアーティストURL、TikTok の短縮URLなど、コンテンツ単位でないURL
-- 同一コンテンツの重複 (1回だけ展開)。1メッセージあたりの展開数は全サービス合算で `maxEmbedsPerMessage` まで
+- 同一コンテンツの重複 (1回だけ展開)。1メッセージあたりの展開数は全サービス合算で `maxEmbedsPerMessage` まで。取得試行回数にも全サービス合算の上限 (6回) があり、取得できないリンクが多い場合は途中で打ち切ります
 
 ## Plugin設定
 

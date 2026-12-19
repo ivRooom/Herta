@@ -16,7 +16,9 @@ export const xEmbedManifest: PluginManifest = {
     properties: {
       enabled: {
         type: 'boolean',
-        title: 'Xリンクの自動展開を有効化',
+        title: 'リンクの自動展開を有効化',
+        description:
+          'X (Twitter) / YouTube / Spotify / TikTok の全サービスのリンク展開をまとめて有効/無効化します。サービスごとの ON/OFF は「サービス別リンク展開」で設定します',
         default: true,
       },
       suppressOriginal: {
@@ -66,7 +68,7 @@ export const xEmbedManifest: PluginManifest = {
         type: 'object',
         title: 'サービス別リンク展開 (YouTube / Spotify / TikTok)',
         description:
-          '公式oEmbedで展開するサービスを個別に有効/無効化します。X (Twitter) の展開は「Xリンクの自動展開を有効化」で制御します',
+          '公式oEmbedで展開するサービスを個別に有効/無効化します。X (Twitter) はサービス別設定の対象外で、「リンクの自動展開を有効化」が無効な場合は全サービスの展開が止まります',
         additionalProperties: false,
         properties: {
           youtube: {

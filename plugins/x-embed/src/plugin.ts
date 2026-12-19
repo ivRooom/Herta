@@ -31,6 +31,13 @@ const MANAGE_MESSAGES_PERMISSION = 8192n;
 export const BUTTON_COOLDOWN_MS = 5000;
 const MAX_TRANSLATION_MESSAGE_LENGTH = 1900;
 const MAX_MEDIA_FILES_PER_POST = 4;
+/**
+ * 1メッセージあたりの取得試行回数の上限 (X / oEmbed 合算)。
+ * 成功数の上限 (maxEmbedsPerMessage) とは別枠で持つ。取得失敗は成功枠を消費しないため、
+ * 失敗するリンクが大量にあるメッセージでも試行回数で打ち止めになり、
+ * 後続リンクや後続のメッセージハンドラを無制限に待たせない。
+ */
+export const MAX_FETCH_ATTEMPTS_PER_MESSAGE = 6;
 
 interface XEmbedFilePayload {
   attachment: Uint8Array;
@@ -140,8 +147,10 @@ export async function handleXEmbedMessage(
   const oembedRefs = extractOEmbedRefs(message.content, config.providers);
   if (tweetRefs.length === 0 && oembedRefs.length === 0) return;
 
-  // 展開数の上限は全プロバイダ合算 (X を先に処理し、残り枠で oEmbed を処理する)
+  // 展開数の上限は全プロバイダ合算 (X を先に処理し、残り枠で oEmbed を処理する)。
+  // 取得試行回数にも別枠の上限を設け、失敗リンクの連続で処理が長引かないようにする
   let remaining = config.maxEmbedsPerMessage;
+  let fetchAttemptsLeft = MAX_FETCH_ATTEMPTS_PER_MESSAGE;
   let suppressed = false;
   // 公式埋め込みの抑制は「実際に展開できた場合だけ」元投稿へ適用する
   const suppressOriginalOnce = async (): Promise<void> => {
@@ -156,11 +165,11 @@ export async function handleXEmbedMessage(
 
   const fetchTweetFn = dependencies.fetchTweet ?? ((ref: TweetRef) => fetchTweet(ref));
   for (const ref of tweetRefs) {
-    if (remaining <= 0) break;
+    if (remaining <= 0 || fetchAttemptsLeft <= 0) break;
+    fetchAttemptsLeft -= 1;
     const tweet = await fetchTweetFn(ref).catch(() => null);
     if (!tweet) continue;
     remaining -= 1;
-    await suppressOriginalOnce();
 
     const videoContent = config.linkVideoWithFixupx ? buildVideoPlaybackContent(tweet) : null;
     try {
@@ -177,6 +186,8 @@ export async function handleXEmbedMessage(
         ],
         allowedMentions: { parse: [] },
       });
+      // 抑制は reply の成功後にだけ行う (失敗時に公式埋め込みだけ消えて代替が出ない状態を防ぐ)
+      await suppressOriginalOnce();
     } catch (error) {
       context.logger.warn(
         {
@@ -192,11 +203,11 @@ export async function handleXEmbedMessage(
 
   const fetchOEmbedFn = dependencies.fetchOEmbed ?? ((ref: OEmbedRef) => fetchOEmbed(ref));
   for (const ref of oembedRefs) {
-    if (remaining <= 0) break;
+    if (remaining <= 0 || fetchAttemptsLeft <= 0) break;
+    fetchAttemptsLeft -= 1;
     const data = await fetchOEmbedFn(ref).catch(() => null);
     if (!data) continue;
     remaining -= 1;
-    await suppressOriginalOnce();
 
     try {
       await message.reply({
@@ -205,6 +216,8 @@ export async function handleXEmbedMessage(
         components: [buildDeleteButtonRow(message.author.id)],
         allowedMentions: { parse: [] },
       });
+      // 抑制は reply の成功後にだけ行う (X 側と同じ)
+      await suppressOriginalOnce();
     } catch (error) {
       context.logger.warn(
         {

@@ -56,6 +56,23 @@ describe('parseOEmbedUrl / Spotify', () => {
     expect(parseOEmbedUrl('https://open.spotify.com/artist/4cOdK2wGLETKBW3PvgPWqT')).toBeNull();
     expect(parseOEmbedUrl('https://open.spotify.com/track/short')).toBeNull();
   });
+
+  it('embed 接頭辞と末尾スラッシュは検出する', () => {
+    const id = '4cOdK2wGLETKBW3PvgPWqT';
+    expect(parseOEmbedUrl(`https://open.spotify.com/embed/track/${id}`)?.canonicalUrl).toBe(
+      `https://open.spotify.com/track/${id}`,
+    );
+    expect(parseOEmbedUrl(`https://open.spotify.com/track/${id}/`)?.canonicalUrl).toBe(
+      `https://open.spotify.com/track/${id}`,
+    );
+  });
+
+  it('余分なセグメントや種別セグメントの位置違いは対象外', () => {
+    const id = '4cOdK2wGLETKBW3PvgPWqT';
+    expect(parseOEmbedUrl(`https://open.spotify.com/foo/track/${id}/bar`)).toBeNull();
+    expect(parseOEmbedUrl(`https://open.spotify.com/artist/${id}/track/${id}`)).toBeNull();
+    expect(parseOEmbedUrl(`https://open.spotify.com/track/${id}/extra`)).toBeNull();
+  });
 });
 
 describe('parseOEmbedUrl / TikTok', () => {

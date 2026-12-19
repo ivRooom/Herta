@@ -59,7 +59,11 @@ const YOUTUBE_HOSTS = new Set([
 ]);
 const YOUTUBE_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/;
 const SPOTIFY_TYPES = new Set(['track', 'album', 'playlist', 'episode', 'show']);
-const SPOTIFY_ID_PATTERN = /^[A-Za-z0-9]{22}$/;
+// パスは /<type>/<id> 本体のみ (任意でロケール intl-xx か embed の接頭辞を許可)。
+// セグメント走査だと /foo/track/<id>/bar や /artist/<id>/track/<id> まで通してしまうため開始位置にアンカーする
+const SPOTIFY_PATH_PATTERN = new RegExp(
+  `^(?:/(?:intl-[A-Za-z0-9-]+|embed))?/(${[...SPOTIFY_TYPES].join('|')})/([A-Za-z0-9]{22})/?$`,
+);
 
 /**
  * 本文から oEmbed 対象リンクを抽出する。
@@ -119,13 +123,11 @@ function parseYouTubeUrl(parsed: URL, host: string, originalUrl: string): OEmbed
 
 function parseSpotifyUrl(parsed: URL, host: string, originalUrl: string): OEmbedRef | null {
   if (host !== 'open.spotify.com') return null;
-  // /track/<id> のほか /intl-ja/track/<id> のようなロケール接頭辞も対象にする
-  const segments = parsed.pathname.split('/').filter((segment) => segment.length > 0);
-  const typeIndex = segments.findIndex((segment) => SPOTIFY_TYPES.has(segment));
-  if (typeIndex < 0) return null;
-  const type = segments[typeIndex]!;
-  const id = segments[typeIndex + 1];
-  if (!id || !SPOTIFY_ID_PATTERN.test(id)) return null;
+  // /track/<id> のほか /intl-ja/track/<id> のようなロケール接頭辞と /embed/track/<id> も対象にする
+  const match = SPOTIFY_PATH_PATTERN.exec(parsed.pathname);
+  if (!match) return null;
+  const type = match[1]!;
+  const id = match[2]!;
   return {
     provider: 'spotify',
     url: originalUrl,
