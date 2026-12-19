@@ -28,18 +28,26 @@ function stripTrailingPunctuation(value: string): string {
 }
 
 /**
+ * 本文からURL候補を出現順に取り出す。
+ * `<URL>` / `||URL||` の内側はどのプロバイダでも対象外のため、ここで一括除外する。
+ */
+export function extractCandidateUrls(content: string): string[] {
+  if (!content) return [];
+  const cleaned = content.replace(SPOILER_PATTERN, ' ').replace(ANGLE_BRACKET_PATTERN, ' ');
+  return [...cleaned.matchAll(URL_PATTERN)].map((match) => match[0]);
+}
+
+/**
  * 本文からステータスURLを抽出する。
  * - `<URL>` / `||URL||` の内側は対象外
  * - fxtwitter / vxtwitter / fixupx / fixvx 等の代替ドメインはホスト判定で対象外
  * - 同一ツイートは1回だけ、出現順を保持する
  */
 export function extractTweetRefs(content: string): TweetRef[] {
-  if (!content) return [];
-  const cleaned = content.replace(SPOILER_PATTERN, ' ').replace(ANGLE_BRACKET_PATTERN, ' ');
   const refs: TweetRef[] = [];
   const seen = new Set<string>();
-  for (const match of cleaned.matchAll(URL_PATTERN)) {
-    const ref = parseTweetUrl(match[0]);
+  for (const rawUrl of extractCandidateUrls(content)) {
+    const ref = parseTweetUrl(rawUrl);
     if (!ref || seen.has(ref.tweetId)) continue;
     seen.add(ref.tweetId);
     refs.push(ref);
