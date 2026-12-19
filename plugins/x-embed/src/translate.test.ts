@@ -46,6 +46,18 @@ describe('translateText', () => {
     expect(url).toContain('tl=ja');
   });
 
+  it('HTTP失敗時は応答本文をキャンセルして null', async () => {
+    const cancel = vi.fn(async () => undefined);
+    const ngFetch = vi.fn<HttpFetchLike>(async () => ({
+      ok: false,
+      status: 500,
+      body: { cancel },
+      json: async () => null,
+    }));
+    await expect(translateText('hello', { fetchFn: ngFetch })).resolves.toBeNull();
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
   it('HTTP失敗・例外時は null (fail-soft)', async () => {
     const ngFetch = vi.fn<HttpFetchLike>(async () => ({
       ok: false,

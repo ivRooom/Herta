@@ -39,6 +39,22 @@ describe('pickMediaCandidates', () => {
       'https://video.twimg.com/high.mp4',
     ]);
   });
+
+  it('重複URLは後続候補の判明サイズを引き継ぐ', () => {
+    const media = videoMedia({
+      fileUrl: 'https://video.twimg.com/a.mp4',
+      fileSizeBytes: null,
+      renditions: [
+        { url: 'https://video.twimg.com/a.mp4', sizeBytes: 10 * MB },
+        { url: 'https://video.twimg.com/b.mp4', sizeBytes: 3 * MB },
+      ],
+    });
+    // A のサイズ (10MiB) が引き継がれるため、サイズ不明扱いではなく最大の適合候補として先に来る
+    expect(pickMediaCandidates(media, MAX_ATTACHMENT_BYTES)).toEqual([
+      'https://video.twimg.com/a.mp4',
+      'https://video.twimg.com/b.mp4',
+    ]);
+  });
 });
 
 describe('isKnownTooLarge', () => {
@@ -99,6 +115,73 @@ describe('downloadMediaFile', () => {
     await expect(downloadMediaFile(media, '20', { fetchFn })).resolves.toEqual({
       status: 'unavailable',
     });
+  });
+
+  it('ストリーム読みでも上限を超えたらキャンセルして too-large', async () => {
+    const cancel = vi.fn(async () => undefined);
+    const chunks = [new Uint8Array(60), new Uint8Array(60), new Uint8Array(60)];
+    const fetchFn = vi.fn<BinaryFetchLike>(async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      body: {
+        getReader: () => {
+          let index = 0;
+          return {
+            read: async () =>
+              index < chunks.length
+                ? { done: false, value: chunks[index++] }
+                : { done: true, value: undefined },
+            cancel,
+          };
+        },
+        cancel,
+      },
+      arrayBuffer: async () => new Uint8Array(180).buffer,
+    }));
+    const media = videoMedia({ fileSizeBytes: null, renditions: [] });
+    const result = await downloadMediaFile(media, '20', { fetchFn, maxBytes: 100 });
+    expect(result).toEqual({ status: 'too-large' });
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it('破棄する応答本文はキャンセルする (エラー応答・Content-Length超過)', async () => {
+    const media = videoMedia({ fileSizeBytes: null, renditions: [] });
+
+    const errorCancel = vi.fn(async () => undefined);
+    const errorFetch = vi.fn<BinaryFetchLike>(async () => ({
+      ok: false,
+      status: 500,
+      body: {
+        getReader: () => {
+          throw new Error('not used');
+        },
+        cancel: errorCancel,
+      },
+      arrayBuffer: async () => new ArrayBuffer(0),
+    }));
+    await expect(downloadMediaFile(media, '20', { fetchFn: errorFetch })).resolves.toEqual({
+      status: 'unavailable',
+    });
+    expect(errorCancel).toHaveBeenCalledTimes(1);
+
+    const largeCancel = vi.fn(async () => undefined);
+    const largeFetch = vi.fn<BinaryFetchLike>(async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: (name: string) => (name === 'content-length' ? String(30 * MB) : null) },
+      body: {
+        getReader: () => {
+          throw new Error('not used');
+        },
+        cancel: largeCancel,
+      },
+      arrayBuffer: async () => new ArrayBuffer(0),
+    }));
+    await expect(downloadMediaFile(media, '20', { fetchFn: largeFetch })).resolves.toEqual({
+      status: 'too-large',
+    });
+    expect(largeCancel).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_TOTAL_EMBED_TEXT_LENGTH,
   buildDeleteButtonRow,
   buildFooterText,
   buildTweetEmbeds,
@@ -10,6 +11,7 @@ import {
   formatCount,
   parseDeleteButtonCustomId,
   parseXEmbedButtonCustomId,
+  totalEmbedTextLength,
 } from './embed.js';
 import type { TweetData, TweetMedia } from './service.js';
 
@@ -101,6 +103,28 @@ describe('buildTweetEmbeds', () => {
     ]);
     expect(embeds[1]?.fields).toBeUndefined();
     expect(embeds[2]?.fields).toBeUndefined();
+  });
+
+  it('長文・引用・複数画像でも Embed 配列全体で合計6000文字に収まる', () => {
+    const media = Array.from({ length: 4 }, (_, index) => photoMedia(index));
+    const embeds = buildTweetEmbeds({
+      ...baseTweet,
+      text: 'a'.repeat(5000),
+      media,
+      quote: {
+        text: 'q'.repeat(2000),
+        authorName: 'Some One',
+        authorScreenName: 'someone',
+        url: 'https://x.com/someone/status/30',
+        media: [],
+      },
+    });
+    expect(embeds).toHaveLength(4);
+    expect(totalEmbedTextLength(embeds)).toBeLessThanOrEqual(MAX_TOTAL_EMBED_TEXT_LENGTH);
+    // 本文は先頭 Embed のみに載り、2枚目以降はテキストを持たない
+    expect(embeds[0]?.description).toBeDefined();
+    expect(embeds[1]?.description).toBeUndefined();
+    expect(embeds[1]?.fields).toBeUndefined();
   });
 
   it('引用ツイートをフィールドでネスト表示し、showQuote=false で消える', () => {

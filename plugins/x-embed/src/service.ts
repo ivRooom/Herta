@@ -250,7 +250,13 @@ function normalizeVxMedia(payload: Record<string, unknown>): TweetMedia[] {
   const result: TweetMedia[] = [];
   for (const entry of extended) {
     if (!isRecord(entry)) continue;
-    const type = entry.type === 'video' ? 'video' : entry.type === 'animated_gif' ? 'gif' : 'photo';
+    // Vx は GIF を 'animated_gif' のほか 'gif' でも返す (実応答で確認済み)
+    const type =
+      entry.type === 'video'
+        ? 'video'
+        : entry.type === 'animated_gif' || entry.type === 'gif'
+          ? 'gif'
+          : 'photo';
     const imageUrl = type === 'photo' ? toText(entry.url) : (toText(entry.thumbnail_url) ?? null);
     if (!imageUrl) continue;
     if (type === 'photo') {

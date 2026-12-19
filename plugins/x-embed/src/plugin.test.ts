@@ -191,6 +191,7 @@ interface TestInteraction {
   user: { id: string };
   memberPermissions: { has(permission: bigint): boolean };
   message: { delete: ReturnType<typeof vi.fn> };
+  deferred?: boolean;
   isButton(): boolean;
   reply: ReturnType<typeof vi.fn>;
   deferReply: ReturnType<typeof vi.fn>;
@@ -267,6 +268,35 @@ describe('handleXEmbedComponent', () => {
     expect(options.content).toContain('ちょうど twttr を設定したところ');
   });
 
+  it('翻訳ボタンはネットワーク処理の前に defer し、defer 済みなら followUp で返す', async () => {
+    const interaction = createInteraction({
+      customId: 'x-embed:translate:333:jack:20',
+      user: { id: '999' },
+    });
+    interaction.deferReply = vi.fn(async () => {
+      interaction.deferred = true;
+    });
+    const fetchTweet = vi.fn(async () => tweet);
+    const translateText = vi.fn(async () => ({
+      translatedText: '訳文',
+      detectedLanguage: 'en',
+    }));
+    await handleXEmbedComponent(createContext(), interaction, { fetchTweet, translateText });
+    // defer が再取得より先に呼ばれていること
+    expect(interaction.deferReply).toHaveBeenCalledWith({ flags: 64 });
+    expect(interaction.deferReply.mock.invocationCallOrder[0]).toBeLessThan(
+      fetchTweet.mock.invocationCallOrder[0] ?? Number.MAX_SAFE_INTEGER,
+    );
+    // defer 済みのインタラクションでは reply ではなく followUp で届ける
+    expect(interaction.reply).not.toHaveBeenCalled();
+    const options = interaction.followUp.mock.calls[0]?.[0] as unknown as {
+      content: string;
+      flags?: number;
+    };
+    expect(options.flags).toBe(64);
+    expect(options.content).toContain('訳文');
+  });
+
   it('日本語ツイートの翻訳ボタンは翻訳APIを呼ばず、その旨を返す', async () => {
     const interaction = createInteraction({ customId: 'x-embed:translate:333:jack:20' });
     const translateText = vi.fn(async () => ({ translatedText: 'x', detectedLanguage: 'en' }));
@@ -313,10 +343,30 @@ describe('handleXEmbedComponent', () => {
     });
     expect(interaction.deferReply).toHaveBeenCalledTimes(1);
     const followUpOptions = interaction.followUp.mock.calls[0]?.[0] as unknown as {
-      files: Array<{ name: string }>;
+      files: Array<{ name: string; attachment: unknown }>;
     };
     expect(followUpOptions.files).toHaveLength(1);
     expect(followUpOptions.files[0]?.name).toBe('example.mp4');
+    // discord.js のファイル解決に合わせて Buffer で渡すこと
+    expect(Buffer.isBuffer(followUpOptions.files[0]?.attachment)).toBe(true);
+  });
+
+  it('defer 済みのメディア添付ボタンで失敗したら followUp で案内する', async () => {
+    const interaction = createInteraction({ customId: 'x-embed:media:333:jack:20' });
+    interaction.deferReply = vi.fn(async () => {
+      interaction.deferred = true;
+    });
+    await handleXEmbedComponent(createContext(), interaction, {
+      fetchTweet: vi.fn(async () => videoTweet),
+      downloadMedia: vi.fn(async () => ({ status: 'too-large' as const })),
+    });
+    expect(interaction.reply).not.toHaveBeenCalled();
+    const options = interaction.followUp.mock.calls[0]?.[0] as unknown as {
+      content: string;
+      flags?: number;
+    };
+    expect(options.flags).toBe(64);
+    expect(options.content).toContain('25MB');
   });
 
   it('メディア添付ボタンは第三者には許可されない', async () => {

@@ -12,6 +12,7 @@ export interface TranslateResult {
 export interface HttpResponseLike {
   ok: boolean;
   status: number;
+  body?: { cancel(): Promise<unknown> } | null;
   json(): Promise<unknown>;
 }
 
@@ -53,7 +54,15 @@ export async function translateText(
     const response = await fetchFn(`${TRANSLATE_ENDPOINT}?${params.toString()}`, {
       signal: controller.signal,
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      // 破棄する応答本文はキャンセルして接続リソースを解放する
+      try {
+        await response.body?.cancel();
+      } catch {
+        // キャンセル失敗でも失敗結果は変わらない
+      }
+      return null;
+    }
     return parseTranslateResponse(await response.json());
   } catch {
     return null;

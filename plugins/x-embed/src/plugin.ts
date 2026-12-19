@@ -62,6 +62,9 @@ interface XEmbedComponentInteraction {
   member?: { permissions?: { has(permission: bigint): boolean } | null } | null;
   message: { delete(): Promise<unknown> };
   isButton?(): boolean;
+  /** discord.js の Interaction の応答状態 (defer 済みかどうかで後続の応答方法が変わる) */
+  deferred?: boolean;
+  replied?: boolean;
   reply(options: XEmbedInteractionReplyOptions): Promise<unknown>;
   deferReply?(options?: { flags?: number }): Promise<unknown>;
   followUp?(options: XEmbedInteractionReplyOptions): Promise<unknown>;
@@ -232,6 +235,10 @@ async function handleTranslateButton(
     return;
   }
 
+  // 再取得と翻訳は数秒かかり得るため、ネットワーク処理の前に ephemeral で応答を保留する
+  // (Discord は初回応答が3秒を超えるとインタラクショントークンを無効化する)
+  await deferInteraction(interaction, { flags: EPHEMERAL_FLAG });
+
   const tweet = await refetchTweet(parsed, dependencies);
   if (!tweet) {
     await replyEphemeral(interaction, 'ツイートを取得できなかったため翻訳できませんでした。');
@@ -274,6 +281,9 @@ async function handleMediaButton(
     return;
   }
 
+  // 再取得とダウンロードは数秒かかり得るため、ネットワーク処理の前に応答を保留する
+  await deferInteraction(interaction);
+
   const tweet = await refetchTweet(parsed, dependencies);
   if (!tweet) {
     await replyEphemeral(interaction, 'ツイートを取得できなかったためメディアを表示できません。');
@@ -294,7 +304,8 @@ async function handleMediaButton(
       status: 'unavailable',
     }));
     if (result.status === 'ok') {
-      files.push({ attachment: result.file.attachment, name: result.file.name });
+      // discord.js のファイル解決は Buffer を要求する (素の Uint8Array は弾かれる) ため境界で変換する
+      files.push({ attachment: Buffer.from(result.file.attachment), name: result.file.name });
     } else if (result.status === 'too-large') {
       tooLargeCount += 1;
     }
@@ -315,9 +326,8 @@ async function handleMediaButton(
       ? `📎 メディアを添付ファイルで表示します（一部は添付上限を超えたため省略）`
       : '📎 メディアを添付ファイルで表示します';
   try {
-    // ダウンロードに時間がかかる場合に備え、先に応答を保留してから followUp で投稿する
-    if (interaction.deferReply && interaction.followUp) {
-      await interaction.deferReply({});
+    // 冒頭で defer 済みのため followUp で投稿する (defer が無い環境では reply にフォールバック)
+    if (interaction.followUp && (interaction.deferred || interaction.deferReply)) {
       await interaction.followUp({ content: note, files, allowedMentions: { parse: [] } });
     } else {
       await interaction.reply({ content: note, files, allowedMentions: { parse: [] } });
@@ -386,12 +396,35 @@ function truncateForMessage(content: string): string {
   return `${content.slice(0, MAX_TRANSLATION_MESSAGE_LENGTH - 1)}…`;
 }
 
+/** ネットワーク処理の前にインタラクションへ応答を保留する。失敗しても処理は続行する。 */
+async function deferInteraction(
+  interaction: XEmbedComponentInteraction,
+  options?: { flags?: number },
+): Promise<void> {
+  if (!interaction.deferReply) return;
+  try {
+    await interaction.deferReply(options ?? {});
+  } catch {
+    // defer 失敗時は後段の応答に委ねる
+  }
+}
+
 async function replyEphemeral(
   interaction: XEmbedComponentInteraction,
   content: string,
 ): Promise<void> {
+  const options: XEmbedInteractionReplyOptions = {
+    content,
+    flags: EPHEMERAL_FLAG,
+    allowedMentions: { parse: [] },
+  };
   try {
-    await interaction.reply({ content, flags: EPHEMERAL_FLAG, allowedMentions: { parse: [] } });
+    // defer/reply 済みのインタラクションでは reply() が弾かれるため followUp で届ける
+    if ((interaction.deferred || interaction.replied) && interaction.followUp) {
+      await interaction.followUp(options);
+    } else {
+      await interaction.reply(options);
+    }
   } catch {
     // 応答失敗は握りつぶす (Bot側の共通ハンドラが後段で処理する)
   }

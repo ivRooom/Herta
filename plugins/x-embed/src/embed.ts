@@ -10,6 +10,11 @@ const MAX_DESCRIPTION_LENGTH = 4096;
 const MAX_AUTHOR_NAME_LENGTH = 256;
 const MAX_FIELD_NAME_LENGTH = 256;
 const MAX_FIELD_VALUE_LENGTH = 1024;
+/**
+ * Discord の Embed 合計文字数上限 (全 Embed の author/description/footer/fields の合計)。
+ * 個別フィールドの切り詰めだけでは複数 Embed 合算で超過し得るため、配列全体で予算管理する。
+ */
+export const MAX_TOTAL_EMBED_TEXT_LENGTH = 6000;
 
 /** Discord Embed のプレーン表現 (discord.js の EmbedBuilder と同じ形) */
 export interface DiscordEmbedPayload {
@@ -54,29 +59,83 @@ export function buildTweetEmbeds(
   tweet: TweetData,
   options: BuildTweetEmbedsOptions = {},
 ): DiscordEmbedPayload[] {
-  const base: DiscordEmbedPayload = {
+  const authorName = truncate(
+    `${tweet.authorName} (@${tweet.authorScreenName})`,
+    MAX_AUTHOR_NAME_LENGTH,
+  );
+  const footerText = buildFooterText(tweet);
+  const images = tweet.media.slice(0, MAX_EMBED_IMAGES);
+  const embedCount = Math.max(1, images.length);
+  // フィールド (Media情報・引用) はギャラリー表示で重複しないよう先頭の Embed にだけ付ける
+  const fields = buildTweetFields(tweet, options);
+  // 合計6000文字の予算配分: 著者・フッター (Embed ごとに重複する分も含む) と
+  // フィールドを先に確保し、フィールドだけで予算を超える場合は末尾フィールド
+  // (引用) の値から切り詰め、残りを本文 (description) に割り当てる
+  let fixedTextLength =
+    embedCount * (authorName.length + footerText.length) + fieldsTextLength(fields);
+  if (fixedTextLength > MAX_TOTAL_EMBED_TEXT_LENGTH) {
+    for (
+      let index = fields.length - 1;
+      index >= 0 && fixedTextLength > MAX_TOTAL_EMBED_TEXT_LENGTH;
+      index -= 1
+    ) {
+      const field = fields[index];
+      if (!field) continue;
+      const excess = fixedTextLength - MAX_TOTAL_EMBED_TEXT_LENGTH;
+      const newValue = truncate(field.value, Math.max(0, field.value.length - excess));
+      fixedTextLength -= field.value.length - newValue.length;
+      fields[index] = { ...field, value: newValue };
+    }
+  }
+  const descriptionBudget = Math.max(
+    0,
+    Math.min(MAX_DESCRIPTION_LENGTH, MAX_TOTAL_EMBED_TEXT_LENGTH - fixedTextLength),
+  );
+  const description = truncate(tweet.text, descriptionBudget);
+  const first: DiscordEmbedPayload = {
     author: {
-      name: truncate(`${tweet.authorName} (@${tweet.authorScreenName})`, MAX_AUTHOR_NAME_LENGTH),
+      name: authorName,
       url: tweet.url,
       ...(tweet.authorAvatarUrl ? { icon_url: tweet.authorAvatarUrl } : {}),
     },
-    description: truncate(tweet.text, MAX_DESCRIPTION_LENGTH),
+    ...(description ? { description } : {}),
     url: tweet.url,
     color: X_EMBED_COLOR,
-    footer: { text: buildFooterText(tweet) },
+    footer: { text: footerText },
     ...(tweet.createdAtEpochSeconds !== null
       ? { timestamp: new Date(tweet.createdAtEpochSeconds * 1000).toISOString() }
       : {}),
+    ...(fields.length > 0 ? { fields } : {}),
   };
-  // フィールド (Media情報・引用) はギャラリー表示で重複しないよう先頭の Embed にだけ付ける
-  const fields = buildTweetFields(tweet, options);
-  const first: DiscordEmbedPayload = fields.length > 0 ? { ...base, fields } : base;
-  const images = tweet.media.slice(0, MAX_EMBED_IMAGES);
   if (images.length === 0) return [first];
+  // 2枚目以降は本文・フィールドを持たせない (同一URLでギャラリー表示になる)
   return images.map((media, index) => ({
-    ...(index === 0 ? first : base),
+    ...(index === 0 ? first : baseWithoutText(first)),
     image: { url: media.imageUrl },
   }));
+}
+
+/** ギャラリー2枚目以降用に、本文とフィールドを除いた Embed を返す */
+function baseWithoutText(embed: DiscordEmbedPayload): DiscordEmbedPayload {
+  const { description: _description, fields: _fields, ...rest } = embed;
+  return rest;
+}
+
+function fieldsTextLength(fields: DiscordEmbedField[]): number {
+  return fields.reduce((sum, field) => sum + field.name.length + field.value.length, 0);
+}
+
+/** Embed 配列のテキスト総量 (Discord の合計6000文字上限の対象) */
+export function totalEmbedTextLength(embeds: DiscordEmbedPayload[]): number {
+  return embeds.reduce(
+    (sum, embed) =>
+      sum +
+      embed.author.name.length +
+      (embed.description?.length ?? 0) +
+      embed.footer.text.length +
+      fieldsTextLength(embed.fields ?? []),
+    0,
+  );
 }
 
 /** Media count/type と引用ツイートのフィールドを組み立てる。 */
@@ -268,6 +327,7 @@ function trimDecimal(value: number): string {
 }
 
 function truncate(value: string, maxLength: number): string {
+  if (maxLength <= 0) return '';
   if (value.length <= maxLength) return value;
   return `${value.slice(0, maxLength - 1)}…`;
 }

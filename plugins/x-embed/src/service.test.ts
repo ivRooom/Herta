@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { buildVideoPlaybackUrl } from './embed.js';
 import type { TweetRef } from './extract.js';
 import {
   fetchTweet,
@@ -367,5 +368,28 @@ describe('isLikelyVideoFileUrl', () => {
     });
     expect(tweet?.media[0]?.type).toBe('video');
     expect(tweet?.media[0]?.fileUrl).toBeNull();
+  });
+
+  it("Vx の type:'gif' も GIF として正規化し、再生URLが組み立てられる", () => {
+    const payload = {
+      ...vxPhotoPayload,
+      media_extended: [
+        {
+          type: 'gif',
+          url: 'https://video.twimg.com/tweet_video/example.mp4',
+          thumbnail_url: 'https://pbs.twimg.com/media/thumb.jpg',
+        },
+      ],
+    };
+    const tweet = normalizeVxTweet(payload, {
+      tweetId: '266031293945503744',
+      screenName: 'BarackObama',
+      url: 'https://x.com/BarackObama/status/266031293945503744',
+    });
+    expect(tweet?.media[0]?.type).toBe('gif');
+    expect(tweet?.media[0]?.fileUrl).toBe('https://video.twimg.com/tweet_video/example.mp4');
+    expect(tweet && buildVideoPlaybackUrl(tweet)).toBe(
+      'https://fixupx.com/BarackObama/status/266031293945503744',
+    );
   });
 });
