@@ -25,12 +25,14 @@ import {
   hoyolabFullLinkLine,
   hoyolabGameLabel,
   hoyolabOutcomeLine,
+  hoyolabPreviousLine,
   isHoyolabCheckinInFlight,
   normalizeHoyolabConfig,
   parseHoyolabCheckinRun,
   parseHoyolabLinkStatus,
   resolveHoyolabApiConfig,
   type HoyolabApiConfig,
+  type HoyolabCheckinPreviousAttempt,
   type HoyolabLinkStatus,
 } from './hoyolab.js';
 
@@ -189,7 +191,67 @@ describe('parseHoyolabCheckinRun', () => {
     const parsed = parseHoyolabCheckinRun(okPayload);
     expect(parsed?.dateKey).toBe('2026-12-19');
     expect(parsed?.results).toHaveLength(5);
-    expect(parsed?.results[0]).toEqual({ gameCode: 'genshin', outcome: 'success' });
+    expect(parsed?.results[0]).toEqual({
+      gameCode: 'genshin',
+      outcome: 'success',
+      previous: null,
+    });
+  });
+
+  it('accepts a previous attempt per title and treats a missing one as null', () => {
+    const previous: HoyolabCheckinPreviousAttempt = {
+      occurredAt: '2026-12-18T16:01:00.000Z',
+      outcome: 'already_done',
+      route: 'server_checkin',
+      actorType: 'batch',
+    };
+    const parsed = parseHoyolabCheckinRun({
+      ...okPayload,
+      results: [
+        { gameCode: 'genshin', outcome: 'success', previous },
+        { gameCode: 'zzz', outcome: 'failed', previous: null },
+      ],
+    });
+    expect(parsed?.results[0]?.previous).toEqual(previous);
+    expect(parsed?.results[1]?.previous).toBeNull();
+  });
+
+  it('rejects a malformed previous attempt (fail-closed)', () => {
+    const withPrevious = (previous: unknown) => ({
+      ...okPayload,
+      results: [{ gameCode: 'genshin', outcome: 'success', previous }],
+    });
+    expect(
+      parseHoyolabCheckinRun(
+        withPrevious({
+          occurredAt: 'not-a-date',
+          outcome: 'success',
+          route: 'server_checkin',
+          actorType: 'batch',
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseHoyolabCheckinRun(
+        withPrevious({
+          occurredAt: '2026-12-18T16:01:00.000Z',
+          outcome: 'unknown_outcome',
+          route: 'server_checkin',
+          actorType: 'batch',
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseHoyolabCheckinRun(
+        withPrevious({
+          occurredAt: '2026-12-18T16:01:00.000Z',
+          outcome: 'success',
+          route: 42,
+          actorType: 'batch',
+        }),
+      ),
+    ).toBeNull();
+    expect(parseHoyolabCheckinRun(withPrevious('yesterday'))).toBeNull();
   });
 
   it('rejects error payloads and malformed results (fail-closed)', () => {
@@ -233,6 +295,85 @@ describe('parseHoyolabCheckinRun', () => {
       '連携の再登録について',
     ]);
     expect(embed.footer?.text).toContain('2026-12-19');
+    for (const field of embed.fields ?? []) {
+      expect(field.value).not.toContain('前回');
+    }
+  });
+
+  it('adds a previous line only to titles that have a previous attempt', () => {
+    const parsed = parseHoyolabCheckinRun({
+      ...okPayload,
+      results: [
+        {
+          gameCode: 'genshin',
+          outcome: 'already_done',
+          previous: {
+            occurredAt: '2026-12-18T16:01:00.000Z',
+            outcome: 'success',
+            route: 'server_checkin',
+            actorType: 'batch',
+          },
+        },
+        { gameCode: 'zzz', outcome: 'failed', previous: null },
+      ],
+    });
+    const embed = buildHoyolabCheckinEmbed(parsed!).data;
+    const genshin = embed.fields?.find((field) => field.name === '原神');
+    expect(genshin?.value).toContain('今日は受け取り済みでした');
+    expect(genshin?.value).toContain('前回：12/19 01:01（サーバー自動・受け取り）');
+    const zzz = embed.fields?.find((field) => field.name === 'ゼンレスゾーンゼロ');
+    expect(zzz?.value).not.toContain('前回');
+  });
+});
+
+describe('hoyolabPreviousLine', () => {
+  it('renders the JST time with the route and outcome labels', () => {
+    expect(
+      hoyolabPreviousLine({
+        occurredAt: '2026-12-18T16:01:00.000Z',
+        outcome: 'already_done',
+        route: 'server_checkin',
+        actorType: 'batch',
+      }),
+    ).toBe('前回：12/19 01:01（サーバー自動・受け取り済み）');
+    expect(
+      hoyolabPreviousLine({
+        occurredAt: '2026-12-18T10:00:00.000Z',
+        outcome: 'success',
+        route: 'discord_command',
+        actorType: 'member',
+      }),
+    ).toBe('前回：12/18 19:00（Discordコマンド・受け取り）');
+  });
+
+  it('falls back to the actor type when the route is unknown', () => {
+    expect(
+      hoyolabPreviousLine({
+        occurredAt: '2026-12-18T16:01:00.000Z',
+        outcome: 'failed',
+        route: 'some_future_route',
+        actorType: 'member',
+      }),
+    ).toBe('前回：12/19 01:01（Discordコマンド・失敗）');
+    expect(
+      hoyolabPreviousLine({
+        occurredAt: '2026-12-18T16:01:00.000Z',
+        outcome: 'failed',
+        route: null,
+        actorType: 'admin',
+      }),
+    ).toBe('前回：12/19 01:01（失敗）');
+  });
+
+  it('returns null for an unparseable timestamp', () => {
+    expect(
+      hoyolabPreviousLine({
+        occurredAt: 'not-a-date',
+        outcome: 'success',
+        route: 'server_checkin',
+        actorType: 'batch',
+      }),
+    ).toBeNull();
   });
 });
 
