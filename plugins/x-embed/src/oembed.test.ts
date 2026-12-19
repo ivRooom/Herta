@@ -10,7 +10,14 @@ import {
   type OEmbedRef,
 } from './oembed.js';
 
-const ALL_PROVIDERS: XEmbedProvidersConfig = { youtube: true, spotify: true, tiktok: true };
+const ALL_PROVIDERS: XEmbedProvidersConfig = {
+  youtube: true,
+  spotify: true,
+  tiktok: true,
+  github: true,
+  steam: true,
+  nicovideo: true,
+};
 
 describe('parseOEmbedUrl / YouTube', () => {
   it('watch / youtu.be / shorts / music のURLを検出する', () => {
