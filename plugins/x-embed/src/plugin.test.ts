@@ -10,6 +10,7 @@ import {
   resetButtonCooldowns,
 } from './plugin.js';
 import type { OEmbedData } from './oembed.js';
+import type { LinkEmbedData } from './providers.js';
 import type { TweetData } from './service.js';
 
 type Context = PluginRuntimeContext<XEmbedConfig, unknown, unknown>;
@@ -217,6 +218,103 @@ describe('handleXEmbedMessage', () => {
     });
     expect(fetchOEmbed).not.toHaveBeenCalled();
     expect(message.reply).not.toHaveBeenCalled();
+  });
+
+  it('GitHub リンクは公開 API で展開し、削除ボタンだけが付く', async () => {
+    const message = createMessage({ content: '見て https://github.com/ivRooom/Herta' });
+    const apiData: LinkEmbedData = {
+      provider: 'github',
+      url: 'https://github.com/ivRooom/Herta',
+      title: 'ivRooom/Herta',
+      description: 'Discord Bot',
+      authorName: 'ivRooom',
+      authorUrl: 'https://github.com/ivRooom',
+      authorIconUrl: null,
+      thumbnailUrl: null,
+      fields: [{ name: '⭐ スター', value: '1', inline: true }],
+      providerName: 'GitHub',
+      timestamp: null,
+    };
+    const fetchApiData = vi.fn(async () => apiData);
+    await handleXEmbedMessage(createContext(), message, {
+      fetchTweet: vi.fn(async () => tweet),
+      fetchApiData,
+    });
+    expect(fetchApiData).toHaveBeenCalledTimes(1);
+    expect(message.suppressEmbeds).toHaveBeenCalledWith(true);
+    expect(message.reply).toHaveBeenCalledTimes(1);
+    const options = message.reply.mock.calls[0]?.[0] as unknown as {
+      embeds: Array<{ title?: string; color: number; footer: { text: string } }>;
+      components: ReturnType<typeof buildDeleteButtonRow>[];
+    };
+    expect(options.embeds[0]).toMatchObject({
+      title: 'ivRooom/Herta',
+      color: 0x24292f,
+      footer: { text: 'GitHub' },
+    });
+    expect(options.components[0]?.components.map((component) => component.custom_id)).toEqual([
+      'x-embed:delete:333',
+    ]);
+  });
+
+  it('providers で無効化した API サービスは展開しない', async () => {
+    const message = createMessage({ content: 'https://github.com/ivRooom/Herta' });
+    const fetchApiData = vi.fn(async () => null);
+    await handleXEmbedMessage(createContext({ providers: { github: false } }), message, {
+      fetchTweet: vi.fn(async () => tweet),
+      fetchApiData,
+    });
+    expect(fetchApiData).not.toHaveBeenCalled();
+    expect(message.reply).not.toHaveBeenCalled();
+  });
+
+  it('公開 API の取得失敗では何もしない (fail-soft)', async () => {
+    const message = createMessage({
+      content: 'https://store.steampowered.com/app/1245620/ELDEN_RING/',
+    });
+    await handleXEmbedMessage(createContext(), message, {
+      fetchTweet: vi.fn(async () => tweet),
+      fetchApiData: vi.fn(async () => null),
+    });
+    expect(message.reply).not.toHaveBeenCalled();
+    expect(message.suppressEmbeds).not.toHaveBeenCalled();
+  });
+
+  it('展開数の上限は oEmbed と公開 API の合算で効く', async () => {
+    const message = createMessage({
+      content:
+        'https://youtu.be/dQw4w9WgXcQ https://github.com/ivRooom/Herta https://www.nicovideo.jp/watch/sm9',
+    });
+    const fetchApiData = vi.fn(async (): Promise<LinkEmbedData> => ({
+      provider: 'github',
+      url: 'https://github.com/ivRooom/Herta',
+      title: 'ivRooom/Herta',
+      description: null,
+      authorName: null,
+      authorUrl: null,
+      authorIconUrl: null,
+      thumbnailUrl: null,
+      fields: [],
+      providerName: 'GitHub',
+      timestamp: null,
+    }));
+    await handleXEmbedMessage(createContext(), message, {
+      fetchTweet: vi.fn(async () => tweet),
+      fetchOEmbed: vi.fn(async (): Promise<OEmbedData> => ({
+        provider: 'youtube',
+        url: 'https://youtu.be/dQw4w9WgXcQ',
+        title: '動画',
+        authorName: null,
+        authorUrl: null,
+        thumbnailUrl: null,
+        providerName: 'YouTube',
+      })),
+      fetchApiData,
+    });
+    // 既定の上限2件: oEmbed 1件 + 公開 API 1件まで (ニコニコは枠不足で取得しない)
+    expect(message.reply).toHaveBeenCalledTimes(2);
+    expect(fetchApiData).toHaveBeenCalledTimes(1);
+    expect(message.suppressEmbeds).toHaveBeenCalledTimes(1);
   });
 
   it('oEmbed の取得失敗では何もしない (fail-soft)', async () => {

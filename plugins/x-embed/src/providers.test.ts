@@ -1,0 +1,475 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { XEmbedProvidersConfig } from './config.js';
+import {
+  buildApiEmbed,
+  extractApiRefs,
+  fetchApiData,
+  normalizeGitHubIssue,
+  normalizeGitHubPull,
+  normalizeGitHubRepo,
+  normalizeNicovideoThumb,
+  normalizeSteamApp,
+  parseApiUrl,
+  stripHtml,
+  resetApiProviderCache,
+  type ApiFetchLike,
+  type ApiRef,
+} from './providers.js';
+
+const ALL_PROVIDERS: XEmbedProvidersConfig = {
+  youtube: true,
+  spotify: true,
+  tiktok: true,
+  github: true,
+  steam: true,
+  nicovideo: true,
+};
+
+beforeEach(() => {
+  resetApiProviderCache();
+});
+
+describe('parseApiUrl / GitHub', () => {
+  it('リポジトリ / Issue / PR のURLを検出する', () => {
+    expect(parseApiUrl('https://github.com/ivRooom/Herta')).toMatchObject({
+      provider: 'github',
+      kind: 'repo',
+      owner: 'ivRooom',
+      repo: 'Herta',
+      canonicalUrl: 'https://github.com/ivRooom/Herta',
+    });
+    expect(parseApiUrl('https://github.com/ivRooom/Herta/issues/1187')).toMatchObject({
+      provider: 'github',
+      kind: 'issue',
+      number: 1187,
+      canonicalUrl: 'https://github.com/ivRooom/Herta/issues/1187',
+    });
+    expect(parseApiUrl('https://github.com/ivRooom/Herta/pull/1193')).toMatchObject({
+      provider: 'github',
+      kind: 'pull',
+      number: 1193,
+    });
+    expect(parseApiUrl('https://github.com/ivRooom/Herta.git')).toMatchObject({
+      kind: 'repo',
+      repo: 'Herta',
+    });
+    expect(parseApiUrl('https://github.com/ivRooom/Herta/pull/1193/files')).toBeNull();
+  });
+
+  it('プロフィール・予約パス・コンテンツ単位でないURLは対象外', () => {
+    expect(parseApiUrl('https://github.com/ivRooom')).toBeNull();
+    expect(parseApiUrl('https://github.com/settings/profile')).toBeNull();
+    expect(parseApiUrl('https://github.com/explore')).toBeNull();
+    expect(parseApiUrl('https://github.com/ivRooom/Herta/blob/main/README.md')).toBeNull();
+    expect(parseApiUrl('https://github.com/ivRooom/Herta/issues')).toBeNull();
+    expect(parseApiUrl('https://gist.github.com/user/0123456789abcdef')).toBeNull();
+    expect(parseApiUrl('https://github.example.com/ivRooom/Herta')).toBeNull();
+  });
+});
+
+describe('parseApiUrl / Steam', () => {
+  it('app ページのURLを検出する (スラッグ付き・クエリ付き含む)', () => {
+    expect(parseApiUrl('https://store.steampowered.com/app/1245620/ELDEN_RING/')).toMatchObject({
+      provider: 'steam',
+      appId: 1245620,
+      canonicalUrl: 'https://store.steampowered.com/app/1245620/',
+    });
+    expect(parseApiUrl('https://store.steampowered.com/app/730?l=japanese')).toMatchObject({
+      provider: 'steam',
+      appId: 730,
+    });
+  });
+
+  it('app 以外のストアURLは対象外', () => {
+    expect(parseApiUrl('https://store.steampowered.com/bundle/123/example/')).toBeNull();
+    expect(parseApiUrl('https://store.steampowered.com/sub/123/')).toBeNull();
+    expect(parseApiUrl('https://store.steampowered.com/app/abc/')).toBeNull();
+    expect(parseApiUrl('https://store.steampowered.com/')).toBeNull();
+  });
+});
+
+describe('parseApiUrl / ニコニコ動画', () => {
+  it('watch URL と nico.ms 短縮URLを検出する', () => {
+    expect(parseApiUrl('https://www.nicovideo.jp/watch/sm9')).toMatchObject({
+      provider: 'nicovideo',
+      videoId: 'sm9',
+      canonicalUrl: 'https://www.nicovideo.jp/watch/sm9',
+    });
+    expect(parseApiUrl('https://nico.ms/sm9')).toMatchObject({
+      provider: 'nicovideo',
+      videoId: 'sm9',
+    });
+    expect(parseApiUrl('https://www.nicovideo.jp/watch/12345678')).toMatchObject({
+      videoId: '12345678',
+    });
+    expect(parseApiUrl('https://www.nicovideo.jp/watch/sm9?from=10')).toMatchObject({
+      videoId: 'sm9',
+    });
+  });
+
+  it('生放送やマイリストなど動画以外は対象外', () => {
+    expect(parseApiUrl('https://www.nicovideo.jp/watch/lv123456789')).toBeNull();
+    expect(parseApiUrl('https://www.nicovideo.jp/mylist/12345')).toBeNull();
+    expect(parseApiUrl('https://www.nicovideo.jp/user/4')).toBeNull();
+    expect(parseApiUrl('https://nico.ms/')).toBeNull();
+  });
+});
+
+describe('extractApiRefs', () => {
+  it('無効化されたプロバイダは抽出しない', () => {
+    const content =
+      'https://github.com/ivRooom/Herta https://store.steampowered.com/app/730/ https://www.nicovideo.jp/watch/sm9';
+    const refs = extractApiRefs(content, { ...ALL_PROVIDERS, steam: false });
+    expect(refs.map((ref) => ref.provider)).toEqual(['github', 'nicovideo']);
+  });
+
+  it('同一コンテンツは正規化URLで重複排除する', () => {
+    const content =
+      'https://github.com/ivRooom/Herta と https://github.com/ivRooom/Herta?tab=readme 、 https://nico.ms/sm9 と https://www.nicovideo.jp/watch/sm9';
+    expect(extractApiRefs(content, ALL_PROVIDERS)).toHaveLength(2);
+  });
+
+  it('<URL> と ||URL|| の内側は対象外', () => {
+    expect(extractApiRefs('<https://github.com/ivRooom/Herta>', ALL_PROVIDERS)).toEqual([]);
+    expect(extractApiRefs('||https://www.nicovideo.jp/watch/sm9||', ALL_PROVIDERS)).toEqual([]);
+  });
+});
+
+const githubRepoRef: ApiRef = {
+  provider: 'github',
+  url: 'https://github.com/ivRooom/Herta',
+  canonicalUrl: 'https://github.com/ivRooom/Herta',
+  kind: 'repo',
+  owner: 'ivRooom',
+  repo: 'Herta',
+  number: null,
+};
+
+describe('normalizeGitHubRepo', () => {
+  it('リポジトリ情報を Embed 用に正規化する', () => {
+    const data = normalizeGitHubRepo(
+      {
+        full_name: 'ivRooom/Herta',
+        description: 'Discord Bot',
+        stargazers_count: 1234,
+        forks_count: 56,
+        language: 'TypeScript',
+        owner: {
+          login: 'ivRooom',
+          html_url: 'https://github.com/ivRooom',
+          avatar_url: 'https://avatars.githubusercontent.com/u/1?v=4',
+        },
+      },
+      githubRepoRef,
+    );
+    expect(data).toMatchObject({
+      provider: 'github',
+      title: 'ivRooom/Herta',
+      description: 'Discord Bot',
+      authorName: 'ivRooom',
+      authorIconUrl: 'https://avatars.githubusercontent.com/u/1?v=4',
+      providerName: 'GitHub',
+    });
+    expect(data?.fields).toEqual([
+      { name: '⭐ スター', value: '1,234', inline: true },
+      { name: '🍴 フォーク', value: '56', inline: true },
+      { name: '言語', value: 'TypeScript', inline: true },
+    ]);
+  });
+
+  it('不正な応答は null', () => {
+    expect(normalizeGitHubRepo(null, githubRepoRef)).toBeNull();
+    expect(normalizeGitHubRepo('text', githubRepoRef)).toBeNull();
+  });
+});
+
+describe('normalizeGitHubIssue / normalizeGitHubPull', () => {
+  const issueRef: ApiRef = { ...githubRepoRef, kind: 'issue', number: 1187 };
+  const pullRef: ApiRef = { ...githubRepoRef, kind: 'pull', number: 1193 };
+
+  it('Issue はタイトル・状態・著者を正規化し、本文を抜粋する', () => {
+    const data = normalizeGitHubIssue(
+      {
+        title: '不具合の報告',
+        body: '再現手順\n\n1. 起動する\n2. 落ちる',
+        state: 'open',
+        comments: 3,
+        created_at: '2026-12-19T08:39:29Z',
+        user: {
+          login: 'mizzz-ivr',
+          html_url: 'https://github.com/mizzz-ivr',
+          avatar_url: 'https://avatars.githubusercontent.com/u/2?v=4',
+        },
+      },
+      issueRef,
+    );
+    expect(data).toMatchObject({
+      title: '#1187 不具合の報告',
+      description: '再現手順 1. 起動する 2. 落ちる',
+      authorName: 'mizzz-ivr',
+      timestamp: '2026-12-19T08:39:29Z',
+    });
+    expect(data?.fields[0]).toEqual({ name: '状態', value: '🟢 Open', inline: true });
+  });
+
+  it('PR はマージ状態と変更量を正規化する', () => {
+    const data = normalizeGitHubPull(
+      {
+        title: '機能追加',
+        body: null,
+        state: 'closed',
+        merged_at: '2026-12-20T00:00:00Z',
+        draft: false,
+        additions: 769,
+        deletions: 30,
+        changed_files: 12,
+        created_at: '2026-12-19T17:00:00Z',
+        user: { login: 'mizzz-ivr', html_url: 'https://github.com/mizzz-ivr', avatar_url: null },
+      },
+      pullRef,
+    );
+    expect(data).toMatchObject({ title: '#1193 機能追加', description: null });
+    expect(data?.fields).toEqual([
+      { name: '状態', value: '🟣 Merged', inline: true },
+      { name: '変更行', value: '+769 / -30', inline: true },
+      { name: '変更ファイル', value: '12', inline: true },
+    ]);
+  });
+
+  it('タイトルが無い応答は null', () => {
+    expect(normalizeGitHubIssue({ state: 'open' }, issueRef)).toBeNull();
+    expect(normalizeGitHubPull({}, pullRef)).toBeNull();
+  });
+});
+
+const steamRef: ApiRef = {
+  provider: 'steam',
+  url: 'https://store.steampowered.com/app/1245620/ELDEN_RING/',
+  canonicalUrl: 'https://store.steampowered.com/app/1245620/',
+  appId: 1245620,
+};
+
+describe('normalizeSteamApp', () => {
+  it('ゲーム情報を正規化する (割引価格・ジャンル・開発元)', () => {
+    const data = normalizeSteamApp(
+      {
+        '1245620': {
+          success: true,
+          data: {
+            name: 'ELDEN RING',
+            short_description: 'アクションRPG',
+            header_image: 'https://shared.akamai.steamstatic.com/header.jpg',
+            is_free: false,
+            price_overview: {
+              currency: 'JPY',
+              final_formatted: '¥ 7,040',
+              discount_percent: 20,
+            },
+            release_date: { coming_soon: false, date: '2022年2月25日' },
+            genres: [{ id: '1', description: 'アクション' }],
+            developers: ['FromSoftware Inc.'],
+          },
+        },
+      },
+      steamRef,
+    );
+    expect(data).toMatchObject({
+      provider: 'steam',
+      title: 'ELDEN RING',
+      description: 'アクションRPG',
+      thumbnailUrl: 'https://shared.akamai.steamstatic.com/header.jpg',
+      providerName: 'Steam',
+    });
+    expect(data?.fields).toEqual([
+      { name: '価格', value: '¥ 7,040 (20% OFF)', inline: true },
+      { name: '発売日', value: '2022年2月25日', inline: true },
+      { name: 'ジャンル', value: 'アクション', inline: true },
+      { name: '開発元', value: 'FromSoftware Inc.', inline: true },
+    ]);
+  });
+
+  it('無料ゲームは価格が「無料」になる', () => {
+    const data = normalizeSteamApp(
+      { '1245620': { success: true, data: { name: 'Free Game', is_free: true } } },
+      steamRef,
+    );
+    expect(data?.fields).toEqual([{ name: '価格', value: '無料', inline: true }]);
+  });
+
+  it('success=false や該当アプリ無しは null', () => {
+    expect(normalizeSteamApp({ '1245620': { success: false } }, steamRef)).toBeNull();
+    expect(normalizeSteamApp({}, steamRef)).toBeNull();
+    expect(normalizeSteamApp(null, steamRef)).toBeNull();
+  });
+});
+
+const nicoRef: ApiRef = {
+  provider: 'nicovideo',
+  url: 'https://www.nicovideo.jp/watch/sm9',
+  canonicalUrl: 'https://www.nicovideo.jp/watch/sm9',
+  videoId: 'sm9',
+};
+
+const THUMB_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<nicovideo_thumb_response status="ok"><thumb><video_id>sm9</video_id><title>テスト動画 &amp; 本編</title><description>説明&lt;テスト&gt;</description><thumbnail_url>https://nicovideo.cdn.nimg.jp/thumbnails/9/9</thumbnail_url><first_retrieve>2007-03-06T00:33:00+09:00</first_retrieve><length>5:20</length><view_counter>23168170</view_counter><comment_num>5713362</comment_num><mylist_counter>183332</mylist_counter><watch_url>https://www.nicovideo.jp/watch/sm9</watch_url><user_id>4</user_id><user_nickname>中の</user_nickname><user_icon_url>https://img.nicoprofile.nimg.jp/icon.jpg</user_icon_url></thumb></nicovideo_thumb_response>`;
+
+describe('normalizeNicovideoThumb', () => {
+  it('getthumbinfo の XML を正規化する (エンティティ復号を含む)', () => {
+    const data = normalizeNicovideoThumb(THUMB_XML, nicoRef);
+    expect(data).toMatchObject({
+      provider: 'nicovideo',
+      title: 'テスト動画 & 本編',
+      description: '説明<テスト>',
+      thumbnailUrl: 'https://nicovideo.cdn.nimg.jp/thumbnails/9/9',
+      authorName: '中の',
+      authorUrl: 'https://www.nicovideo.jp/user/4',
+      authorIconUrl: 'https://img.nicoprofile.nimg.jp/icon.jpg',
+      providerName: 'ニコニコ動画',
+      timestamp: '2007-03-06T00:33:00+09:00',
+    });
+    expect(data?.fields).toEqual([
+      { name: '▶ 再生数', value: '23,168,170', inline: true },
+      { name: '💬 コメント', value: '5,713,362', inline: true },
+      { name: '長さ', value: '5:20', inline: true },
+    ]);
+  });
+
+  it('status=fail の XML は null', () => {
+    const failXml =
+      '<nicovideo_thumb_response status="fail"><error><code>NOT_FOUND</code></error></nicovideo_thumb_response>';
+    expect(normalizeNicovideoThumb(failXml, nicoRef)).toBeNull();
+    expect(normalizeNicovideoThumb('', nicoRef)).toBeNull();
+  });
+});
+
+function jsonFetch(payload: unknown, ok = true): ApiFetchLike {
+  return vi.fn(async () => ({
+    ok,
+    status: ok ? 200 : 500,
+    json: async () => payload,
+    text: async () => JSON.stringify(payload),
+  }));
+}
+
+describe('fetchApiData', () => {
+  it('GitHub は REST API を叩き、成功結果をキャッシュして再取得しない', async () => {
+    const fetchFn = jsonFetch({
+      full_name: 'ivRooom/Herta',
+      description: null,
+      stargazers_count: 1,
+      forks_count: 2,
+      language: 'TypeScript',
+      owner: { login: 'ivRooom', html_url: 'https://github.com/ivRooom', avatar_url: null },
+    });
+    const first = await fetchApiData(githubRepoRef, { fetchFn, now: () => 1000 });
+    expect(first?.title).toBe('ivRooom/Herta');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(fetchFn).toHaveBeenCalledWith(
+      'https://api.github.com/repos/ivRooom/Herta',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Accept: 'application/vnd.github+json' }),
+      }),
+    );
+
+    const second = await fetchApiData(githubRepoRef, { fetchFn, now: () => 2000 });
+    expect(second?.title).toBe('ivRooom/Herta');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('GitHub のキャッシュは TTL を過ぎたら再取得する', async () => {
+    const fetchFn = jsonFetch({ full_name: 'ivRooom/Herta', owner: { login: 'ivRooom' } });
+    await fetchApiData(githubRepoRef, { fetchFn, now: () => 0 });
+    await fetchApiData(githubRepoRef, { fetchFn, now: () => 11 * 60 * 1000 });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('失敗はキャッシュせず null を返す (fail-soft)', async () => {
+    const fetchFn = jsonFetch({ message: 'API rate limit exceeded' }, false);
+    await expect(fetchApiData(githubRepoRef, { fetchFn })).resolves.toBeNull();
+    await expect(fetchApiData(githubRepoRef, { fetchFn })).resolves.toBeNull();
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('Steam は appdetails を叩く', async () => {
+    const fetchFn = jsonFetch({
+      '1245620': { success: true, data: { name: 'ELDEN RING', is_free: false } },
+    });
+    const data = await fetchApiData(steamRef, { fetchFn });
+    expect(data?.title).toBe('ELDEN RING');
+    expect(fetchFn).toHaveBeenCalledWith(
+      'https://store.steampowered.com/api/appdetails?appids=1245620&cc=jp&l=japanese',
+      expect.anything(),
+    );
+  });
+
+  it('ニコニコ動画は getthumbinfo を叩き XML を読む', async () => {
+    const fetchFn: ApiFetchLike = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => null,
+      text: async () => THUMB_XML,
+    }));
+    const data = await fetchApiData(nicoRef, { fetchFn });
+    expect(data?.title).toBe('テスト動画 & 本編');
+    expect(fetchFn).toHaveBeenCalledWith(
+      'https://ext.nicovideo.jp/api/getthumbinfo/sm9',
+      expect.anything(),
+    );
+  });
+
+  it('fetch が例外を投げても null (fail-soft)', async () => {
+    const fetchFn: ApiFetchLike = vi.fn(async () => {
+      throw new Error('network');
+    });
+    await expect(fetchApiData(steamRef, { fetchFn })).resolves.toBeNull();
+  });
+});
+
+describe('buildApiEmbed', () => {
+  it('ある要素だけを Embed に載せる', () => {
+    const embed = buildApiEmbed({
+      provider: 'steam',
+      url: 'https://store.steampowered.com/app/1245620/',
+      title: 'ELDEN RING',
+      description: null,
+      authorName: null,
+      authorUrl: null,
+      authorIconUrl: null,
+      thumbnailUrl: 'https://example.com/header.jpg',
+      fields: [{ name: '価格', value: '無料', inline: true }],
+      providerName: 'Steam',
+      timestamp: null,
+    });
+    expect(embed).toMatchObject({
+      title: 'ELDEN RING',
+      color: 0x1b2838,
+      image: { url: 'https://example.com/header.jpg' },
+      footer: { text: 'Steam' },
+    });
+    expect(embed.author).toBeUndefined();
+    expect(embed.description).toBeUndefined();
+  });
+});
+
+describe('stripHtml', () => {
+  it('タグを半角スペースに置き換える', () => {
+    expect(stripHtml('<b>abc</b>def')).toBe(' abc def');
+    expect(stripHtml('<p class="x">本文</p>')).toBe(' 本文 ');
+    expect(stripHtml('タグ無し')).toBe('タグ無し');
+  });
+
+  it('閉じ括弧の無い "<" はそのまま残す', () => {
+    expect(stripHtml('a < b')).toBe('a < b');
+    expect(stripHtml('a <b')).toBe('a <b');
+    expect(stripHtml('<<>')).toBe(' ');
+  });
+
+  it('長大・悪性入力でも完了し結果が妥当である', () => {
+    const unclosed = '<'.repeat(100_000);
+    expect(stripHtml(unclosed)).toBe(unclosed);
+    const repeated = '<a'.repeat(50_000);
+    expect(stripHtml(repeated)).toBe(repeated);
+    const mixed = `<div>${'x'.repeat(50_000)}</div>`;
+    expect(stripHtml(mixed)).toBe(` ${'x'.repeat(50_000)} `);
+  });
+});
