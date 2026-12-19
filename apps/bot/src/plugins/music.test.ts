@@ -4,6 +4,7 @@ vi.mock('../music/session-manager.js', () => ({
   DEFAULT_IDLE_LEAVE_MS: 60_000,
   musicSessionManager: {
     requestPlay: vi.fn(),
+    requestTracks: vi.fn(async () => ({ status: 'not_found' })),
     leave: vi.fn(async () => false),
     snapshot: vi.fn(() => null),
     isActive: () => false,
@@ -22,6 +23,7 @@ vi.mock('../music/session-manager.js', () => ({
   },
   isMusicActive: () => false,
   setMusicTrackChangeHandler: vi.fn(),
+  setMusicTrackStartedHandler: vi.fn(),
 }));
 
 const {
@@ -118,6 +120,8 @@ describe('musicPlugin', () => {
       'seek',
       'remove',
       'clear',
+      'playlist',
+      'recent',
     ]);
   });
 

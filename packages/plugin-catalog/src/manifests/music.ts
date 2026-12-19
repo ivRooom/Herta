@@ -3,9 +3,9 @@ import type { PluginManifest } from '@herta/shared';
 export const musicManifest: PluginManifest = {
   id: 'music',
   name: 'Music',
-  version: '1.1.0',
+  version: '1.2.0',
   description:
-    'ボイスチャンネルで音楽を再生します。`/music play`で曲名検索またはYouTube / SoundCloudのURLから再生でき、キューへの追加や一覧表示、スキップ・一時停止・ループ・音量などの制御もできます。再生にはLavalink基盤が必要です',
+    'ボイスチャンネルで音楽を再生します。`/music play`で曲名検索またはYouTube / SoundCloudのURLから再生でき、キューへの追加や一覧表示、スキップ・一時停止・ループ・音量などの制御もできます。現在のキューを名前付きプレイリストとして保存・呼び出しでき、最近再生した曲の履歴も表示できます。再生にはLavalink基盤が必要です',
   author: { name: 'Herta' },
   category: 'fun',
   permissions: [
@@ -187,6 +187,36 @@ export const musicManifest: PluginManifest = {
         {
           name: 'clear',
           description: 'キューを空にします (再生中の曲はそのまま再生されます)',
+        },
+        {
+          name: 'playlist',
+          description:
+            'プレイリストを保存・呼び出しします (保存/削除は自分のプレイリストだけが対象です)',
+          options: [
+            {
+              name: 'action',
+              description: '操作の種類',
+              type: 'string',
+              required: true,
+              choices: [
+                { name: '保存 (現在のキューを名前付きで保存)', value: 'save' },
+                { name: '呼び出し (キューへ追加)', value: 'load' },
+                { name: '一覧 (自分のプレイリスト)', value: 'list' },
+                { name: '表示 (中身を見る)', value: 'show' },
+                { name: '削除', value: 'delete' },
+              ],
+            },
+            {
+              name: 'name',
+              description: 'プレイリスト名 (一覧以外で必要、100文字まで)',
+              type: 'string',
+              required: false,
+            },
+          ],
+        },
+        {
+          name: 'recent',
+          description: '最近再生した曲の履歴を表示します (直近20件)',
         },
       ],
     },
