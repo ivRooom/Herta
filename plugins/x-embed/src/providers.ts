@@ -633,9 +633,33 @@ function excerptBody(value: unknown): string | null {
   return collapsed.length > 0 ? collapsed : null;
 }
 
-/** Steam の short_description 等に混ざる HTML タグを取り除く */
-function stripHtml(value: string): string {
-  return value.replace(/<[^>]*>/g, ' ');
+/**
+ * Steam の short_description 等に混ざる HTML タグを取り除く。
+ * 正規表現 (/<[^>]*>/g) だと、'>' を含まない '<' の長い繰り返しに対して
+ * 開始位置ごとに再走査する多項式バックトラッキングになる (CodeQL
+ * js/polynomial-redos)。'<' から次の '>' までをタグとして読み飛ばす
+ * 線形走査に置き換える (タグ部分は正規表現版と同じく半角スペース1つに置換)。
+ */
+export function stripHtml(value: string): string {
+  let result = '';
+  let index = 0;
+  while (index < value.length) {
+    if (value[index] === '<') {
+      const close = value.indexOf('>', index + 1);
+      if (close >= 0) {
+        result += ' ';
+        index = close + 1;
+        continue;
+      }
+      // 以降に '>' がもう無いので残りはタグにならない。ここで打ち切らないと
+      // '<' ごとに末尾まで再走査して二乗時間になる。
+      result += value.slice(index);
+      break;
+    }
+    result += value[index]!;
+    index += 1;
+  }
+  return result;
 }
 
 /**

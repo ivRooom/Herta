@@ -10,6 +10,7 @@ import {
   normalizeNicovideoThumb,
   normalizeSteamApp,
   parseApiUrl,
+  stripHtml,
   resetApiProviderCache,
   type ApiFetchLike,
   type ApiRef,
@@ -447,5 +448,28 @@ describe('buildApiEmbed', () => {
     });
     expect(embed.author).toBeUndefined();
     expect(embed.description).toBeUndefined();
+  });
+});
+
+describe('stripHtml', () => {
+  it('タグを半角スペースに置き換える', () => {
+    expect(stripHtml('<b>abc</b>def')).toBe(' abc def');
+    expect(stripHtml('<p class="x">本文</p>')).toBe(' 本文 ');
+    expect(stripHtml('タグ無し')).toBe('タグ無し');
+  });
+
+  it('閉じ括弧の無い "<" はそのまま残す', () => {
+    expect(stripHtml('a < b')).toBe('a < b');
+    expect(stripHtml('a <b')).toBe('a <b');
+    expect(stripHtml('<<>')).toBe(' ');
+  });
+
+  it('長大・悪性入力でも完了し結果が妥当である', () => {
+    const unclosed = '<'.repeat(100_000);
+    expect(stripHtml(unclosed)).toBe(unclosed);
+    const repeated = '<a'.repeat(50_000);
+    expect(stripHtml(repeated)).toBe(repeated);
+    const mixed = `<div>${'x'.repeat(50_000)}</div>`;
+    expect(stripHtml(mixed)).toBe(` ${'x'.repeat(50_000)} `);
   });
 });
