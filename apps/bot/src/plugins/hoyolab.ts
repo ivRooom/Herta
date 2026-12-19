@@ -2,7 +2,13 @@ import { createHmac, randomUUID } from 'node:crypto';
 import type { PrismaClient } from '@herta/db';
 import { hoyolabManifest } from '@herta/plugin-catalog';
 import { definePlugin, type CommandHandler } from '@herta/plugin-sdk';
-import { EmbedBuilder, type ChatInputCommandInteraction } from 'discord.js';
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  EmbedBuilder,
+  type ChatInputCommandInteraction,
+} from 'discord.js';
 
 /**
  * HoYoLAB Check-in (Herta #1178、ivrm-web Epic #2977 の H1):
@@ -27,6 +33,13 @@ import { EmbedBuilder, type ChatInputCommandInteraction } from 'discord.js';
  *
  * 表示文言はメンバー向けのみ: API の outcome / エラーコード等の
  * 内部分類はプラグイン内の対応表で日本語に変換してから出す。
+ *
+ * /hoyolab-link (M3、ivrm-web #3171 / Herta #1181) は登録状態の
+ * 提示とポータル導線だけを行う: Bot API の読み取り専用ルート
+ * (POST /hoyolab/bot/link-status) が状態だけを返し、素材
+ * (Cookie / authkey) は Discord 経由で一切扱わない。導線先は
+ * ポータルの設定ページ (連携管理と2段階ウィザードの同居先) で、
+ * かんたん連携のスタレ分だけ祈願履歴ページへのボタンも併記する。
  */
 
 const FETCH_TIMEOUT_MS = 30_000;
@@ -41,6 +54,17 @@ export const HOYOLAB_UNAVAILABLE_MESSAGE =
 
 export const HOYOLAB_IN_PROGRESS_MESSAGE =
   'チェックインを実行中です。終わってからもう一度お試しください。';
+
+export const HOYOLAB_LINK_STATUS_PATH = '/hoyolab/bot/link-status';
+// 連携管理 (ゲームアカウント連携パネル) と M2 の2段階ウィザードは
+// ポータルの設定ページに同居する。2段階の入口はここが正。
+export const HOYOLAB_SETTINGS_URL = 'https://member.ivrm.jp/settings';
+// かんたん連携 (スタレ) の貼り付け先は祈願履歴パネル (gacha-import と同じ)
+export const HOYOLAB_STARRAIL_GACHA_URL = 'https://member.ivrm.jp/games/hsr';
+
+export const HOYOLAB_LINK_UNAVAILABLE_MESSAGE =
+  'HoYoLAB連携は現在有効化されていません（運営側の設定待ちです）。ポータルの連携ページはこちら: ' +
+  HOYOLAB_SETTINGS_URL;
 
 // ---------------------------------------------------------------------------
 // Config (Studio プラグイン設定が正本。既定は無効)
@@ -287,6 +311,143 @@ export function buildHoyolabCheckinEmbed(run: HoyolabCheckinRun): EmbedBuilder {
 }
 
 // ---------------------------------------------------------------------------
+// 連携状態 (状態の語彙は ivrm-web hoyolab-link-status.ts が正本)
+// ---------------------------------------------------------------------------
+
+export type HoyolabFullLinkState = 'registered' | 'not_registered' | 'expired';
+
+export interface HoyolabLinkStatus {
+  full: { state: HoyolabFullLinkState; updatedAt: string | null };
+  easy: {
+    starrail: { state: 'saved' | 'not_saved'; expiresAt: string | null };
+  };
+}
+
+function isNullableApiString(value: unknown): value is string | null {
+  return value === null || (typeof value === 'string' && value.length > 0);
+}
+
+export function parseHoyolabLinkStatus(
+  data: Record<string, unknown> | null,
+): HoyolabLinkStatus | null {
+  if (!data || data['status'] !== 'ok') return null;
+  const full = data['full'];
+  const easy = data['easy'];
+  if (!isRecord(full) || !isRecord(easy)) return null;
+  const fullState = full['state'];
+  if (fullState !== 'registered' && fullState !== 'not_registered' && fullState !== 'expired') {
+    return null;
+  }
+  const updatedAt = full['updatedAt'];
+  if (!isNullableApiString(updatedAt)) return null;
+  const starrail = easy['starrail'];
+  if (!isRecord(starrail)) return null;
+  const easyState = starrail['state'];
+  if (easyState !== 'saved' && easyState !== 'not_saved') return null;
+  const expiresAt = starrail['expiresAt'];
+  if (!isNullableApiString(expiresAt)) return null;
+  return {
+    full: { state: fullState, updatedAt },
+    easy: { starrail: { state: easyState, expiresAt } },
+  };
+}
+
+const jstDateFormat = new Intl.DateTimeFormat('ja-JP', {
+  timeZone: 'Asia/Tokyo',
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
+});
+
+function formatJstDate(iso: string): string | null {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  return jstDateFormat.format(date);
+}
+
+export function hoyolabFullLinkLine(status: HoyolabLinkStatus): string {
+  switch (status.full.state) {
+    case 'registered': {
+      const date = status.full.updatedAt ? formatJstDate(status.full.updatedAt) : null;
+      return date ? `✅ 登録済みです（最終登録: ${date}）` : '✅ 登録済みです';
+    }
+    case 'expired':
+      return '⚠️ 登録した連携の有効期限が切れています（再登録が必要です）';
+    default:
+      return '❌ まだ登録されていません';
+  }
+}
+
+export function hoyolabEasyLinkLine(status: HoyolabLinkStatus, now: Date = new Date()): string {
+  const notSaved = '❌ スターレのキーは保存されていません（キーの有効期限は約24時間です）';
+  const expiresAt = status.easy.starrail.expiresAt;
+  if (status.easy.starrail.state !== 'saved' || !expiresAt) return notSaved;
+  const remainingMs = new Date(expiresAt).getTime() - now.getTime();
+  if (Number.isNaN(remainingMs) || remainingMs <= 0) return notSaved;
+  const hours = Math.max(1, Math.round(remainingMs / 3_600_000));
+  return `✅ スターレのキーが保存されています（あと約${hours}時間）`;
+}
+
+export function buildHoyolabLinkStatusEmbed(
+  status: HoyolabLinkStatus,
+  now: Date = new Date(),
+): EmbedBuilder {
+  const embed = new EmbedBuilder()
+    .setTitle('🔗 HoYoLAB 連携の状態')
+    .setColor(status.full.state === 'registered' ? 0x57f287 : 0xf5b942)
+    .addFields(
+      {
+        name: 'フル連携（チェックイン・定期取り込みなど）',
+        value: hoyolabFullLinkLine(status),
+      },
+      {
+        name: 'かんたん連携（スタレの祈願履歴）',
+        value: hoyolabEasyLinkLine(status, now),
+      },
+    );
+  if (status.full.state !== 'registered') {
+    embed.addFields({
+      name: '連携・再登録の方法',
+      value: `ポータルの連携ページで登録・再登録できます。PCでは画面の案内に沿って進めてください。スマホの方は下の「かんたん連携」が使えます: ${HOYOLAB_SETTINGS_URL}`,
+    });
+  }
+  if (status.easy.starrail.state !== 'saved') {
+    embed.addFields({
+      name: 'かんたん連携について',
+      value: `スマホでも連携できます。ゲーム内で祈願履歴のページを開いてリンクをコピーし、スタレの祈願履歴ページに貼り付けてください: ${HOYOLAB_STARRAIL_GACHA_URL}`,
+    });
+  }
+  return embed;
+}
+
+export function buildHoyolabLinkStatusComponents(
+  status: HoyolabLinkStatus,
+): ActionRowBuilder<ButtonBuilder>[] {
+  const buttons = [
+    new ButtonBuilder()
+      .setStyle(ButtonStyle.Link)
+      .setLabel('ポータルで連携する')
+      .setURL(HOYOLAB_SETTINGS_URL),
+  ];
+  if (status.easy.starrail.state !== 'saved') {
+    buttons.push(
+      new ButtonBuilder()
+        .setStyle(ButtonStyle.Link)
+        .setLabel('スタレの祈願履歴ページ')
+        .setURL(HOYOLAB_STARRAIL_GACHA_URL),
+    );
+  }
+  return [new ActionRowBuilder<ButtonBuilder>().addComponents(buttons)];
+}
+
+/** link-status 用のエラー文面 (導線先が異なる bot_api_disabled だけ差し替える) */
+export function formatHoyolabLinkApiError(result: HoyolabApiResult): string {
+  const code = result.data ? apiString(result.data['code']) : null;
+  if (code === 'bot_api_disabled') return HOYOLAB_LINK_UNAVAILABLE_MESSAGE;
+  return formatHoyolabApiError(result);
+}
+
+// ---------------------------------------------------------------------------
 // 連打抑止 (同一ユーザーの実行中フラグ)
 // ---------------------------------------------------------------------------
 
@@ -322,7 +483,14 @@ interface HoyolabCommandInteraction {
   user: { id: string };
   reply(options: { content: string; flags?: number }): Promise<unknown>;
   deferReply(options?: { flags?: number }): Promise<unknown>;
-  editReply(options: string | { embeds: EmbedBuilder[] }): Promise<unknown>;
+  editReply(
+    options:
+      | string
+      | {
+          embeds?: EmbedBuilder[];
+          components?: ActionRowBuilder<ButtonBuilder>[];
+        },
+  ): Promise<unknown>;
 }
 
 export async function executeHoyolabCheckinCommand(
@@ -377,6 +545,51 @@ export async function executeHoyolabCheckinCommand(
   }
 }
 
+export async function executeHoyolabLinkCommand(
+  context: HoyolabContext,
+  interaction: HoyolabCommandInteraction,
+  env: Partial<Record<string, string | undefined>> = process.env,
+): Promise<void> {
+  const api = resolveHoyolabApiConfig(env);
+  if (!api) {
+    await interaction.reply({
+      content: HOYOLAB_LINK_UNAVAILABLE_MESSAGE,
+      flags: EPHEMERAL_FLAG,
+    });
+    return;
+  }
+  try {
+    await interaction.deferReply({ flags: EPHEMERAL_FLAG });
+    const result = await callHoyolabApi(api, HOYOLAB_LINK_STATUS_PATH, {
+      discordUserId: interaction.user.id,
+      guildId: context.guildId,
+    });
+    if (!result.ok) {
+      await interaction.editReply(formatHoyolabLinkApiError(result));
+      return;
+    }
+    const parsed = parseHoyolabLinkStatus(result.data);
+    if (!parsed) {
+      await interaction.editReply(
+        '連携の状態を取得できませんでした。時間を置いて再度お試しください。',
+      );
+      return;
+    }
+    await interaction.editReply({
+      embeds: [buildHoyolabLinkStatusEmbed(parsed)],
+      components: buildHoyolabLinkStatusComponents(parsed),
+    });
+  } catch (error) {
+    context.logger.error(
+      { error: error instanceof Error ? error.name : 'UnknownError' },
+      'Hoyolab link command failed',
+    );
+    await interaction
+      .editReply('連携の状態を確認できませんでした。少し待ってからお試しください。')
+      .catch(() => undefined);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Plugin 定義
 // ---------------------------------------------------------------------------
@@ -408,6 +621,30 @@ export const hoyolabPlugin = definePlugin<HoyolabConfig, unknown, PrismaClient>(
         );
       },
     };
-    return [checkin];
+    const link: CommandHandler<ChatInputCommandInteraction> = {
+      definition: hoyolabManifest.commands[1]!,
+      async execute(interaction) {
+        if (!interaction.guildId) {
+          await interaction.reply({
+            content: 'このコマンドはDiscordサーバー内でのみ利用できます。',
+            flags: EPHEMERAL_FLAG,
+          });
+          return;
+        }
+        const config = normalizeHoyolabConfig(context.config);
+        if (!config.enabled) {
+          await interaction.reply({
+            content: 'HoYoLAB連携は現在無効です。',
+            flags: EPHEMERAL_FLAG,
+          });
+          return;
+        }
+        await executeHoyolabLinkCommand(
+          { config, guildId: context.guildId, logger: context.logger },
+          interaction,
+        );
+      },
+    };
+    return [checkin, link];
   },
 });
