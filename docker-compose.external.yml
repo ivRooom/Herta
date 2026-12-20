@@ -65,6 +65,12 @@ services:
     extends:
       file: docker-compose.common.yml
       service: lavalink
+  # lavalink の depends_on 先。extends は兄弟サービスを取り込まないため、
+  # 本番入口でも明示的に宣言する (profile music は common 側の定義を引き継ぐ)。
+  yt-cipher:
+    extends:
+      file: docker-compose.common.yml
+      service: yt-cipher
   whisper:
     extends:
       file: docker-compose.common.yml
