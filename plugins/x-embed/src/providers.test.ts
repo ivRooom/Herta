@@ -36,13 +36,13 @@ describe('parseApiUrl / GitHub', () => {
       kind: 'repo',
       owner: 'ivRooom',
       repo: 'Herta',
-      canonicalUrl: 'https://github.com/ivRooom/Herta',
+      canonicalUrl: 'https://github.com/ivrooom/herta',
     });
     expect(parseApiUrl('https://github.com/ivRooom/Herta/issues/1187')).toMatchObject({
       provider: 'github',
       kind: 'issue',
       number: 1187,
-      canonicalUrl: 'https://github.com/ivRooom/Herta/issues/1187',
+      canonicalUrl: 'https://github.com/ivrooom/herta/issues/1187',
     });
     expect(parseApiUrl('https://github.com/ivRooom/Herta/pull/1193')).toMatchObject({
       provider: 'github',
@@ -64,6 +64,28 @@ describe('parseApiUrl / GitHub', () => {
     expect(parseApiUrl('https://github.com/ivRooom/Herta/issues')).toBeNull();
     expect(parseApiUrl('https://gist.github.com/user/0123456789abcdef')).toBeNull();
     expect(parseApiUrl('https://github.example.com/ivRooom/Herta')).toBeNull();
+  });
+
+  it('actions 組織のリポジトリは対象にする (予約パスではない)', () => {
+    expect(parseApiUrl('https://github.com/actions/checkout')).toMatchObject({
+      provider: 'github',
+      kind: 'repo',
+      owner: 'actions',
+      repo: 'checkout',
+    });
+    expect(parseApiUrl('https://github.com/actions/checkout/issues/12')).toMatchObject({
+      kind: 'issue',
+      number: 12,
+    });
+  });
+
+  it('canonicalUrl は小文字化し、owner/repo/url の表記は保持する', () => {
+    expect(parseApiUrl('https://github.com/Microsoft/TypeScript')).toMatchObject({
+      owner: 'Microsoft',
+      repo: 'TypeScript',
+      url: 'https://github.com/Microsoft/TypeScript',
+      canonicalUrl: 'https://github.com/microsoft/typescript',
+    });
   });
 });
 
@@ -127,6 +149,18 @@ describe('extractApiRefs', () => {
     const content =
       'https://github.com/ivRooom/Herta と https://github.com/ivRooom/Herta?tab=readme 、 https://nico.ms/sm9 と https://www.nicovideo.jp/watch/sm9';
     expect(extractApiRefs(content, ALL_PROVIDERS)).toHaveLength(2);
+  });
+
+  it('GitHub は大文字小文字の表記揺れも同一コンテンツとして重複排除する', () => {
+    const content =
+      'https://github.com/Microsoft/TypeScript と https://github.com/microsoft/typescript';
+    const refs = extractApiRefs(content, ALL_PROVIDERS);
+    expect(refs).toHaveLength(1);
+    expect(refs[0]).toMatchObject({
+      owner: 'Microsoft',
+      repo: 'TypeScript',
+      url: 'https://github.com/Microsoft/TypeScript',
+    });
   });
 
   it('<URL> と ||URL|| の内側は対象外', () => {
@@ -415,6 +449,43 @@ describe('fetchApiData', () => {
       'https://ext.nicovideo.jp/api/getthumbinfo/sm9',
       expect.anything(),
     );
+  });
+
+  it('キャッシュヒット時は現在の投稿URLを保持する (#issuecomment 違いの取り違え防止)', async () => {
+    const fetchFn = jsonFetch({
+      title: 'タイトル',
+      state: 'open',
+      comments: 3,
+      body: null,
+      user: { login: 'ivRooom' },
+    });
+    const firstRef = parseApiUrl('https://github.com/ivRooom/Herta/issues/1187#issuecomment-10');
+    const secondRef = parseApiUrl('https://github.com/ivRooom/Herta/issues/1187#issuecomment-20');
+    expect(firstRef?.canonicalUrl).toBe(secondRef?.canonicalUrl);
+    const first = await fetchApiData(firstRef!, { fetchFn, now: () => 1000 });
+    expect(first?.url).toBe('https://github.com/ivRooom/Herta/issues/1187#issuecomment-10');
+    const second = await fetchApiData(secondRef!, { fetchFn, now: () => 2000 });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(second?.url).toBe('https://github.com/ivRooom/Herta/issues/1187#issuecomment-20');
+  });
+
+  it('本文の読み取りが止まってもタイムアウトで打ち切る', async () => {
+    const fetchFn: ApiFetchLike = vi.fn(async (_url, init) => ({
+      ok: true,
+      status: 200,
+      json: () =>
+        new Promise<unknown>((resolve, reject) => {
+          const timer = setTimeout(() => resolve({}), 2000);
+          init?.signal?.addEventListener('abort', () => {
+            clearTimeout(timer);
+            reject(new Error('aborted'));
+          });
+        }),
+      text: async () => '',
+    }));
+    const startedAt = Date.now();
+    await expect(fetchApiData(steamRef, { fetchFn, timeoutMs: 30 })).resolves.toBeNull();
+    expect(Date.now() - startedAt).toBeLessThan(1000);
   });
 
   it('fetch が例外を投げても null (fail-soft)', async () => {

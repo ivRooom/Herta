@@ -74,11 +74,11 @@ export const GITHUB_CACHE_TTL_MS = 10 * 60 * 1000;
 const GITHUB_CACHE_MAX_ENTRIES = 200;
 
 // github.com の予約パス (ユーザー/組織名として使えない先頭セグメント)。
-// これらを owner と誤認すると無駄な API 呼び出しになるため抽出段階で除外する
+// これらを owner と誤認すると無駄な API 呼び出しになるため抽出段階で除外する。
+// 注意: `actions` は実在する組織 (actions/checkout 等) なので含めない
 const GITHUB_RESERVED_OWNERS = new Set([
   'about',
   'account',
-  'actions',
   'apps',
   'blog',
   'codespaces',
@@ -174,11 +174,15 @@ function parseGitHubUrl(parsed: URL, host: string, originalUrl: string): ApiRef 
   const repo = repoSegment.endsWith('.git') ? repoSegment.slice(0, -4) : repoSegment;
   if (!GITHUB_REPO_PATTERN.test(repo) || repo === '.' || repo === '..') return null;
 
+  // canonicalUrl は重複排除・キャッシュキー専用。GitHub の owner/repo は
+  // 大文字小文字を区別しないため小文字化し、表記揺れを同一コンテンツとして扱う
+  // (ref.owner / ref.repo / ref.url は投稿どおりの表記を保持する)
+  const canonicalBase = `https://github.com/${owner.toLowerCase()}/${repo.toLowerCase()}`;
   const base = { provider: 'github' as const, url: originalUrl, owner, repo };
   if (segments.length === 2) {
     return {
       ...base,
-      canonicalUrl: `https://github.com/${owner}/${repo}`,
+      canonicalUrl: canonicalBase,
       kind: 'repo',
       number: null,
     };
@@ -188,7 +192,7 @@ function parseGitHubUrl(parsed: URL, host: string, originalUrl: string): ApiRef 
     if (segments[2] === 'issues') {
       return {
         ...base,
-        canonicalUrl: `https://github.com/${owner}/${repo}/issues/${number}`,
+        canonicalUrl: `${canonicalBase}/issues/${number}`,
         kind: 'issue',
         number,
       };
@@ -196,7 +200,7 @@ function parseGitHubUrl(parsed: URL, host: string, originalUrl: string): ApiRef 
     if (segments[2] === 'pull') {
       return {
         ...base,
-        canonicalUrl: `https://github.com/${owner}/${repo}/pull/${number}`,
+        canonicalUrl: `${canonicalBase}/pull/${number}`,
         kind: 'pull',
         number,
       };
@@ -278,7 +282,9 @@ export async function fetchApiData(
 
   if (ref.provider === 'github') {
     const cached = readGitHubCache(ref.canonicalUrl, now());
-    if (cached) return cached;
+    // キャッシュ済みデータの url は最初の取得時のもの。#issuecomment 等の違いで
+    // 今回の投稿 URL と食い違うため、現在の ref の URL に差し替えて返す
+    if (cached) return { ...cached, url: ref.url };
     const data = await fetchGitHub(ref, fetchFn, timeoutMs);
     if (data) writeGitHubCache(ref.canonicalUrl, data, now());
     return data;
@@ -362,13 +368,7 @@ async function fetchJson(
   timeoutMs: number,
   headers?: Record<string, string>,
 ): Promise<unknown | null> {
-  const response = await fetchWithTimeout(fetchFn, url, timeoutMs, headers);
-  if (!response) return null;
-  try {
-    return await response.json();
-  } catch {
-    return null;
-  }
+  return fetchWithTimeout(fetchFn, url, timeoutMs, headers, (response) => response.json());
 }
 
 async function fetchText(
@@ -376,21 +376,21 @@ async function fetchText(
   url: string,
   timeoutMs: number,
 ): Promise<string | null> {
-  const response = await fetchWithTimeout(fetchFn, url, timeoutMs);
-  if (!response) return null;
-  try {
-    return await response.text();
-  } catch {
-    return null;
-  }
+  return fetchWithTimeout(fetchFn, url, timeoutMs, undefined, (response) => response.text());
 }
 
-async function fetchWithTimeout(
+/**
+ * ヘッダ到着だけでなく本文の読み取り完了までタイムアウトを維持する。
+ * タイマーをヘッダ時点で解除すると、本文が止まったまま無制限にぶら下がり得る。
+ * タイムアウト・デコード失敗はすべて null (fail-soft)。
+ */
+async function fetchWithTimeout<T>(
   fetchFn: ApiFetchLike,
   url: string,
   timeoutMs: number,
-  headers?: Record<string, string>,
-): Promise<ApiFetchResponseLike | null> {
+  headers: Record<string, string> | undefined,
+  consume: (response: ApiFetchResponseLike) => Promise<T>,
+): Promise<T | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -398,7 +398,8 @@ async function fetchWithTimeout(
       signal: controller.signal,
       ...(headers ? { headers } : {}),
     });
-    return response.ok ? response : null;
+    if (!response.ok) return null;
+    return await consume(response);
   } catch {
     return null;
   } finally {
