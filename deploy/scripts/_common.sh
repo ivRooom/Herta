@@ -115,6 +115,9 @@ pull_production_images() {
   else
     ${COMPOSE} pull redis nginx caddy api
   fi
+  # 音楽サイドカー (profile music) も明示的に取得する (#1197)。yt-cipher は
+  # pull_policy: always でもあるが、lavalink の固定タグ含め鮮度を揃える。
+  ${COMPOSE} pull lavalink yt-cipher
 }
 
 verify_app_image() {
@@ -153,6 +156,37 @@ verify_running_services() {
       return 1
     fi
   done
+  verify_music_services
+}
+
+# 音楽サイドカー (profile music) の着地確認 (#1197)。profile が通常デプロイで
+# 有効化されるようになったため、lavalink / yt-cipher の不在・停止は静かな
+# 劣化ではなくデプロイ失敗として扱う。あわせて lavalink ログの cipher 関連
+# 出力 (remote cipher 経路の証跡) を確認する。ただしログ文言は版で変わり
+# 得るため、見つからない場合は警告に留める。external mode では生ログ参照が
+# herta_compose で禁止されているため、ログ確認はスキップする。
+verify_music_services() {
+  echo "=== 音楽サイドカー稼働確認 (lavalink / yt-cipher) ==="
+  local service container_id
+  for service in lavalink yt-cipher; do
+    container_id="$(${COMPOSE} ps -q "${service}")"
+    if [ -z "${container_id}" ]; then
+      echo "ERROR: ${service}コンテナが存在しません。profile music が有効化されていない可能性があります。" >&2
+      return 1
+    fi
+    if [ "$(docker inspect --format '{{.State.Running}}' "${container_id}")" != "true" ]; then
+      echo "ERROR: ${service}コンテナが停止しています。" >&2
+      ${COMPOSE} logs --tail=100 "${service}" || true
+      return 1
+    fi
+  done
+  if [[ "${HERTA_SELECTED_DATABASE_MODE:-local}" = external ]]; then
+    echo "external mode のため lavalink ログ確認はスキップします (生ログは運用手順で確認)"
+  elif ${COMPOSE} logs --tail=200 lavalink 2>/dev/null | grep -qi 'cipher'; then
+    echo "lavalink ログに cipher 関連の出力があります (remote cipher 経路)"
+  else
+    echo "WARNING: lavalink ログに cipher 関連の出力が見つかりませんでした。" >&2
+  fi
 }
 
 verify_migration() {
