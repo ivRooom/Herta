@@ -416,6 +416,9 @@ services:
   yt-cipher:
     profiles: ['music']
     image: ghcr.io/kikkia/yt-cipher:master
+    # :master は up のたびに引き直さないとホストの旧イメージが残り続ける
+    # ため、このサービスだけ常時 pull する (鮮度が対策の要であるため)。
+    pull_policy: always
     restart: unless-stopped
     init: true
     cap_drop: ['ALL']
