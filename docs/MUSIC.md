@@ -33,7 +33,9 @@ Issue: Epic #1166 / S1 #1168 / S2 #1169 / S3a #1170 / cipher 対策 #1194 / 設�
     player `32ecd6ef` で `Must find sig function from script` となり TV の
     ログイン通過後も全曲再生失敗）ため使わない
 - cipher サイドカー: yt-cipher（`ghcr.io/kikkia/yt-cipher:master`、compose
-  profile `music`、ホストへポート公開なし、Lavalink からのみ到達可能）。
+  profile `music`、ホストへポート公開なし。到達範囲は compose ネットワーク
+  内に限られるが、ネットワーク内の他サービスからも到達しうるため、防御は
+  ネットワーク境界ではなく `API_TOKEN` の認証が担う）。
   cipher の鮮度が要る性質上、upstream 公式 compose と同じく `:master` を使う。
   認証は `API_TOKEN`（env `YT_CIPHER_PASSWORD`、Lavalink 側の
   `remoteCipher.password` と同値）。プレイヤー変種は `OVERRIDE_PLAYER_VARIANT=IAS`
