@@ -8,6 +8,8 @@ export interface XEmbedConfig {
   linkVideoWithFixupx: boolean;
   /** 引用ツイートの「引用元ポストを見る」ボタンを表示する (引用元表示機能の ON/OFF) */
   showQuotedTweet: boolean;
+  /** 「後で通知」ボタンと DM リマインダーを有効にする (S7) */
+  enableReminders: boolean;
   /** プロバイダ (S3: oEmbed / S4・S5a: 公開 API 等) のサービス別 ON/OFF */
   providers: XEmbedProvidersConfig;
 }
@@ -31,6 +33,7 @@ export const DEFAULT_X_EMBED_CONFIG: XEmbedConfig = {
   maxEmbedsPerMessage: 2,
   linkVideoWithFixupx: true,
   showQuotedTweet: true,
+  enableReminders: true,
   providers: {
     youtube: true,
     spotify: true,
@@ -62,6 +65,7 @@ export function normalizeXEmbedConfig(value: unknown): XEmbedConfig {
       DEFAULT_X_EMBED_CONFIG.linkVideoWithFixupx,
     ),
     showQuotedTweet: toBoolean(source.showQuotedTweet, DEFAULT_X_EMBED_CONFIG.showQuotedTweet),
+    enableReminders: toBoolean(source.enableReminders, DEFAULT_X_EMBED_CONFIG.enableReminders),
     providers: normalizeProviders(source.providers),
   };
 }
