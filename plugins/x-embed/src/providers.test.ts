@@ -4,15 +4,19 @@ import {
   buildApiEmbed,
   extractApiRefs,
   fetchApiData,
+  normalizeBoothItem,
+  normalizeBoothOpenGraph,
   normalizeGitHubIssue,
   normalizeGitHubPull,
   normalizeGitHubRepo,
   normalizeNicovideoThumb,
   normalizeSteamApp,
   parseApiUrl,
+  parseOpenGraphTags,
   stripHtml,
   resetApiProviderCache,
   type ApiFetchLike,
+  type ApiFetchResponseLike,
   type ApiRef,
 } from './providers.js';
 
@@ -23,6 +27,7 @@ const ALL_PROVIDERS: XEmbedProvidersConfig = {
   github: true,
   steam: true,
   nicovideo: true,
+  booth: true,
 };
 
 beforeEach(() => {
@@ -137,6 +142,39 @@ describe('parseApiUrl / ニコニコ動画', () => {
   });
 });
 
+describe('parseApiUrl / Booth', () => {
+  it('ロケール付きURLとショップサブドメインURLを検出する', () => {
+    expect(parseApiUrl('https://booth.pm/ja/items/7668331')).toMatchObject({
+      provider: 'booth',
+      itemId: 7668331,
+      canonicalUrl: 'https://booth.pm/ja/items/7668331',
+    });
+    expect(parseApiUrl('https://booth.pm/en/items/7668331')).toMatchObject({
+      provider: 'booth',
+      itemId: 7668331,
+    });
+    expect(parseApiUrl('https://example.booth.pm/items/7668331')).toMatchObject({
+      provider: 'booth',
+      itemId: 7668331,
+      url: 'https://example.booth.pm/items/7668331',
+      canonicalUrl: 'https://booth.pm/ja/items/7668331',
+    });
+    expect(parseApiUrl('https://booth.pm/ja/items/7668331?from=shop')).toMatchObject({
+      itemId: 7668331,
+    });
+  });
+
+  it('商品ページ以外のURLは対象外', () => {
+    // ロケール無しの booth.pm/items/<id> は実在しない (2026-12-21 実測で 404)
+    expect(parseApiUrl('https://booth.pm/items/7668331')).toBeNull();
+    expect(parseApiUrl('https://booth.pm/ja/items/abc')).toBeNull();
+    expect(parseApiUrl('https://booth.pm/ja/browse/%E6%BC%AB%E7%94%BB')).toBeNull();
+    expect(parseApiUrl('https://example.booth.pm/items/7668331/wish_list')).toBeNull();
+    expect(parseApiUrl('https://example.booth.pm/')).toBeNull();
+    expect(parseApiUrl('https://booth.example.com/ja/items/7668331')).toBeNull();
+  });
+});
+
 describe('extractApiRefs', () => {
   it('無効化されたプロバイダは抽出しない', () => {
     const content =
@@ -149,6 +187,12 @@ describe('extractApiRefs', () => {
     const content =
       'https://github.com/ivRooom/Herta と https://github.com/ivRooom/Herta?tab=readme 、 https://nico.ms/sm9 と https://www.nicovideo.jp/watch/sm9';
     expect(extractApiRefs(content, ALL_PROVIDERS)).toHaveLength(2);
+  });
+
+  it('Booth は providers.booth=false で抽出せず、表記違いは重複排除する', () => {
+    const content = 'https://booth.pm/ja/items/7668331 と https://example.booth.pm/items/7668331';
+    expect(extractApiRefs(content, ALL_PROVIDERS)).toHaveLength(1);
+    expect(extractApiRefs(content, { ...ALL_PROVIDERS, booth: false })).toEqual([]);
   });
 
   it('GitHub は大文字小文字の表記揺れも同一コンテンツとして重複排除する', () => {
@@ -376,6 +420,109 @@ describe('normalizeNicovideoThumb', () => {
   });
 });
 
+const boothRef: ApiRef = {
+  provider: 'booth',
+  url: 'https://booth.pm/ja/items/7668331',
+  canonicalUrl: 'https://booth.pm/ja/items/7668331',
+  itemId: 7668331,
+};
+
+// 2026-12-21 実測の Booth 商品 JSON (商品 7668331) を模した形
+const BOOTH_ITEM_JSON = {
+  id: 7668331,
+  name: 'テスト商品',
+  description: '説明文です。\n2行目。',
+  price: '¥ 1,200',
+  is_sold_out: false,
+  is_end_of_sale: false,
+  published_at: '2026-11-27T22:09:46.000+09:00',
+  wish_lists_count: 117,
+  category: { id: 56, name: '漫画・マンガ' },
+  images: [
+    {
+      original: 'https://booth.pximg.net/example/i/7668331/first.jpg',
+      resized: 'https://booth.pximg.net/example/72x72.jpg',
+    },
+    { original: 'https://booth.pximg.net/example/i/7668331/second.jpg', resized: null },
+  ],
+  shop: {
+    name: 'テストショップ',
+    url: 'https://example.booth.pm/',
+    thumbnail_url: 'https://booth.pximg.net/example/icon.jpg',
+  },
+};
+
+describe('normalizeBoothItem', () => {
+  it('商品 JSON を正規化する', () => {
+    const data = normalizeBoothItem(BOOTH_ITEM_JSON, boothRef);
+    expect(data).toMatchObject({
+      provider: 'booth',
+      title: 'テスト商品',
+      description: '説明文です。 2行目。',
+      authorName: 'テストショップ',
+      authorUrl: 'https://example.booth.pm/',
+      authorIconUrl: 'https://booth.pximg.net/example/icon.jpg',
+      thumbnailUrl: 'https://booth.pximg.net/example/i/7668331/first.jpg',
+      providerName: 'BOOTH',
+      timestamp: '2026-11-27T22:09:46.000+09:00',
+    });
+    expect(data?.fields).toEqual([
+      { name: '価格', value: '¥ 1,200', inline: true },
+      { name: 'カテゴリ', value: '漫画・マンガ', inline: true },
+      { name: '♥ ほしいもの', value: '117', inline: true },
+    ]);
+  });
+
+  it('売り切れと販売終了を状態フィールドで表す', () => {
+    const soldOut = normalizeBoothItem({ ...BOOTH_ITEM_JSON, is_sold_out: true }, boothRef);
+    expect(soldOut?.fields).toContainEqual({ name: '状態', value: '売り切れ', inline: true });
+    const ended = normalizeBoothItem({ ...BOOTH_ITEM_JSON, is_end_of_sale: true }, boothRef);
+    expect(ended?.fields).toContainEqual({ name: '状態', value: '販売終了', inline: true });
+  });
+
+  it('商品名が無い・形式が違う場合は null', () => {
+    expect(normalizeBoothItem({ id: 7668331 }, boothRef)).toBeNull();
+    expect(normalizeBoothItem(null, boothRef)).toBeNull();
+    expect(normalizeBoothItem('invalid', boothRef)).toBeNull();
+  });
+});
+
+const BOOTH_OGP_HTML = `<html><head>
+<meta charset="utf-8">
+<meta property="og:type" content="product">
+<meta property="og:title" content="テスト商品 - テストショップ - BOOTH">
+<meta content="説明 &amp; 補足" property="og:description">
+<meta property="og:image" content="https://booth.pximg.net/example/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+</head><body></body></html>`;
+
+describe('parseOpenGraphTags / normalizeBoothOpenGraph', () => {
+  it('og:* の meta タグを取り出す (属性順に依存しない・エンティティ復号を含む)', () => {
+    const og = parseOpenGraphTags(BOOTH_OGP_HTML);
+    expect(og.get('og:title')).toBe('テスト商品 - テストショップ - BOOTH');
+    expect(og.get('og:description')).toBe('説明 & 補足');
+    expect(og.get('og:image')).toBe('https://booth.pximg.net/example/og.jpg');
+    expect(og.has('twitter:card')).toBe(false);
+  });
+
+  it('OGP から最小限の表示を作る (末尾の " - BOOTH" を取り除く)', () => {
+    const data = normalizeBoothOpenGraph(BOOTH_OGP_HTML, boothRef);
+    expect(data).toMatchObject({
+      provider: 'booth',
+      title: 'テスト商品 - テストショップ',
+      description: '説明 & 補足',
+      thumbnailUrl: 'https://booth.pximg.net/example/og.jpg',
+      providerName: 'BOOTH',
+    });
+    expect(data?.fields).toEqual([]);
+    expect(data?.authorName).toBeNull();
+  });
+
+  it('タイトルも画像も無い HTML は null', () => {
+    expect(normalizeBoothOpenGraph('<html><head></head></html>', boothRef)).toBeNull();
+  });
+});
+
 function jsonFetch(payload: unknown, ok = true): ApiFetchLike {
   return vi.fn(async () => ({
     ok,
@@ -477,6 +624,51 @@ describe('fetchApiData', () => {
       'https://ext.nicovideo.jp/api/getthumbinfo/sm9',
       expect.anything(),
     );
+  });
+
+  it('Booth は商品 JSON を主系で叩く', async () => {
+    const fetchFn = jsonFetch(BOOTH_ITEM_JSON);
+    const data = await fetchApiData(boothRef, { fetchFn });
+    expect(data?.title).toBe('テスト商品');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(fetchFn).toHaveBeenCalledWith(
+      'https://booth.pm/ja/items/7668331.json',
+      expect.anything(),
+    );
+  });
+
+  it('Booth は JSON が失敗したら商品ページの OGP へフォールバックする', async () => {
+    const fetchFn: ApiFetchLike = vi.fn(async (url: string): Promise<ApiFetchResponseLike> => {
+      if (url.endsWith('.json')) {
+        return {
+          ok: false,
+          status: 404,
+          body: { cancel: async () => {} },
+          json: async () => ({}),
+          text: async () => '',
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+        text: async () => BOOTH_OGP_HTML,
+      };
+    });
+    const data = await fetchApiData(boothRef, { fetchFn });
+    expect(data?.title).toBe('テスト商品 - テストショップ');
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(fetchFn).toHaveBeenNthCalledWith(
+      2,
+      'https://booth.pm/ja/items/7668331',
+      expect.anything(),
+    );
+  });
+
+  it('Booth は JSON も OGP も失敗したら null (fail-soft)', async () => {
+    const fetchFn = jsonFetch({}, false);
+    await expect(fetchApiData(boothRef, { fetchFn })).resolves.toBeNull();
+    expect(fetchFn).toHaveBeenCalledTimes(2);
   });
 
   it('キャッシュヒット時は現在の投稿URLを保持する (#issuecomment 違いの取り違え防止)', async () => {

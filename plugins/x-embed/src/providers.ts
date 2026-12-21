@@ -3,7 +3,7 @@ import type { DiscordEmbedField, DiscordEmbedPayload } from './embed.js';
 import { extractCandidateUrls } from './extract.js';
 
 /**
- * 公開 API で展開できるプロバイダ (S4: GitHub / Steam / ニコニコ動画)。
+ * 公開 API で展開できるプロバイダ (S4: GitHub / Steam / ニコニコ動画、S5a: Booth)。
  * いずれも認証不要 (Secret 不要) で、取得失敗時は null を返して元リンクを残す (fail-soft)。
  * - GitHub: 公式 oEmbed が無いため公開 REST API (api.github.com) を使う。
  *   未認証は IP 単位 60 req/h のレート制限があるため、成功結果を短時間キャッシュする。
@@ -11,8 +11,11 @@ import { extractCandidateUrls } from './extract.js';
  *   価格・言語は日本向け (cc=jp / l=japanese) で取得する。
  * - ニコニコ動画: 公式 oEmbed (embed.nicovideo.jp/oembed) は 2026-12-20 実測で 404 のため、
  *   公開 API getthumbinfo (ext.nicovideo.jp) を使う。
+ * - Booth: 非公式 JSON (booth.pm/ja/items/<id>.json) を主系に使う (2026-12-21 実測で
+ *   商品名・価格・ショップ名・画像一覧まで構造化取得できることを確認)。
+ *   JSON が失敗した場合は商品ページの OGP へフォールバックする。
  */
-export type ApiProviderId = 'github' | 'steam' | 'nicovideo';
+export type ApiProviderId = 'github' | 'steam' | 'nicovideo' | 'booth';
 
 /** メッセージ本文から抽出した公開 API 対象リンク */
 export type ApiRef =
@@ -38,6 +41,12 @@ export type ApiRef =
       url: string;
       canonicalUrl: string;
       videoId: string;
+    }
+  | {
+      provider: 'booth';
+      url: string;
+      canonicalUrl: string;
+      itemId: number;
     };
 
 /** 公開 API の応答を正規化した共通表現。DBには保存しない。 */
@@ -59,12 +68,14 @@ export const API_PROVIDER_COLORS: Record<ApiProviderId, number> = {
   github: 0x24292f,
   steam: 0x1b2838,
   nicovideo: 0x252525,
+  booth: 0xfc4d50,
 };
 
 const API_PROVIDER_NAMES: Record<ApiProviderId, string> = {
   github: 'GitHub',
   steam: 'Steam',
   nicovideo: 'ニコニコ動画',
+  booth: 'BOOTH',
 };
 
 export const API_TIMEOUT_MS = 8000;
@@ -128,6 +139,9 @@ const GITHUB_NUMBER_PATTERN = /^\d{1,9}$/;
 const STEAM_APP_ID_PATTERN = /^\d{1,10}$/;
 // ニコニコ動画の動画ID (sm/nm/so 接頭辞 + 数字、または数字のみ)。lv (生放送) 等は対象外
 const NICOVIDEO_ID_PATTERN = /^(?:sm|nm|so)?\d{1,12}$/;
+const BOOTH_ITEM_ID_PATTERN = /^\d{1,10}$/;
+// booth.pm のロケールセグメント (ja / en 等の2文字)
+const BOOTH_LOCALE_PATTERN = /^[a-z]{2}$/;
 
 /**
  * 本文から公開 API 対象リンクを抽出する。
@@ -160,7 +174,8 @@ export function parseApiUrl(rawUrl: string): ApiRef | null {
   return (
     parseGitHubUrl(parsed, host, candidate) ??
     parseSteamUrl(parsed, host, candidate) ??
-    parseNicovideoUrl(parsed, host, candidate)
+    parseNicovideoUrl(parsed, host, candidate) ??
+    parseBoothUrl(parsed, host, candidate)
   );
 }
 
@@ -242,6 +257,35 @@ function parseNicovideoUrl(parsed: URL, host: string, originalUrl: string): ApiR
   };
 }
 
+function parseBoothUrl(parsed: URL, host: string, originalUrl: string): ApiRef | null {
+  const segments = parsed.pathname.split('/').filter((segment) => segment.length > 0);
+  let itemIdSegment: string | undefined;
+  if (host === 'booth.pm' || host === 'www.booth.pm') {
+    // booth.pm/<locale>/items/<id> 形式。ロケール無しの booth.pm/items/<id> は
+    // 実在しない (2026-12-21 実測で 404) ため対象にしない
+    if (
+      segments.length === 3 &&
+      BOOTH_LOCALE_PATTERN.test(segments[0]!) &&
+      segments[1] === 'items'
+    ) {
+      itemIdSegment = segments[2];
+    }
+  } else if (host.endsWith('.booth.pm')) {
+    // <shop>.booth.pm/items/<id> 形式 (Booth が返す商品の正規 URL の形)
+    if (segments.length === 2 && segments[0] === 'items') {
+      itemIdSegment = segments[1];
+    }
+  }
+  if (!itemIdSegment || !BOOTH_ITEM_ID_PATTERN.test(itemIdSegment)) return null;
+  const itemId = Number(itemIdSegment);
+  return {
+    provider: 'booth',
+    url: originalUrl,
+    canonicalUrl: `https://booth.pm/ja/items/${itemId}`,
+    itemId,
+  };
+}
+
 export interface FetchApiOptions {
   fetchFn?: ApiFetchLike;
   timeoutMs?: number;
@@ -292,6 +336,9 @@ export async function fetchApiData(
   }
   if (ref.provider === 'steam') {
     return fetchSteam(ref, fetchFn, timeoutMs);
+  }
+  if (ref.provider === 'booth') {
+    return fetchBooth(ref, fetchFn, timeoutMs);
   }
   return fetchNicovideo(ref, fetchFn, timeoutMs);
 }
@@ -361,6 +408,21 @@ async function fetchNicovideo(
   const apiUrl = `https://ext.nicovideo.jp/api/getthumbinfo/${encodeURIComponent(ref.videoId)}`;
   const xml = await fetchText(fetchFn, apiUrl, timeoutMs);
   return xml ? normalizeNicovideoThumb(xml, ref) : null;
+}
+
+async function fetchBooth(
+  ref: Extract<ApiRef, { provider: 'booth' }>,
+  fetchFn: ApiFetchLike,
+  timeoutMs: number,
+): Promise<LinkEmbedData | null> {
+  // 主系: 非公式 JSON (価格・ショップ名まで構造化されている)
+  const jsonUrl = `https://booth.pm/ja/items/${ref.itemId}.json`;
+  const payload = await fetchJson(fetchFn, jsonUrl, timeoutMs);
+  const fromJson = payload ? normalizeBoothItem(payload, ref) : null;
+  if (fromJson) return fromJson;
+  // フォールバック: 商品ページの OGP (価格・ショップ名は取れないため表示は最小限になる)
+  const html = await fetchText(fetchFn, ref.canonicalUrl, timeoutMs);
+  return html ? normalizeBoothOpenGraph(html, ref) : null;
 }
 
 async function fetchJson(
@@ -608,6 +670,169 @@ export function normalizeNicovideoThumb(
     providerName: API_PROVIDER_NAMES.nicovideo,
     timestamp: extractXmlTagValue(xml, 'first_retrieve'),
   };
+}
+
+type BoothRef = Extract<ApiRef, { provider: 'booth' }>;
+
+/**
+ * Booth 非公式 JSON を正規化する (2026-12-21 実測形式)。
+ * 価格は `price` が "¥ 1,200" のような整形済み文字列で返るため、そのまま表示する
+ * (バリエーションで価格が異なる場合は Booth 側が範囲表記等を返す)。
+ */
+export function normalizeBoothItem(payload: unknown, ref: BoothRef): LinkEmbedData | null {
+  if (!isRecord(payload)) return null;
+  const name = toText(payload.name);
+  if (!name) return null;
+  const shop = isRecord(payload.shop) ? payload.shop : null;
+
+  const fields: DiscordEmbedField[] = [];
+  const price = toText(payload.price);
+  if (price) fields.push({ name: '価格', value: price, inline: true });
+  if (payload.is_sold_out === true) {
+    fields.push({ name: '状態', value: '売り切れ', inline: true });
+  } else if (payload.is_end_of_sale === true) {
+    fields.push({ name: '状態', value: '販売終了', inline: true });
+  }
+  const category = isRecord(payload.category) ? toText(payload.category.name) : null;
+  if (category) fields.push({ name: 'カテゴリ', value: category, inline: true });
+  const wishCount = toCount(payload.wish_lists_count);
+  if (wishCount !== null && wishCount > 0) {
+    fields.push({ name: '♥ ほしいもの', value: formatNumber(wishCount), inline: true });
+  }
+
+  return {
+    provider: 'booth',
+    url: ref.url,
+    title: name,
+    description: excerptBody(payload.description),
+    authorName: shop ? toText(shop.name) : null,
+    authorUrl: shop ? toText(shop.url) : null,
+    authorIconUrl: shop ? toText(shop.thumbnail_url) : null,
+    thumbnailUrl: firstBoothImageUrl(payload.images),
+    fields,
+    providerName: API_PROVIDER_NAMES.booth,
+    timestamp: toText(payload.published_at),
+  };
+}
+
+function firstBoothImageUrl(images: unknown): string | null {
+  if (!Array.isArray(images)) return null;
+  for (const image of images) {
+    if (!isRecord(image)) continue;
+    const url = toText(image.original) ?? toText(image.resized);
+    if (url) return url;
+  }
+  return null;
+}
+
+/**
+ * Booth 商品ページの OGP から最小限の表示を作る (JSON フォールバック用)。
+ * og:title は「商品名 - ショップ名 - BOOTH」の形のため、末尾の " - BOOTH" を取り除く。
+ */
+export function normalizeBoothOpenGraph(html: string, ref: BoothRef): LinkEmbedData | null {
+  const og = parseOpenGraphTags(html);
+  const rawTitle = og.get('og:title') ?? null;
+  const title = rawTitle ? rawTitle.replace(/\s+-\s+BOOTH$/, '') || rawTitle : null;
+  const thumbnailUrl = og.get('og:image') ?? null;
+  if (!title && !thumbnailUrl) return null;
+  return {
+    provider: 'booth',
+    url: ref.url,
+    title,
+    description: excerptBody(og.get('og:description')),
+    authorName: null,
+    authorUrl: null,
+    authorIconUrl: null,
+    thumbnailUrl,
+    fields: [],
+    providerName: API_PROVIDER_NAMES.booth,
+    timestamp: null,
+  };
+}
+
+/**
+ * HTML から Open Graph の meta タグ (property="og:..." / content="...") を取り出す。
+ * meta タグの走査と属性パースはすべて indexOf ベースの線形処理にし、
+ * 正規表現の多項式バックトラッキング (CodeQL js/polynomial-redos) を避ける。
+ */
+export function parseOpenGraphTags(html: string): Map<string, string> {
+  const result = new Map<string, string>();
+  let cursor = 0;
+  while (cursor < html.length) {
+    const tagStart = indexOfAsciiCaseInsensitive(html, '<meta', cursor);
+    if (tagStart < 0) break;
+    const tagEnd = html.indexOf('>', tagStart);
+    if (tagEnd < 0) break;
+    const attributes = parseTagAttributes(html.slice(tagStart, tagEnd + 1));
+    const property = attributes.get('property') ?? attributes.get('name');
+    const content = attributes.get('content');
+    if (property && content && property.startsWith('og:') && !result.has(property)) {
+      result.set(property, decodeXmlEntities(content));
+    }
+    cursor = tagEnd + 1;
+  }
+  return result;
+}
+
+/** タグ内の key="value" / key='value' 属性を線形に読み取る */
+function parseTagAttributes(tag: string): Map<string, string> {
+  const attributes = new Map<string, string>();
+  let index = 0;
+  while (index < tag.length) {
+    // 属性名の開始位置まで読み飛ばす
+    while (index < tag.length && !isAttributeNameChar(tag[index]!)) index += 1;
+    if (index >= tag.length) break;
+    const nameStart = index;
+    while (index < tag.length && isAttributeNameChar(tag[index]!)) index += 1;
+    const name = tag.slice(nameStart, index).toLowerCase();
+    while (index < tag.length && isSpaceChar(tag[index]!)) index += 1;
+    if (tag[index] !== '=') continue;
+    index += 1;
+    while (index < tag.length && isSpaceChar(tag[index]!)) index += 1;
+    const quote = tag[index];
+    if (quote !== '"' && quote !== "'") continue;
+    index += 1;
+    const valueStart = index;
+    const valueEnd = tag.indexOf(quote, valueStart);
+    if (valueEnd < 0) break;
+    if (!attributes.has(name)) attributes.set(name, tag.slice(valueStart, valueEnd));
+    index = valueEnd + 1;
+  }
+  return attributes;
+}
+
+function isAttributeNameChar(char: string): boolean {
+  return (
+    (char >= 'a' && char <= 'z') ||
+    (char >= 'A' && char <= 'Z') ||
+    (char >= '0' && char <= '9') ||
+    char === '-' ||
+    char === '_' ||
+    char === ':' ||
+    char === '.'
+  );
+}
+
+function isSpaceChar(char: string): boolean {
+  return char === ' ' || char === '\t' || char === '\n' || char === '\r' || char === '\f';
+}
+
+/** ASCII の needle を大文字小文字を無視して探す (対象は '<meta' のみ) */
+function indexOfAsciiCaseInsensitive(haystack: string, needle: string, fromIndex: number): number {
+  const lastStart = haystack.length - needle.length;
+  for (let i = Math.max(fromIndex, 0); i <= lastStart; i += 1) {
+    let matched = true;
+    for (let j = 0; j < needle.length; j += 1) {
+      const code = haystack.charCodeAt(i + j);
+      const lower = code >= 65 && code <= 90 ? code + 32 : code;
+      if (lower !== needle.charCodeAt(j)) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return i;
+  }
+  return -1;
 }
 
 /** 公開 API の展開 Embed を組み立てる (ある要素だけ表示する)。 */
