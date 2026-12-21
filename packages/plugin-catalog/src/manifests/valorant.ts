@@ -391,6 +391,38 @@ export const valorantManifest: PluginManifest = {
           name: 'wallet',
           description: 'VALORANTポイントなどの残高を表示します（要ストア連携）',
         },
+        {
+          name: 'ranking',
+          description: 'VALORANTコミュニティランキングを表示します（連携メンバーが対象）',
+          options: [
+            {
+              name: 'metric',
+              description: 'ランキングの指標（省略時はデータのある先頭の指標）',
+              type: 'string',
+              choices: [
+                { name: 'キル数', value: 'valorant_kills' },
+                { name: '勝率', value: 'valorant_winrate' },
+                { name: '一番槍（デス数）', value: 'valorant_deaths' },
+                { name: '影の立役者（アシスト数）', value: 'valorant_assists' },
+                { name: '一途（エージェント使用率）', value: 'valorant_top_agent_rate' },
+                { name: '鉄人（マッチ数）', value: 'valorant_matches' },
+                { name: '連勝街道', value: 'valorant_win_streak' },
+                { name: 'ヘッドハンター（HS率）', value: 'valorant_headshot_rate' },
+                { name: '火力王（ADR）', value: 'valorant_adr' },
+              ],
+            },
+            {
+              name: 'period',
+              description: '集計期間（省略時は過去90日）',
+              type: 'integer',
+              choices: [
+                { name: '過去30日', value: 30 },
+                { name: '過去90日', value: 90 },
+                { name: '過去365日', value: 365 },
+              ],
+            },
+          ],
+        },
       ],
     },
   ],
