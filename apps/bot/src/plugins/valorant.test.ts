@@ -639,12 +639,20 @@ describe('VALORANT store display enhancements (#1159)', () => {
     await commands[0]!.execute(interaction as unknown as ChatInputCommandInteraction);
     expect(editReply).toHaveBeenCalledOnce();
     const payload = editReply.mock.calls[0]![0];
-    const customIds = (payload.components ?? []).flatMap((row: { components: unknown[] }) =>
-      row.components.map((button) => (button as { data: { custom_id?: string } }).data.custom_id),
+    // #1200: ボタン行の末尾にはポータルへのリンクボタン (custom_id を持たない) が常時付く。
+    // リンクボタンは URL で識別し、ボタン行全体の構成を検証する。
+    const buttonKeys = (payload.components ?? []).flatMap((row: { components: unknown[] }) =>
+      row.components.map((button) => {
+        const data = (button as { data: { custom_id?: string; url?: string } }).data;
+        return data.custom_id ?? data.url;
+      }),
     );
-    expect(customIds).toEqual([
+    expect(buttonKeys).toEqual([
       'herta:valorant:store:v1:accessory:owner',
       'herta:valorant:store:v1:bundles:owner',
+      // #1200 のポータル URL は #store アンカー付き (valorant-store-api 側の定数。
+      // このファイルが import している #1152 の VALORANT_STORE_PORTAL_URL とは別)
+      'https://member.ivrm.jp/games/valorant#store',
     ]);
     // ウォレット行が daily のヘッダーに入る
     expect(payload.embeds[0].data.description).toContain('ウォレット: VP 100・RP 3・KC 200');
