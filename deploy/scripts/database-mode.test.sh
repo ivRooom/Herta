@@ -21,6 +21,9 @@ cat > "$fixture/bin/docker" <<'EOF'
 [[ "$COMPOSE_REMOVE_ORPHANS" = false && "$HERTA_DATABASE_MODE" = external ]]
 [[ ! -v DATABASE_URL && ! -v MIGRATION_DATABASE_URL ]]
 [[ "$*" = *'--project-name herta'* && "$*" = *docker-compose.external.yml* ]]
+# profile music must always be active so production deploys create/update
+# lavalink and yt-cipher instead of leaving stale music containers (#1197).
+[[ "$*" = *'--profile music'* ]]
 EOF
 chmod +x "$fixture/bin/docker"
 export PATH="$fixture/bin:$PATH" COMPOSE_REMOVE_ORPHANS=true DATABASE_URL=sentinel-secret MIGRATION_DATABASE_URL=sentinel-secret
@@ -48,6 +51,11 @@ if database_mode >/dev/null 2>&1; then echo 'Unknown mode accepted'; exit 1; fi
 # Local mode must preserve stderr/stdout order rather than defer diagnostics.
 printf 'HERTA_DATABASE_MODE=local\nCOMPOSE_PROJECT_NAME=herta\n' > "$ENV_FILE"
 select_database_topology
+# Local mode must also pass --profile music to every compose invocation (#1197).
+printf '#!/usr/bin/env bash\necho "$*" >> "%s/args"\n' "$fixture" > "$fixture/bin/docker"
+herta_compose config --quiet
+grep -q -- '--profile music' "$fixture/args"
+grep -q -- 'docker-compose.prod.yml' "$fixture/args"
 printf '#!/usr/bin/env bash\nprintf "stderr-first\\n" >&2\nprintf "stdout-second\\n"\n' > "$fixture/bin/docker"
 [[ $(herta_compose config --quiet 2>&1) = $'stderr-first\nstdout-second' ]]
 echo 'database mode tests passed'
