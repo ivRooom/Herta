@@ -6,7 +6,7 @@ export interface XEmbedConfig {
   maxEmbedsPerMessage: number;
   /** 動画/GIF がある場合に fixupx リンクを併記してインライン再生できるようにする */
   linkVideoWithFixupx: boolean;
-  /** 引用ツイートを Embed フィールドでネスト表示する */
+  /** 引用ツイートの「引用元ポストを見る」ボタンを表示する (引用元表示機能の ON/OFF) */
   showQuotedTweet: boolean;
   /** プロバイダ (S3: oEmbed / S4・S5a: 公開 API 等) のサービス別 ON/OFF */
   providers: XEmbedProvidersConfig;

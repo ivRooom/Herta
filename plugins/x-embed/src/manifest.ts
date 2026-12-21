@@ -61,7 +61,8 @@ export const xEmbedManifest: PluginManifest = {
       showQuotedTweet: {
         type: 'boolean',
         title: '引用ツイートを表示',
-        description: '引用ツイートがある場合に、展開Embedへ引用内容をネスト表示します',
+        description:
+          '引用ツイートがある場合に「引用元ポストを見る」ボタンを表示します。引用元はボタンを押した人にだけ表示されます (全員への自動表示はしません)。無効にするとボタンも表示されません',
         default: true,
       },
       providers: {

@@ -71,11 +71,13 @@ export {
   DELETE_BUTTON_CUSTOM_ID_PREFIX,
   MAX_EMBED_IMAGES,
   MEDIA_BUTTON_CUSTOM_ID_PREFIX,
+  QUOTE_BUTTON_CUSTOM_ID_PREFIX,
   TRANSLATE_BUTTON_CUSTOM_ID_PREFIX,
   X_EMBED_COLOR,
   buildDeleteButtonRow,
   buildFooterText,
   buildMediaButtonCustomId,
+  buildQuoteButtonCustomId,
   buildTranslateButtonCustomId,
   buildTweetEmbeds,
   buildTweetFields,
@@ -89,7 +91,6 @@ export {
   parseXEmbedButtonCustomId,
 } from './embed.js';
 export type {
-  BuildTweetEmbedsOptions,
   DiscordActionRowPayload,
   DiscordEmbedField,
   DiscordEmbedPayload,
