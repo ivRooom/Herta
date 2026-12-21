@@ -1,6 +1,6 @@
 # X Embed Plugin
 
-X Embed Pluginは、Discord Guild内で投稿されたリンクを投稿内容のEmbedへ自動展開する公式Pluginです。元ネタは ComebackTwitterEmbed (Qiita) で、Herta #1165 の S1 (MVP) として X (旧Twitter) のステータスリンク展開を実装し、#1185 の S2 で X 展開の強化、#1186 の S3 でプロバイダ構造化と YouTube / Spotify / TikTok の展開、#1187 の S4 で GitHub / Steam / ニコニコ動画の展開を追加しました。
+X Embed Pluginは、Discord Guild内で投稿されたリンクを投稿内容のEmbedへ自動展開する公式Pluginです。元ネタは ComebackTwitterEmbed (Qiita) で、Herta #1165 の S1 (MVP) として X (旧Twitter) のステータスリンク展開を実装し、#1185 の S2 で X 展開の強化、#1186 の S3 でプロバイダ構造化と YouTube / Spotify / TikTok の展開、#1187 の S4 で GitHub / Steam / ニコニコ動画の展開、#1207 の S5a で Booth の展開を追加しました。
 
 ## 有効化
 
@@ -24,10 +24,11 @@ Botには Message Content Intent が必要です (Auto Response 等で有効化�
   - Spotify: `open.spotify.com` の track / album / playlist / episode / show をタイトル・サムネイル付きで展開します (色: 緑)。Spotify の oEmbed は著者情報を返さないため、著者は表示しません。
   - TikTok: `tiktok.com/@<user>/video/<id>` を展開します (色: 黒)。TikTok の oEmbed はタイトル・著者・サムネイルを返さないため、著者名は URL の @ID から補って表示します。`vm.tiktok.com` 等の短縮URLは oEmbed が解決できないため対象外です。
   - oEmbed の展開にも「削除」ボタンが付きます (押せるのは元投稿者本人かメッセージ管理権限者だけ、X 展開と同じです)。取得に失敗した場合は何もせず元リンクを残します (fail-soft)。
-- GitHub / Steam / ニコニコ動画 のリンクは各サービスの公開 API (認証不要) で展開します。サービスごとに `providers` 設定で ON/OFF できます。展開には「削除」ボタンが付きます (権限は X 展開と同じです)。取得に失敗した場合は何もせず元リンクを残します (fail-soft)。
+- GitHub / Steam / ニコニコ動画 / Booth のリンクは各サービスの公開 API 等 (認証不要) で展開します。サービスごとに `providers` 設定で ON/OFF できます。展開には「削除」ボタンが付きます (権限は X 展開と同じです)。取得に失敗した場合は何もせず元リンクを残します (fail-soft)。
   - GitHub: `github.com/<owner>/<repo>` はリポジトリ名・説明・オーナー・⭐スター数・🍴フォーク数・言語を、`/issues/<n>` と `/pull/<n>` はタイトル・状態・著者・本文抜粋を表示します (色: ダークグレー)。公式 oEmbed が無いため公開 REST API (`api.github.com`) を使います。未認証 API は IP 単位で 60 リクエスト/時のレート制限があるため、取得成功した結果は10分間キャッシュして再取得を抑えます。レート制限に達した場合はそのリンクを展開しません (fail-soft)。
   - Steam: `store.steampowered.com/app/<id>` をゲーム名・ヘッダー画像・価格・発売日・ジャンル・開発元付きで展開します (色: ネイビー)。ストアの公開エンドポイント (`appdetails`) から日本向け (cc=jp / l=japanese) で取得します。
   - ニコニコ動画: `nicovideo.jp/watch/<id>` と `nico.ms/<id>` をタイトル・説明・サムネイル・投稿者・再生数・コメント数・長さ付きで展開します (色: グレー)。公式 oEmbed は現在利用できない (404) ため、公開 API `getthumbinfo` を使います。生放送 (`lv` から始まる ID) は対象外です。
+  - Booth: `booth.pm/<locale>/items/<id>` と `<shop>.booth.pm/items/<id>` を商品名・説明・価格・状態 (売り切れ/販売終了)・カテゴリ・ほしいもの数・ショップ名・サムネイル付きで展開します (色: BOOTHレッド)。非公式 JSON (`booth.pm/ja/items/<id>.json`) を主系に使い、失敗時は商品ページの OGP へフォールバックします (OGP では価格・ショップ名は表示されません)。ロケール無しの `booth.pm/items/<id>` は実在しないため対象外です。
 - 展開にはボタンが付きます。
   - 「削除」ボタン (Danger): 押せるのは元投稿者本人か、メッセージ管理権限を持つメンバーだけです。
   - 「翻訳」ボタン (Primary): 誰でも押せます。ツイート本文を日本語へ翻訳し、押した人だけに見える形 (ephemeral) で返します。翻訳は認証不要の無料エンドポイント (translate.googleapis.com) を使い、失敗しても展開には影響しません。元ツイートが日本語の場合はその旨を返します。連打抑止のためユーザ単位のクールダウン (5秒) があります。
@@ -59,10 +60,11 @@ Botには Message Content Intent が必要です (Auto Response 等で有効化�
 | `providers.github`    | boolean  | `true` | GitHub リンクを公開 REST API で展開する              |
 | `providers.steam`     | boolean  | `true` | Steam リンクをストア公開 API で展開する              |
 | `providers.nicovideo` | boolean  | `true` | ニコニコ動画リンクを getthumbinfo で展開する         |
+| `providers.booth`     | boolean  | `true` | Booth 商品リンクを商品 JSON / OGP で展開する         |
 
 設定はJSON Schemaで検証されます。保存済み設定に新しいキーが無い場合は既定値で補われるため、アップデート時の再保存は不要です。DBは使用しません (ステートレス)。
 
 ## 対象外 (後続スライス)
 
-- S5 (#1188): Pixiv / Booth、Instagram / Amazon / Twitch の代替経路評価
+- S5 (#1188): Pixiv (S5b、本番 egress の疎通確認が前提)。Instagram / Amazon / Twitch は評価の結果見送り
 - パーク (#1189): ツイート保存／あとで見る／あとで通知 (DB保存が必要)

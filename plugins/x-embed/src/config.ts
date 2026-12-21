@@ -8,7 +8,7 @@ export interface XEmbedConfig {
   linkVideoWithFixupx: boolean;
   /** 引用ツイートを Embed フィールドでネスト表示する */
   showQuotedTweet: boolean;
-  /** プロバイダ (S3: oEmbed / S4: 公開 API) のサービス別 ON/OFF */
+  /** プロバイダ (S3: oEmbed / S4・S5a: 公開 API 等) のサービス別 ON/OFF */
   providers: XEmbedProvidersConfig;
 }
 
@@ -20,6 +20,7 @@ export interface XEmbedProvidersConfig {
   github: boolean;
   steam: boolean;
   nicovideo: boolean;
+  booth: boolean;
 }
 
 export const DEFAULT_X_EMBED_CONFIG: XEmbedConfig = {
@@ -37,6 +38,7 @@ export const DEFAULT_X_EMBED_CONFIG: XEmbedConfig = {
     github: true,
     steam: true,
     nicovideo: true,
+    booth: true,
   },
 };
 
@@ -74,6 +76,7 @@ function normalizeProviders(value: unknown): XEmbedProvidersConfig {
     github: toBoolean(source.github, defaults.github),
     steam: toBoolean(source.steam, defaults.steam),
     nicovideo: toBoolean(source.nicovideo, defaults.nicovideo),
+    booth: toBoolean(source.booth, defaults.booth),
   };
 }
 
