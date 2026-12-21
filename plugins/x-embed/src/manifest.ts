@@ -65,6 +65,13 @@ export const xEmbedManifest: PluginManifest = {
           '引用ツイートがある場合に「引用元ポストを見る」ボタンを表示します。引用元はボタンを押した人にだけ表示されます (全員への自動表示はしません)。無効にするとボタンも表示されません',
         default: true,
       },
+      enableReminders: {
+        type: 'boolean',
+        title: '後で通知 (リマインダー) を有効化',
+        description:
+          'X 展開メッセージに「後で通知」ボタンを表示します。押したユーザーは通知時刻 (1時間後 / 今日21時 / 日時指定) を選べ、予定時刻に DM でリマインドを受けます',
+        default: true,
+      },
       providers: {
         type: 'object',
         title:
@@ -129,6 +136,7 @@ export const xEmbedManifest: PluginManifest = {
       'maxEmbedsPerMessage',
       'linkVideoWithFixupx',
       'showQuotedTweet',
+      'enableReminders',
       'providers',
     ],
   },
