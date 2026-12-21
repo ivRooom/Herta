@@ -197,6 +197,7 @@ describe('normalizeFxTweet', () => {
       },
     };
     expect(normalizeFxTweet(payload, ref)?.quote).toEqual({
+      id: '30',
       text: 'quoted text',
       authorName: 'Some One',
       authorScreenName: 'someone',
@@ -261,6 +262,7 @@ describe('normalizeVxTweet', () => {
     };
     const tweet = normalizeVxTweet(payload, ref);
     expect(tweet?.quote).toEqual({
+      id: '30',
       text: 'quoted via vx',
       authorName: 'Some One',
       authorScreenName: 'someone',
@@ -308,6 +310,19 @@ describe('fetchTweet', () => {
     expect(fetchFn.mock.calls[1]?.[0]).toBe(
       'https://api.vxtwitter.com/BarackObama/status/266031293945503744',
     );
+  });
+
+  it('FxのHTTPエラーでは応答本文をキャンセルしてからVxへフォールバックする', async () => {
+    const cancel = vi.fn(async () => {});
+    const fetchFn = vi.fn<FetchLike>(async (url: string) => {
+      if (url.includes('fxtwitter')) {
+        return { ok: false, status: 404, body: { cancel }, json: async () => ({ code: 404 }) };
+      }
+      return { ok: true, status: 200, json: async () => vxPhotoPayload };
+    });
+    const tweet = await fetchTweet(ref, { fetchFn });
+    expect(tweet?.source).toBe('vxtwitter');
+    expect(cancel).toHaveBeenCalledTimes(1);
   });
 
   it('両方失敗したら null (例外を投げない)', async () => {

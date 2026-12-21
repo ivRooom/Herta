@@ -639,12 +639,20 @@ describe('VALORANT store display enhancements (#1159)', () => {
     await commands[0]!.execute(interaction as unknown as ChatInputCommandInteraction);
     expect(editReply).toHaveBeenCalledOnce();
     const payload = editReply.mock.calls[0]![0];
-    const customIds = (payload.components ?? []).flatMap((row: { components: unknown[] }) =>
-      row.components.map((button) => (button as { data: { custom_id?: string } }).data.custom_id),
+    // #1200: ボタン行の末尾にはポータルへのリンクボタン (custom_id を持たない) が常時付く。
+    // リンクボタンは URL で識別し、ボタン行全体の構成を検証する。
+    const buttonKeys = (payload.components ?? []).flatMap((row: { components: unknown[] }) =>
+      row.components.map((button) => {
+        const data = (button as { data: { custom_id?: string; url?: string } }).data;
+        return data.custom_id ?? data.url;
+      }),
     );
-    expect(customIds).toEqual([
+    expect(buttonKeys).toEqual([
       'herta:valorant:store:v1:accessory:owner',
       'herta:valorant:store:v1:bundles:owner',
+      // #1200 のポータル URL は #store アンカー付き (valorant-store-api 側の定数。
+      // このファイルが import している #1152 の VALORANT_STORE_PORTAL_URL とは別)
+      'https://member.ivrm.jp/games/valorant#store',
     ]);
     // ウォレット行が daily のヘッダーに入る
     expect(payload.embeds[0].data.description).toContain('ウォレット: VP 100・RP 3・KC 200');
@@ -714,5 +722,187 @@ describe('VALORANT store display enhancements (#1159)', () => {
     const payload = reply.mock.calls[0]![0];
     expect(payload.flags).toBe(MessageFlags.Ephemeral);
     expect(payload.content).toContain('本人だけが使えます');
+  });
+});
+
+describe('VALORANT ranking command (#1199)', () => {
+  const ENV_KEYS = ['IVRM_WEB_API_BASE_URL', 'HERTA_TROLL_BOT_SECRET'] as const;
+
+  function rankingInteraction(options: { metric?: string | null; period?: number | null } = {}) {
+    const reply = vi.fn().mockResolvedValue({});
+    const deferReply = vi.fn().mockResolvedValue({});
+    const editReply = vi.fn().mockResolvedValue({});
+    const interaction = {
+      guildId: 'guild',
+      channelId: 'channel',
+      user: { id: 'owner' },
+      appPermissions: null,
+      options: {
+        getSubcommand: () => 'ranking',
+        getString: (name: string) => (name === 'metric' ? (options.metric ?? null) : null),
+        getInteger: (name: string) => (name === 'period' ? (options.period ?? null) : null),
+        getBoolean: () => null,
+        getUser: () => null,
+        getMember: () => null,
+      },
+      deferred: false,
+      replied: false,
+      deferReply,
+      reply,
+      editReply,
+      followUp: vi.fn().mockResolvedValue({}),
+      client: undefined,
+    };
+    const context = {
+      config: { enabled: true },
+      prisma: {},
+      logger: { error: vi.fn(), warn: vi.fn() },
+    } as unknown as Parameters<NonNullable<typeof valorantPlugin.provideCommands>>[0];
+    return { interaction, context, reply, deferReply, editReply };
+  }
+
+  async function executeRanking(options: { metric?: string | null; period?: number | null } = {}) {
+    const fixture = rankingInteraction(options);
+    const commands = await valorantPlugin.provideCommands!(fixture.context);
+    await commands[0]!.execute(fixture.interaction as unknown as ChatInputCommandInteraction);
+    return fixture;
+  }
+
+  function enableRankingApi() {
+    process.env['IVRM_WEB_API_BASE_URL'] = 'https://api.example.test';
+    process.env['HERTA_TROLL_BOT_SECRET'] = 'test-secret';
+  }
+
+  function clearEnv() {
+    for (const key of ENV_KEYS) delete process.env[key];
+  }
+
+  it('registers the ranking subcommand with the metric and period choices', () => {
+    const sub = valorantManifest.commands[0]!.subcommands!.find(
+      (entry) => entry.name === 'ranking',
+    );
+    expect(sub).toBeDefined();
+    const metric = sub!.options!.find((option) => option.name === 'metric');
+    expect(metric?.choices?.map((choice) => choice.value)).toEqual([
+      'valorant_kills',
+      'valorant_winrate',
+      'valorant_deaths',
+      'valorant_assists',
+      'valorant_top_agent_rate',
+      'valorant_matches',
+      'valorant_win_streak',
+      'valorant_headshot_rate',
+      'valorant_adr',
+    ]);
+    const period = sub!.options!.find((option) => option.name === 'period');
+    expect(period?.choices?.map((choice) => Number(choice.value))).toEqual([30, 90, 365]);
+  });
+
+  it('fails soft without calling the API while the Bot API env is unset', async () => {
+    const saved = ENV_KEYS.map((key) => [key, process.env[key]] as const);
+    clearEnv();
+    try {
+      const { reply, deferReply } = await executeRanking();
+      expect(deferReply).not.toHaveBeenCalled();
+      expect(reply).toHaveBeenCalledOnce();
+      const payload = reply.mock.calls[0]![0];
+      expect(payload.flags).toBe(MessageFlags.Ephemeral);
+      expect(payload.content).toContain('利用できません');
+    } finally {
+      for (const [key, value] of saved) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it('posts the board publicly and forwards the chosen metric and period', async () => {
+    enableRankingApi();
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            status: 'ok',
+            game: 'valorant',
+            metric: { key: 'valorant_adr', label: '火力王（ADR）', days: 30 },
+            metrics: [{ key: 'valorant_adr', label: '火力王（ADR）', available: true }],
+            populationSize: 3,
+            rankedCount: 3,
+            entries: [
+              {
+                rank: 1,
+                memberName: 'プレイヤー01',
+                value: 125,
+                displayValue: '125.0',
+                detail: null,
+                details: [],
+                isSelf: false,
+              },
+            ],
+            self: {
+              rank: 1,
+              memberName: 'プレイヤー01',
+              value: 125,
+              displayValue: '125.0',
+              detail: null,
+              details: [],
+              isSelf: true,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const { deferReply, editReply, reply } = await executeRanking({
+        metric: 'valorant_adr',
+        period: 30,
+      });
+      expect(reply).not.toHaveBeenCalled();
+      // Public reply: the ranking is community data, not an ephemeral one.
+      expect(deferReply).toHaveBeenCalledWith();
+      expect(editReply).toHaveBeenCalledOnce();
+      const payload = editReply.mock.calls[0]![0];
+      expect(payload.embeds[0].data.title).toBe('VALORANT ランキング — 火力王（ADR）');
+      const [url, init] = fetchMock.mock.calls[0]! as unknown as [
+        string,
+        { body: string; headers: Record<string, string> },
+      ];
+      expect(url).toBe('https://api.example.test/valorant/bot/ranking');
+      expect(JSON.parse(init.body)).toEqual({
+        discordUserId: 'owner',
+        guildId: 'guild',
+        metric: 'valorant_adr',
+        days: 30,
+      });
+      expect(init.headers['X-IVRM-Signature']).toBeTypeOf('string');
+    } finally {
+      vi.unstubAllGlobals();
+      clearEnv();
+    }
+  });
+
+  it('guides a caller with no portal member to the portal', async () => {
+    enableRankingApi();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ status: 'error', code: 'member_not_found' }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+      ),
+    );
+    try {
+      const { editReply } = await executeRanking();
+      expect(editReply).toHaveBeenCalledOnce();
+      const payload = editReply.mock.calls[0]![0];
+      expect(payload).toContain('メンバー登録が見つかりませんでした');
+      expect(payload).toContain('https://member.ivrm.jp/games/valorant');
+    } finally {
+      vi.unstubAllGlobals();
+      clearEnv();
+    }
   });
 });

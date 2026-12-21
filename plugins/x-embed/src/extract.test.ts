@@ -92,3 +92,18 @@ describe('parseTweetUrl', () => {
     });
   });
 });
+
+describe('extractTweetRefs (山括弧除去の線形化)', () => {
+  it('閉じ括弧の無い "<" の長い繰り返しでも完了し、後続のURLを抽出できる', () => {
+    const content = `${'<'.repeat(100_000)} https://x.com/jack/status/20`;
+    expect(extractTweetRefs(content)).toEqual([
+      { tweetId: '20', screenName: 'jack', url: 'https://x.com/jack/status/20' },
+    ]);
+  });
+
+  it('空白を含む <...> は記法として除去しない', () => {
+    expect(extractTweetRefs('< https://x.com/jack/status/20 >')).toEqual([
+      { tweetId: '20', screenName: 'jack', url: 'https://x.com/jack/status/20' },
+    ]);
+  });
+});

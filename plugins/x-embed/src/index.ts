@@ -30,6 +30,29 @@ export {
 } from './oembed.js';
 export type { FetchOEmbedOptions, OEmbedData, OEmbedProviderId, OEmbedRef } from './oembed.js';
 export {
+  API_PROVIDER_COLORS,
+  API_TIMEOUT_MS,
+  GITHUB_CACHE_TTL_MS,
+  buildApiEmbed,
+  extractApiRefs,
+  fetchApiData,
+  normalizeGitHubIssue,
+  normalizeGitHubPull,
+  normalizeGitHubRepo,
+  normalizeNicovideoThumb,
+  normalizeSteamApp,
+  parseApiUrl,
+  resetApiProviderCache,
+} from './providers.js';
+export type {
+  ApiFetchLike,
+  ApiFetchResponseLike,
+  ApiProviderId,
+  ApiRef,
+  FetchApiOptions,
+  LinkEmbedData,
+} from './providers.js';
+export {
   DEFAULT_FETCH_TIMEOUT_MS,
   fetchTweet,
   normalizeFxTweet,
@@ -48,11 +71,13 @@ export {
   DELETE_BUTTON_CUSTOM_ID_PREFIX,
   MAX_EMBED_IMAGES,
   MEDIA_BUTTON_CUSTOM_ID_PREFIX,
+  QUOTE_BUTTON_CUSTOM_ID_PREFIX,
   TRANSLATE_BUTTON_CUSTOM_ID_PREFIX,
   X_EMBED_COLOR,
   buildDeleteButtonRow,
   buildFooterText,
   buildMediaButtonCustomId,
+  buildQuoteButtonCustomId,
   buildTranslateButtonCustomId,
   buildTweetEmbeds,
   buildTweetFields,
@@ -66,7 +91,6 @@ export {
   parseXEmbedButtonCustomId,
 } from './embed.js';
 export type {
-  BuildTweetEmbedsOptions,
   DiscordActionRowPayload,
   DiscordEmbedField,
   DiscordEmbedPayload,

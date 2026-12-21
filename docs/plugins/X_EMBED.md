@@ -1,6 +1,6 @@
 # X Embed Plugin
 
-X Embed Pluginは、Discord Guild内で投稿されたリンクを投稿内容のEmbedへ自動展開する公式Pluginです。元ネタは ComebackTwitterEmbed (Qiita) で、Herta #1165 の S1 (MVP) として X (旧Twitter) のステータスリンク展開を実装し、#1185 の S2 で X 展開の強化、#1186 の S3 でプロバイダ構造化と YouTube / Spotify / TikTok の展開を追加しました。
+X Embed Pluginは、Discord Guild内で投稿されたリンクを投稿内容のEmbedへ自動展開する公式Pluginです。元ネタは ComebackTwitterEmbed (Qiita) で、Herta #1165 の S1 (MVP) として X (旧Twitter) のステータスリンク展開を実装し、#1185 の S2 で X 展開の強化、#1186 の S3 でプロバイダ構造化と YouTube / Spotify / TikTok の展開、#1187 の S4 で GitHub / Steam / ニコニコ動画の展開を追加しました。
 
 ## 有効化
 
@@ -16,7 +16,7 @@ Botには Message Content Intent が必要です (Auto Response 等で有効化�
   - 著者 (名前・@ID・アイコン)、本文、画像、❤️いいね / 🔁リポスト / 💬リプライ数 (閲覧数がある場合のみ 👁) を表示します。
   - 複数画像は同一URLの複数Embedで最大4枚まで表示します。動画/GIFはサムネイル画像で表示します。
   - メディアがある場合は Embed に `Media count` / `Media type` フィールドを表示します。
-  - 引用ツイートがある場合は、引用内容を Embed フィールドでネスト表示します (`showQuotedTweet` で無効化できます)。
+  - 引用ツイートがある場合は「引用元ポストを見る」ボタンが付きます。引用元は全員へ自動表示せず、ボタンを押した人にだけ ephemeral で表示します (`showQuotedTweet` でボタンごと無効化できます)。
   - 動画/GIFがある場合は、展開メッセージに fixupx リンクを併記し、Discord上でインライン再生できるようにします (`linkVideoWithFixupx` で無効化できます)。
 - 取得は認証不要の公開APIを二重化しています: 主系 FxTwitter API v2、失敗時は VxTwitter API へフォールバックします。両方失敗した場合は何もせず元リンクを残します (fail-soft)。X公式APIキーやSecretは不要です。
 - YouTube / Spotify / TikTok のリンクは各サービスの公式 oEmbed (認証不要) で展開します。サービスごとに `providers` 設定で ON/OFF できます。
@@ -24,9 +24,14 @@ Botには Message Content Intent が必要です (Auto Response 等で有効化�
   - Spotify: `open.spotify.com` の track / album / playlist / episode / show をタイトル・サムネイル付きで展開します (色: 緑)。Spotify の oEmbed は著者情報を返さないため、著者は表示しません。
   - TikTok: `tiktok.com/@<user>/video/<id>` を展開します (色: 黒)。TikTok の oEmbed はタイトル・著者・サムネイルを返さないため、著者名は URL の @ID から補って表示します。`vm.tiktok.com` 等の短縮URLは oEmbed が解決できないため対象外です。
   - oEmbed の展開にも「削除」ボタンが付きます (押せるのは元投稿者本人かメッセージ管理権限者だけ、X 展開と同じです)。取得に失敗した場合は何もせず元リンクを残します (fail-soft)。
+- GitHub / Steam / ニコニコ動画 のリンクは各サービスの公開 API (認証不要) で展開します。サービスごとに `providers` 設定で ON/OFF できます。展開には「削除」ボタンが付きます (権限は X 展開と同じです)。取得に失敗した場合は何もせず元リンクを残します (fail-soft)。
+  - GitHub: `github.com/<owner>/<repo>` はリポジトリ名・説明・オーナー・⭐スター数・🍴フォーク数・言語を、`/issues/<n>` と `/pull/<n>` はタイトル・状態・著者・本文抜粋を表示します (色: ダークグレー)。公式 oEmbed が無いため公開 REST API (`api.github.com`) を使います。未認証 API は IP 単位で 60 リクエスト/時のレート制限があるため、取得成功した結果は10分間キャッシュして再取得を抑えます。レート制限に達した場合はそのリンクを展開しません (fail-soft)。
+  - Steam: `store.steampowered.com/app/<id>` をゲーム名・ヘッダー画像・価格・発売日・ジャンル・開発元付きで展開します (色: ネイビー)。ストアの公開エンドポイント (`appdetails`) から日本向け (cc=jp / l=japanese) で取得します。
+  - ニコニコ動画: `nicovideo.jp/watch/<id>` と `nico.ms/<id>` をタイトル・説明・サムネイル・投稿者・再生数・コメント数・長さ付きで展開します (色: グレー)。公式 oEmbed は現在利用できない (404) ため、公開 API `getthumbinfo` を使います。生放送 (`lv` から始まる ID) は対象外です。
 - 展開にはボタンが付きます。
   - 「削除」ボタン (Danger): 押せるのは元投稿者本人か、メッセージ管理権限を持つメンバーだけです。
   - 「翻訳」ボタン (Primary): 誰でも押せます。ツイート本文を日本語へ翻訳し、押した人だけに見える形 (ephemeral) で返します。翻訳は認証不要の無料エンドポイント (translate.googleapis.com) を使い、失敗しても展開には影響しません。元ツイートが日本語の場合はその旨を返します。連打抑止のためユーザ単位のクールダウン (5秒) があります。
+  - 「引用元ポストを見る」ボタン (Secondary、引用ツイートがある場合だけ): 誰でも押せます。引用元ポストを通常の展開形式で、押した人だけに見える形 (ephemeral) で表示します。取得に失敗した場合はその旨を ephemeral で返します。連打抑止のためユーザ単位のクールダウン (5秒) があります。
   - 「メディアを添付ファイルとして表示」ボタン (Secondary、メディアがある場合だけ): 押せるのは元投稿者本人か、メッセージ管理権限を持つメンバーだけです。メディアを実ファイルとして再投稿します。添付上限 (25MB) を超えるメディアは表示できず、その旨を案内します。動画は上限に収まる最大の解像度を選びます。
 - `suppressOriginal` が有効な場合、展開に成功した元投稿の Discord 公式埋め込みを抑制します (Botにメッセージ管理権限が必要です。失敗しても展開は続行します)。
 
@@ -35,28 +40,30 @@ Botには Message Content Intent が必要です (Auto Response 等で有効化�
 - `<URL>` 形式 (Discordの埋め込み抑制記法) と `||URL||` (スポイラー) の内側のURL
 - Bot・Webhook・システムメッセージ
 - `fxtwitter.com` / `vxtwitter.com` / `fixupx.com` / `fixvx.com` 等の代替ドメインのリンク
-- プロフィールURLなどステータス以外のURL、YouTube のチャンネルURL、Spotify のアーティストURL、TikTok の短縮URLなど、コンテンツ単位でないURL
+- プロフィールURLなどステータス以外のURL、YouTube のチャンネルURL、Spotify のアーティストURL、TikTok の短縮URL、GitHub のプロフィール/リポジトリ内ファイルURL、Steam のバンドルURL、ニコニコ生放送のURLなど、コンテンツ単位でないURL
 - 同一コンテンツの重複 (1回だけ展開)。1メッセージあたりの展開数は全サービス合算で `maxEmbedsPerMessage` まで。取得試行回数にも全サービス合算の上限 (6回) があり、取得できないリンクが多い場合は途中で打ち切ります
 
 ## Plugin設定
 
-| 設定                  | 型       | 既定値 | 説明                                                 |
-| --------------------- | -------- | ------ | ---------------------------------------------------- |
-| `enabled`             | boolean  | `true` | 自動展開の有効/無効                                  |
-| `suppressOriginal`    | boolean  | `true` | 展開成功時に元投稿の公式埋め込みを抑制します         |
-| `allowedChannelIds`   | string[] | `[]`   | 展開対象チャンネル。空配列は全チャンネルです         |
-| `blockedChannelIds`   | string[] | `[]`   | 展開除外チャンネル。対象指定より優先されます         |
-| `maxEmbedsPerMessage` | integer  | `2`    | 1メッセージあたりの最大展開数 (1〜3)                 |
-| `linkVideoWithFixupx` | boolean  | `true` | 動画/GIFに fixupx リンクを併記してインライン再生する |
-| `showQuotedTweet`     | boolean  | `true` | 引用ツイートを Embed フィールドでネスト表示する      |
-| `providers.youtube`   | boolean  | `true` | YouTube リンクを oEmbed で展開する                   |
-| `providers.spotify`   | boolean  | `true` | Spotify リンクを oEmbed で展開する                   |
-| `providers.tiktok`    | boolean  | `true` | TikTok リンクを oEmbed で展開する                    |
+| 設定                  | 型       | 既定値 | 説明                                                        |
+| --------------------- | -------- | ------ | ----------------------------------------------------------- |
+| `enabled`             | boolean  | `true` | 自動展開の有効/無効                                         |
+| `suppressOriginal`    | boolean  | `true` | 展開成功時に元投稿の公式埋め込みを抑制します                |
+| `allowedChannelIds`   | string[] | `[]`   | 展開対象チャンネル。空配列は全チャンネルです                |
+| `blockedChannelIds`   | string[] | `[]`   | 展開除外チャンネル。対象指定より優先されます                |
+| `maxEmbedsPerMessage` | integer  | `2`    | 1メッセージあたりの最大展開数 (1〜3)                        |
+| `linkVideoWithFixupx` | boolean  | `true` | 動画/GIFに fixupx リンクを併記してインライン再生する        |
+| `showQuotedTweet`     | boolean  | `true` | 「引用元ポストを見る」ボタンを表示する (押した人だけに表示) |
+| `providers.youtube`   | boolean  | `true` | YouTube リンクを oEmbed で展開する                          |
+| `providers.spotify`   | boolean  | `true` | Spotify リンクを oEmbed で展開する                          |
+| `providers.tiktok`    | boolean  | `true` | TikTok リンクを oEmbed で展開する                           |
+| `providers.github`    | boolean  | `true` | GitHub リンクを公開 REST API で展開する                     |
+| `providers.steam`     | boolean  | `true` | Steam リンクをストア公開 API で展開する                     |
+| `providers.nicovideo` | boolean  | `true` | ニコニコ動画リンクを getthumbinfo で展開する                |
 
 設定はJSON Schemaで検証されます。保存済み設定に新しいキーが無い場合は既定値で補われるため、アップデート時の再保存は不要です。DBは使用しません (ステートレス)。
 
 ## 対象外 (後続スライス)
 
-- S4 (#1187): GitHub / Steam / ニコニコのリンク展開
 - S5 (#1188): Pixiv / Booth、Instagram / Amazon / Twitch の代替経路評価
 - パーク (#1189): ツイート保存／あとで見る／あとで通知 (DB保存が必要)

@@ -66,11 +66,13 @@ import {
   buildValorantStoreBundleListEmbeds,
   buildValorantStoreDailyComponents,
   buildValorantStoreDailyEmbeds,
+  buildValorantStorePortalComponents,
   buildValorantWalletEmbed,
   fetchValorantStoreToday,
   parseValorantStoreButton,
   VALORANT_STORE_BUTTON_PREFIX,
 } from './valorant-store-api.js';
+import { buildValorantRankingEmbeds, fetchValorantRanking } from './valorant-ranking-api.js';
 import {
   drawValorantTrolls,
   formatValorantTrollCardText,
@@ -318,12 +320,66 @@ async function handleStoreView(
       components: buildValorantStoreDailyComponents(view, interaction.user.id),
     });
   } else if (kind === 'nightmarket') {
-    await interaction.editReply({ embeds: buildValorantNightMarketEmbeds(view) });
+    await interaction.editReply({
+      embeds: buildValorantNightMarketEmbeds(view),
+      // #1200: ポータルへの導線を daily と揃える
+      components: buildValorantStorePortalComponents(),
+    });
   } else if (!view.wallet) {
     await interaction.editReply('残高を取得できませんでした。時間をおいてもう一度お試しください。');
   } else {
-    await interaction.editReply({ embeds: [buildValorantWalletEmbed(view)] });
+    await interaction.editReply({
+      embeds: [buildValorantWalletEmbed(view)],
+      components: buildValorantStorePortalComponents(),
+    });
   }
+}
+
+/**
+ * ランキング表示 (#1199、S10-25)。Bot API (valorant-ranking-api.ts)
+ * からポータルのコミュニティランキングを取り、チャンネルへ
+ * 公開表示する (コミュニティランキングのため ephemeral には
+ * しない)。指標と期間はオプションで選べ、省略時は API 側の
+ * 既定 (データのある先頭指標・過去 90 日) に従う。集計に時間
+ * がかかることがあるため、先に公開で defer する。メンバー
+ * 不在はポータルへの案内、フラグ OFF と取得失敗は fail-soft
+ * の文面にする。
+ */
+async function handleRankingView(interaction: ChatInputCommandInteraction): Promise<void> {
+  const config = resolveValorantTrollApiConfig(process.env);
+  if (!config) {
+    await replyEphemeral(
+      interaction,
+      'ランキングは現在利用できません。時間をおいてもう一度お試しください。',
+    );
+    return;
+  }
+  const metric = interaction.options.getString('metric');
+  const days = interaction.options.getInteger('period');
+  await interaction.deferReply();
+  const result = await fetchValorantRanking(config, {
+    discordUserId: interaction.user.id,
+    guildId: interaction.guildId!,
+    ...(metric ? { metric } : {}),
+    ...(days ? { days } : {}),
+  });
+  if (result.status === 'member_not_found') {
+    await interaction.editReply(
+      'ポータルのメンバー登録が見つかりませんでした。ランキングはポータルでストア連携したメンバーが対象です。\nポータル: https://member.ivrm.jp/games/valorant',
+    );
+    return;
+  }
+  if (result.status === 'disabled') {
+    await interaction.editReply('ランキングは現在利用できません。');
+    return;
+  }
+  if (result.status !== 'ok') {
+    await interaction.editReply(
+      'ランキングを取得できませんでした。時間をおいてもう一度お試しください。',
+    );
+    return;
+  }
+  await interaction.editReply({ embeds: buildValorantRankingEmbeds(result.board) });
 }
 
 /**
@@ -2945,6 +3001,8 @@ export const valorantPlugin = definePlugin<ValorantPluginConfig, unknown, Prisma
             await handleStoreView(interaction, 'nightmarket');
           } else if (subcommand === 'wallet') {
             await handleStoreView(interaction, 'wallet');
+          } else if (subcommand === 'ranking') {
+            await handleRankingView(interaction);
           } else if (subcommand === 'stats') {
             await handleStats(interaction, context.prisma);
           } else if (subcommand === 'picks') {

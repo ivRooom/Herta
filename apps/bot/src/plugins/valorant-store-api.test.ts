@@ -7,19 +7,25 @@ import {
   buildValorantStoreBundleListEmbeds,
   buildValorantStoreDailyComponents,
   buildValorantStoreDailyEmbeds,
+  buildValorantStorePortalComponents,
   buildValorantWalletEmbed,
   fetchValorantStoreToday,
   formatValorantRemaining,
   formatValorantVp,
   parseValorantStoreButton,
   parseValorantStoreTodayResponse,
+  valorantChromaColorLabel,
   valorantTierEmbedColor,
   VALORANT_STORE_BUTTON_PREFIX,
+  VALORANT_STORE_PORTAL_URL,
   VALORANT_STORE_TODAY_PATH,
   type ValorantStoreTodayView,
 } from './valorant-store-api.js';
 
-const config = { apiBaseUrl: 'https://api.example.test', secret: 'test-secret' };
+const config = {
+  apiBaseUrl: 'https://api.example.test',
+  secret: 'test-secret',
+};
 
 function sampleView(): ValorantStoreTodayView {
   return {
@@ -39,10 +45,21 @@ function sampleView(): ValorantStoreTodayView {
           tier: { name: 'プレミアム', iconUrl: null, highlightColor: null },
           videos: {
             levels: [
-              { name: 'プライム ガーディアン', videoUrl: 'https://cdn.example.test/lv1.mp4' },
-              { name: 'プライム ガーディアン', videoUrl: 'https://cdn.example.test/lv2.mp4' },
+              {
+                name: 'プライム ガーディアン',
+                videoUrl: 'https://cdn.example.test/lv1.mp4',
+              },
+              {
+                name: 'プライム ガーディアン',
+                videoUrl: 'https://cdn.example.test/lv2.mp4',
+              },
             ],
-            chromas: [{ name: 'ブルー', videoUrl: 'https://cdn.example.test/chroma-blue.mp4' }],
+            chromas: [
+              {
+                name: 'ブルー',
+                videoUrl: 'https://cdn.example.test/chroma-blue.mp4',
+              },
+            ],
           },
         },
         {
@@ -113,7 +130,11 @@ function sampleView(): ValorantStoreTodayView {
         },
       ],
     },
-    wallet: { valorantPoints: 7100, kingdomCredits: 10000, radianitePoints: 40 },
+    wallet: {
+      valorantPoints: 7100,
+      kingdomCredits: 10000,
+      radianitePoints: 40,
+    },
   };
 }
 
@@ -137,7 +158,10 @@ describe('buildValorantStoreApiRequest', () => {
     );
     expect(request.url).toBe(`https://api.example.test${VALORANT_STORE_TODAY_PATH}`);
     expect(request.init.method).toBe('POST');
-    const body = JSON.stringify({ discordUserId: 'user-1', guildId: 'guild-1' });
+    const body = JSON.stringify({
+      discordUserId: 'user-1',
+      guildId: 'guild-1',
+    });
     expect(request.init.body).toBe(body);
     const expected = createHmac('sha256', 'test-secret')
       .update(`1700000000000.vs-fixed.POST.${VALORANT_STORE_TODAY_PATH}.${body}`)
@@ -211,7 +235,11 @@ describe('parseValorantStoreTodayResponse', () => {
         riotIdName: 'Player',
         riotIdTag: 'JP1',
       }),
-    ).toEqual({ status: 'auth_expired', riotIdName: 'Player', riotIdTag: 'JP1' });
+    ).toEqual({
+      status: 'auth_expired',
+      riotIdName: 'Player',
+      riotIdTag: 'JP1',
+    });
   });
 
   it('rejects malformed answers', () => {
@@ -245,7 +273,11 @@ describe('fetchValorantStoreToday', () => {
   it('maps the disabled flag answer', async () => {
     const fetcher = vi.fn(async () =>
       jsonResponse(
-        { status: 'error', error: 'valorant_store_disabled', code: 'valorant_store_disabled' },
+        {
+          status: 'error',
+          error: 'valorant_store_disabled',
+          code: 'valorant_store_disabled',
+        },
         404,
       ),
     );
@@ -259,7 +291,14 @@ describe('fetchValorantStoreToday', () => {
 
   it('maps the member_not_found answer', async () => {
     const fetcher = vi.fn(async () =>
-      jsonResponse({ status: 'error', error: 'member_not_found', code: 'member_not_found' }, 404),
+      jsonResponse(
+        {
+          status: 'error',
+          error: 'member_not_found',
+          code: 'member_not_found',
+        },
+        404,
+      ),
     );
     const result = await fetchValorantStoreToday(
       config,
@@ -297,7 +336,11 @@ describe('fetchValorantStoreToday', () => {
         { discordUserId: 'user-1', guildId: 'guild-1' },
         garbage as unknown as typeof fetch,
       ),
-    ).resolves.toEqual({ status: 'unavailable', httpStatus: 200, code: 'invalid_response' });
+    ).resolves.toEqual({
+      status: 'unavailable',
+      httpStatus: 200,
+      code: 'invalid_response',
+    });
   });
 });
 
@@ -356,32 +399,58 @@ describe('embed builders', () => {
     expect(embeds[0]?.description).toContain('開催されていません');
   });
 
-  it('builds the wallet embed with the three balances', () => {
+  it('builds the wallet embed with the account line and the three labeled balances', () => {
     const embed = buildValorantWalletEmbed(sampleView()).data;
     expect(embed.title).toBe('ウォレット残高');
-    const fields = Object.fromEntries(
-      (embed.fields ?? []).map((field) => [field.name, field.value]),
+    expect(embed.description).toBe(
+      [
+        'アカウント： `Player#JP1`',
+        'VP： 7,100',
+        'RP： 40',
+        'KC： 10,000 （キングダムクレジット）',
+      ].join('\n'),
     );
-    expect(fields['VALORANTポイント']).toBe('7,100 VP');
-    expect(fields['キングダムクレジット']).toBe('10,000 KC');
-    expect(fields['ラジアナイト']).toBe('40 RP');
+  });
+
+  it('shows dashes in the wallet embed when balances are missing', () => {
+    const view = sampleView();
+    view.wallet = null;
+    const embed = buildValorantWalletEmbed(view).data;
+    expect(embed.description).toContain('VP： ―');
+    expect(embed.description).toContain('KC： ― （キングダムクレジット）');
   });
 });
 
 describe('S10-19 display enhancements', () => {
   it('converts tier highlight colors and falls back for unusable values', () => {
-    expect(valorantTierEmbedColor({ name: null, iconUrl: null, highlightColor: 'f59552ff' })).toBe(
-      0xf59552,
-    );
-    expect(valorantTierEmbedColor({ name: null, iconUrl: null, highlightColor: '#0f1923' })).toBe(
-      0x0f1923,
-    );
-    expect(valorantTierEmbedColor({ name: null, iconUrl: null, highlightColor: null })).toBe(
-      0xff4655,
-    );
-    expect(valorantTierEmbedColor({ name: null, iconUrl: null, highlightColor: 'red' })).toBe(
-      0xff4655,
-    );
+    expect(
+      valorantTierEmbedColor({
+        name: null,
+        iconUrl: null,
+        highlightColor: 'f59552ff',
+      }),
+    ).toBe(0xf59552);
+    expect(
+      valorantTierEmbedColor({
+        name: null,
+        iconUrl: null,
+        highlightColor: '#0f1923',
+      }),
+    ).toBe(0x0f1923);
+    expect(
+      valorantTierEmbedColor({
+        name: null,
+        iconUrl: null,
+        highlightColor: null,
+      }),
+    ).toBe(0xff4655);
+    expect(
+      valorantTierEmbedColor({
+        name: null,
+        iconUrl: null,
+        highlightColor: 'red',
+      }),
+    ).toBe(0xff4655);
     expect(valorantTierEmbedColor(null)).toBe(0xff4655);
   });
 
@@ -455,25 +524,91 @@ describe('S10-19 display enhancements', () => {
     expect(embeds[0]?.description).toContain('フィーチャードバンドルはありません');
   });
 
-  it('builds both buttons only when their targets exist', () => {
+  it('builds both buttons only when their targets exist, plus the portal link', () => {
     const rows = buildValorantStoreDailyComponents(sampleView(), 'owner-1');
     expect(rows).toHaveLength(1);
     const buttons = rows[0]!.components.map(
-      (button) => button.toJSON() as { custom_id?: string; label?: string },
+      (button) => button.toJSON() as { custom_id?: string; label?: string; url?: string },
     );
     expect(buttons.map((button) => button.custom_id)).toEqual([
       `${VALORANT_STORE_BUTTON_PREFIX}accessory:owner-1`,
       `${VALORANT_STORE_BUTTON_PREFIX}bundles:owner-1`,
+      undefined,
     ]);
     expect(buttons.map((button) => button.label)).toEqual([
       'アクセサリーストアを表示',
       'バンドル一覧を表示',
+      'メンバーポータルで確認する',
     ]);
+    expect(buttons[2]?.url).toBe(VALORANT_STORE_PORTAL_URL);
+    expect(VALORANT_STORE_PORTAL_URL).toBe('https://member.ivrm.jp/games/valorant#store');
 
     const view = sampleView();
     view.accessory = null;
     view.featuredBundle = null;
-    expect(buildValorantStoreDailyComponents(view, 'owner-1')).toEqual([]);
+    const portalOnly = buildValorantStoreDailyComponents(view, 'owner-1');
+    expect(portalOnly).toHaveLength(1);
+    const portalButtons = portalOnly[0]!.components.map(
+      (button) => button.toJSON() as { label?: string; url?: string },
+    );
+    expect(portalButtons.map((button) => [button.label, button.url])).toEqual([
+      ['メンバーポータルで確認する', VALORANT_STORE_PORTAL_URL],
+    ]);
+  });
+
+  it('builds the portal-only row for the nightmarket and wallet replies', () => {
+    const rows = buildValorantStorePortalComponents();
+    expect(rows).toHaveLength(1);
+    const buttons = rows[0]!.components.map(
+      (button) => button.toJSON() as { label?: string; url?: string },
+    );
+    expect(buttons.map((button) => [button.label, button.url])).toEqual([
+      ['メンバーポータルで確認する', VALORANT_STORE_PORTAL_URL],
+    ]);
+  });
+
+  it('extracts chroma color labels from both upstream naming styles', () => {
+    // 正式名スタイル: 末尾の括弧内から色名だけを取り出す
+    expect(
+      valorantChromaColorLabel('ノクターナム ブルドッグ Lv.4 （ヴァリアント1 ブラック）'),
+    ).toBe('ブラック');
+    expect(valorantChromaColorLabel('ソヴリン フレンジー （ヴァリアント3 グリーン）')).toBe(
+      'グリーン',
+    );
+    // 色名のみのスタイル: そのまま使う
+    expect(valorantChromaColorLabel('ブルー')).toBe('ブルー');
+    expect(valorantChromaColorLabel('レッド')).toBe('レッド');
+    // 取り出せないものは null (位置ラベルにフォールバック)
+    expect(valorantChromaColorLabel('ノクターナム ブルドッグ （ヴァリアント2）')).toBeNull();
+    expect(valorantChromaColorLabel('ノクターナム ブルドッグ Lv.4')).toBeNull();
+    expect(valorantChromaColorLabel(null)).toBeNull();
+    expect(valorantChromaColorLabel('')).toBeNull();
+  });
+
+  it('labels variant video links with color names only', () => {
+    const view = sampleView();
+    view.daily.offers[0]!.videos = {
+      levels: [
+        {
+          name: 'プライム ガーディアン',
+          videoUrl: 'https://cdn.example.test/lv1.mp4',
+        },
+      ],
+      chromas: [
+        {
+          name: 'プライム ガーディアン （ヴァリアント1 レッド）',
+          videoUrl: 'https://cdn.example.test/chroma-red.mp4',
+        },
+        { name: null, videoUrl: 'https://cdn.example.test/chroma-none.mp4' },
+      ],
+    };
+    const embeds = buildValorantStoreDailyEmbeds(view).map((embed) => embed.data);
+    const fields = Object.fromEntries(
+      (embeds[2]?.fields ?? []).map((field) => [field.name, field.value]),
+    );
+    expect(fields['各ヴァリアントの動画']).toBe(
+      '[レッド](https://cdn.example.test/chroma-red.mp4) [ヴァリアント2](https://cdn.example.test/chroma-none.mp4)',
+    );
   });
 
   it('parses store button customIds and rejects others', () => {

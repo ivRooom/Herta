@@ -22,17 +22,24 @@ import {
   type OEmbedData,
   type OEmbedRef,
 } from './oembed.js';
+import {
+  buildApiEmbed,
+  extractApiRefs,
+  fetchApiData,
+  type ApiRef,
+  type LinkEmbedData,
+} from './providers.js';
 import { fetchTweet, type TweetData, type TweetMedia } from './service.js';
 import { isJapaneseLanguage, translateText, type TranslateResult } from './translate.js';
 
 const EPHEMERAL_FLAG = 64;
 const MANAGE_MESSAGES_PERMISSION = 8192n;
-/** 翻訳・メディア添付ボタンの連打抑止 (ユーザ単位) */
+/** 翻訳・メディア添付・引用元表示ボタンの連打抑止 (ユーザ単位) */
 export const BUTTON_COOLDOWN_MS = 5000;
 const MAX_TRANSLATION_MESSAGE_LENGTH = 1900;
 const MAX_MEDIA_FILES_PER_POST = 4;
 /**
- * 1メッセージあたりの取得試行回数の上限 (X / oEmbed 合算)。
+ * 1メッセージあたりの取得試行回数の上限 (X / oEmbed / 公開 API 合算)。
  * 成功数の上限 (maxEmbedsPerMessage) とは別枠で持つ。取得失敗は成功枠を消費しないため、
  * 失敗するリンクが大量にあるメッセージでも試行回数で打ち止めになり、
  * 後続リンクや後続のメッセージハンドラを無制限に待たせない。
@@ -64,6 +71,7 @@ interface XEmbedMessage {
 
 interface XEmbedInteractionReplyOptions {
   content?: string;
+  embeds?: DiscordEmbedPayload[];
   files?: XEmbedFilePayload[];
   flags?: number;
   allowedMentions: { parse: [] };
@@ -90,6 +98,7 @@ type XEmbedRuntimeContext = PluginRuntimeContext<XEmbedConfig, unknown, unknown>
 export interface XEmbedDependencies {
   fetchTweet?: (ref: TweetRef) => Promise<TweetData | null>;
   fetchOEmbed?: (ref: OEmbedRef) => Promise<OEmbedData | null>;
+  fetchApiData?: (ref: ApiRef) => Promise<LinkEmbedData | null>;
   translateText?: (text: string) => Promise<TranslateResult | null>;
   downloadMedia?: (media: TweetMedia, tweetId: string) => Promise<DownloadMediaResult>;
   now?: () => number;
@@ -145,7 +154,8 @@ export async function handleXEmbedMessage(
 
   const tweetRefs = extractTweetRefs(message.content);
   const oembedRefs = extractOEmbedRefs(message.content, config.providers);
-  if (tweetRefs.length === 0 && oembedRefs.length === 0) return;
+  const apiRefs = extractApiRefs(message.content, config.providers);
+  if (tweetRefs.length === 0 && oembedRefs.length === 0 && apiRefs.length === 0) return;
 
   // 展開数の上限は全プロバイダ合算 (X を先に処理し、残り枠で oEmbed を処理する)。
   // 取得試行回数にも別枠の上限を設け、失敗リンクの連続で処理が長引かないようにする
@@ -175,13 +185,19 @@ export async function handleXEmbedMessage(
     try {
       await message.reply({
         ...(videoContent ? { content: videoContent } : {}),
-        embeds: buildTweetEmbeds(tweet, { showQuote: config.showQuotedTweet }),
+        embeds: buildTweetEmbeds(tweet),
         components: [
           buildXEmbedButtonRow({
             originalAuthorId: message.author.id,
             screenName: tweet.authorScreenName,
             tweetId: tweet.id,
             hasMedia: tweet.media.length > 0,
+            // 引用はインライン表示せず、ボタンから押した人だけが見られるようにする (S6)。
+            // showQuotedTweet は「引用元表示機能の ON/OFF」としてボタン表示を制御する
+            quote:
+              config.showQuotedTweet && tweet.quote
+                ? { screenName: tweet.quote.authorScreenName, tweetId: tweet.quote.id }
+                : null,
           }),
         ],
         allowedMentions: { parse: [] },
@@ -230,6 +246,36 @@ export async function handleXEmbedMessage(
       );
     }
   }
+
+  const fetchApiFn = dependencies.fetchApiData ?? ((ref: ApiRef) => fetchApiData(ref));
+  for (const ref of apiRefs) {
+    if (remaining <= 0 || fetchAttemptsLeft <= 0) break;
+    fetchAttemptsLeft -= 1;
+    const data = await fetchApiFn(ref).catch(() => null);
+    if (!data) continue;
+    remaining -= 1;
+
+    try {
+      await message.reply({
+        embeds: [buildApiEmbed(data)],
+        // 公開 API 展開のボタンは削除のみ (X / oEmbed 展開と同じ権限モデルで処理される)
+        components: [buildDeleteButtonRow(message.author.id)],
+        allowedMentions: { parse: [] },
+      });
+      // 抑制は reply の成功後にだけ行う (X / oEmbed 側と同じ)
+      await suppressOriginalOnce();
+    } catch (error) {
+      context.logger.warn(
+        {
+          err: error,
+          guildId: context.guildId,
+          channelId: message.channelId,
+          url: ref.url,
+        },
+        'リンク展開 (公開 API) の送信に失敗しました',
+      );
+    }
+  }
 }
 
 export async function handleXEmbedComponent(
@@ -254,6 +300,10 @@ export async function handleXEmbedComponent(
   }
   if (parsed.action === 'translate') {
     await handleTranslateButton(context, interaction, parsed, dependencies);
+    return;
+  }
+  if (parsed.action === 'quote') {
+    await handleQuoteButton(context, interaction, parsed, dependencies);
     return;
   }
   await handleMediaButton(context, interaction, parsed, dependencies);
@@ -317,6 +367,34 @@ async function handleTranslateButton(
     return;
   }
   await replyEphemeral(interaction, truncateForMessage(`🌐 日本語訳:\n${result.translatedText}`));
+}
+
+async function handleQuoteButton(
+  context: XEmbedRuntimeContext,
+  interaction: XEmbedComponentInteraction,
+  parsed: ParsedXEmbedButtonCustomId,
+  dependencies: XEmbedDependencies,
+): Promise<void> {
+  // 引用元表示は誰でも押せる。ただし連打抑止のためユーザ単位のクールダウンを入れる
+  if (!consumeButtonCooldown(`quote:${context.guildId}:${interaction.user.id}`, dependencies)) {
+    await replyEphemeral(
+      interaction,
+      '引用元ポストを見るボタンは少し時間を空けてから押してください。',
+    );
+    return;
+  }
+
+  // 再取得は数秒かかり得るため、ネットワーク処理の前に ephemeral で応答を保留する
+  await deferInteraction(interaction, { flags: EPHEMERAL_FLAG });
+
+  // customId の screenName / tweetId は引用元のもの (refetchTweet はそのまま使える)
+  const quoted = await refetchTweet(parsed, dependencies);
+  if (!quoted) {
+    await replyEphemeral(interaction, '引用元ポストを取得できませんでした。');
+    return;
+  }
+  // 引用元は通常の展開形式で、押した人にだけ (ephemeral) 表示する
+  await replyEphemeralWithEmbeds(interaction, buildTweetEmbeds(quoted));
 }
 
 async function handleMediaButton(
@@ -470,8 +548,23 @@ async function replyEphemeral(
   interaction: XEmbedComponentInteraction,
   content: string,
 ): Promise<void> {
+  await replyEphemeralOptions(interaction, { content });
+}
+
+/** Embed を ephemeral で届ける (引用元ポストの表示用)。 */
+async function replyEphemeralWithEmbeds(
+  interaction: XEmbedComponentInteraction,
+  embeds: DiscordEmbedPayload[],
+): Promise<void> {
+  await replyEphemeralOptions(interaction, { embeds });
+}
+
+async function replyEphemeralOptions(
+  interaction: XEmbedComponentInteraction,
+  partial: Pick<XEmbedInteractionReplyOptions, 'content' | 'embeds'>,
+): Promise<void> {
   const options: XEmbedInteractionReplyOptions = {
-    content,
+    ...partial,
     flags: EPHEMERAL_FLAG,
     allowedMentions: { parse: [] },
   };

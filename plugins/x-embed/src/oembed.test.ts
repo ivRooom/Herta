@@ -10,7 +10,14 @@ import {
   type OEmbedRef,
 } from './oembed.js';
 
-const ALL_PROVIDERS: XEmbedProvidersConfig = { youtube: true, spotify: true, tiktok: true };
+const ALL_PROVIDERS: XEmbedProvidersConfig = {
+  youtube: true,
+  spotify: true,
+  tiktok: true,
+  github: true,
+  steam: true,
+  nicovideo: true,
+};
 
 describe('parseOEmbedUrl / YouTube', () => {
   it('watch / youtu.be / shorts / music のURLを検出する', () => {
@@ -216,6 +223,18 @@ describe('fetchOEmbed', () => {
       },
     });
     expect(await fetchOEmbed(youtubeRef, { fetchFn: badJson })).toBeNull();
+  });
+
+  it('HTTPエラーでは応答本文をキャンセルする', async () => {
+    const cancel = vi.fn(async () => {});
+    const fetchFn: FetchLike = async () => ({
+      ok: false,
+      status: 404,
+      body: { cancel },
+      json: async () => ({}),
+    });
+    expect(await fetchOEmbed(youtubeRef, { fetchFn })).toBeNull();
+    expect(cancel).toHaveBeenCalledTimes(1);
   });
 });
 

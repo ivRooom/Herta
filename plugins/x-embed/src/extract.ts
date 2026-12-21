@@ -8,8 +8,37 @@ export interface TweetRef {
 
 const TARGET_HOSTS = new Set(['x.com', 'twitter.com']);
 const HOST_PREFIX_PATTERN = /^(www\.|mobile\.|m\.)/;
-// Discordの埋め込み抑制記法 <URL> やメンション等の <...> 記法は丸ごと除外する
-const ANGLE_BRACKET_PATTERN = /<[^>\s]*>/g;
+// Discordの埋め込み抑制記法 <URL> やメンション等の <...> 記法は丸ごと除外する。
+// 正規表現 (/<[^>\s]*>/g) だと、閉じ '>' の無い '<' の長い繰り返しに対して
+// 開始位置ごとに再走査する多項式バックトラッキングになり得る (CodeQL
+// js/polynomial-redos) ため、'<' から空白を含まずに '>' へ届く範囲だけを
+// 読み飛ばす線形走査で同等の除去を行う。
+function stripAngleBrackets(value: string): string {
+  let result = '';
+  let index = 0;
+  while (index < value.length) {
+    if (value[index] === '<') {
+      let end = index + 1;
+      while (end < value.length && value[end] !== '>' && !/\s/.test(value[end]!)) {
+        end += 1;
+      }
+      if (end < value.length && value[end] === '>') {
+        result += ' ';
+        index = end + 1;
+        continue;
+      }
+      // '>' に届かず終わった範囲は記法にならない。範囲内の '<' から始めても
+      // 終端条件は同じで記法にならないので、範囲ごとそのまま出力して進める
+      // (1文字ずつ再走査すると '<' の繰り返しで二乗時間になる)。
+      result += value.slice(index, end);
+      index = end;
+      continue;
+    }
+    result += value[index]!;
+    index += 1;
+  }
+  return result;
+}
 // スポイラー ||...|| の内側は展開しない
 const SPOILER_PATTERN = /\|\|[\s\S]*?\|\|/g;
 const URL_PATTERN = /https?:\/\/[^\s<>"'`]+/gi;
@@ -33,7 +62,7 @@ function stripTrailingPunctuation(value: string): string {
  */
 export function extractCandidateUrls(content: string): string[] {
   if (!content) return [];
-  const cleaned = content.replace(SPOILER_PATTERN, ' ').replace(ANGLE_BRACKET_PATTERN, ' ');
+  const cleaned = stripAngleBrackets(content.replace(SPOILER_PATTERN, ' '));
   return [...cleaned.matchAll(URL_PATTERN)].map((match) => match[0]);
 }
 

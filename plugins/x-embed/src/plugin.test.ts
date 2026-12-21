@@ -10,6 +10,7 @@ import {
   resetButtonCooldowns,
 } from './plugin.js';
 import type { OEmbedData } from './oembed.js';
+import type { LinkEmbedData } from './providers.js';
 import type { TweetData } from './service.js';
 
 type Context = PluginRuntimeContext<XEmbedConfig, unknown, unknown>;
@@ -43,6 +44,37 @@ const videoTweet: TweetData = {
       renditions: [],
     },
   ],
+};
+
+const quotedTweet: TweetData = {
+  ...tweet,
+  quote: {
+    id: '30',
+    text: 'quoted text',
+    authorName: 'Some One',
+    authorScreenName: 'someone',
+    url: 'https://x.com/someone/status/30',
+    media: [],
+  },
+};
+
+/** 引用元ポストそのもの (ボタン押下時の再取得結果) */
+const quoteSourceTweet: TweetData = {
+  id: '30',
+  url: 'https://x.com/someone/status/30',
+  text: 'quoted text',
+  authorName: 'Some One',
+  authorScreenName: 'someone',
+  authorAvatarUrl: null,
+  likes: 10,
+  reposts: 20,
+  replies: 30,
+  views: null,
+  createdAtEpochSeconds: 1142974214,
+  language: 'en',
+  media: [],
+  quote: null,
+  source: 'fxtwitter',
 };
 
 beforeEach(() => {
@@ -166,6 +198,39 @@ describe('handleXEmbedMessage', () => {
     ]);
   });
 
+  it('引用ツイートでは引用をインライン表示せず「引用元ポストを見る」ボタンが付く', async () => {
+    const message = createMessage();
+    await handleXEmbedMessage(createContext(), message, {
+      fetchTweet: vi.fn(async () => quotedTweet),
+    });
+    const options = message.reply.mock.calls[0]?.[0] as unknown as {
+      embeds: Array<{ fields?: unknown[]; description?: string }>;
+      components: ReturnType<typeof buildDeleteButtonRow>[];
+    };
+    // 引用内容は Embed に混ざらない
+    expect(options.embeds[0]?.fields).toBeUndefined();
+    expect(options.embeds[0]?.description).toBe('just setting up my twttr');
+    expect(options.components[0]?.components.map((component) => component.custom_id)).toEqual([
+      'x-embed:delete:333',
+      'x-embed:translate:333:jack:20',
+      'x-embed:quote:333:someone:30',
+    ]);
+  });
+
+  it('showQuotedTweet=false なら引用元ポストを見るボタンは付かない', async () => {
+    const message = createMessage();
+    await handleXEmbedMessage(createContext({ showQuotedTweet: false }), message, {
+      fetchTweet: vi.fn(async () => quotedTweet),
+    });
+    const options = message.reply.mock.calls[0]?.[0] as unknown as {
+      components: ReturnType<typeof buildDeleteButtonRow>[];
+    };
+    expect(options.components[0]?.components.map((component) => component.custom_id)).toEqual([
+      'x-embed:delete:333',
+      'x-embed:translate:333:jack:20',
+    ]);
+  });
+
   it('linkVideoWithFixupx=false なら動画リンクを併記しない', async () => {
     const message = createMessage();
     await handleXEmbedMessage(createContext({ linkVideoWithFixupx: false }), message, {
@@ -217,6 +282,103 @@ describe('handleXEmbedMessage', () => {
     });
     expect(fetchOEmbed).not.toHaveBeenCalled();
     expect(message.reply).not.toHaveBeenCalled();
+  });
+
+  it('GitHub リンクは公開 API で展開し、削除ボタンだけが付く', async () => {
+    const message = createMessage({ content: '見て https://github.com/ivRooom/Herta' });
+    const apiData: LinkEmbedData = {
+      provider: 'github',
+      url: 'https://github.com/ivRooom/Herta',
+      title: 'ivRooom/Herta',
+      description: 'Discord Bot',
+      authorName: 'ivRooom',
+      authorUrl: 'https://github.com/ivRooom',
+      authorIconUrl: null,
+      thumbnailUrl: null,
+      fields: [{ name: '⭐ スター', value: '1', inline: true }],
+      providerName: 'GitHub',
+      timestamp: null,
+    };
+    const fetchApiData = vi.fn(async () => apiData);
+    await handleXEmbedMessage(createContext(), message, {
+      fetchTweet: vi.fn(async () => tweet),
+      fetchApiData,
+    });
+    expect(fetchApiData).toHaveBeenCalledTimes(1);
+    expect(message.suppressEmbeds).toHaveBeenCalledWith(true);
+    expect(message.reply).toHaveBeenCalledTimes(1);
+    const options = message.reply.mock.calls[0]?.[0] as unknown as {
+      embeds: Array<{ title?: string; color: number; footer: { text: string } }>;
+      components: ReturnType<typeof buildDeleteButtonRow>[];
+    };
+    expect(options.embeds[0]).toMatchObject({
+      title: 'ivRooom/Herta',
+      color: 0x24292f,
+      footer: { text: 'GitHub' },
+    });
+    expect(options.components[0]?.components.map((component) => component.custom_id)).toEqual([
+      'x-embed:delete:333',
+    ]);
+  });
+
+  it('providers で無効化した API サービスは展開しない', async () => {
+    const message = createMessage({ content: 'https://github.com/ivRooom/Herta' });
+    const fetchApiData = vi.fn(async () => null);
+    await handleXEmbedMessage(createContext({ providers: { github: false } }), message, {
+      fetchTweet: vi.fn(async () => tweet),
+      fetchApiData,
+    });
+    expect(fetchApiData).not.toHaveBeenCalled();
+    expect(message.reply).not.toHaveBeenCalled();
+  });
+
+  it('公開 API の取得失敗では何もしない (fail-soft)', async () => {
+    const message = createMessage({
+      content: 'https://store.steampowered.com/app/1245620/ELDEN_RING/',
+    });
+    await handleXEmbedMessage(createContext(), message, {
+      fetchTweet: vi.fn(async () => tweet),
+      fetchApiData: vi.fn(async () => null),
+    });
+    expect(message.reply).not.toHaveBeenCalled();
+    expect(message.suppressEmbeds).not.toHaveBeenCalled();
+  });
+
+  it('展開数の上限は oEmbed と公開 API の合算で効く', async () => {
+    const message = createMessage({
+      content:
+        'https://youtu.be/dQw4w9WgXcQ https://github.com/ivRooom/Herta https://www.nicovideo.jp/watch/sm9',
+    });
+    const fetchApiData = vi.fn(async (): Promise<LinkEmbedData> => ({
+      provider: 'github',
+      url: 'https://github.com/ivRooom/Herta',
+      title: 'ivRooom/Herta',
+      description: null,
+      authorName: null,
+      authorUrl: null,
+      authorIconUrl: null,
+      thumbnailUrl: null,
+      fields: [],
+      providerName: 'GitHub',
+      timestamp: null,
+    }));
+    await handleXEmbedMessage(createContext(), message, {
+      fetchTweet: vi.fn(async () => tweet),
+      fetchOEmbed: vi.fn(async (): Promise<OEmbedData> => ({
+        provider: 'youtube',
+        url: 'https://youtu.be/dQw4w9WgXcQ',
+        title: '動画',
+        authorName: null,
+        authorUrl: null,
+        thumbnailUrl: null,
+        providerName: 'YouTube',
+      })),
+      fetchApiData,
+    });
+    // 既定の上限2件: oEmbed 1件 + 公開 API 1件まで (ニコニコは枠不足で取得しない)
+    expect(message.reply).toHaveBeenCalledTimes(2);
+    expect(fetchApiData).toHaveBeenCalledTimes(1);
+    expect(message.suppressEmbeds).toHaveBeenCalledTimes(1);
   });
 
   it('oEmbed の取得失敗では何もしない (fail-soft)', async () => {
@@ -483,6 +645,88 @@ describe('handleXEmbedComponent', () => {
     const second = createInteraction({ customId: 'x-embed:translate:333:jack:20' });
     await handleXEmbedComponent(createContext(), second, dependencies);
     expect(translateText).toHaveBeenCalledTimes(1);
+    const options = second.reply.mock.calls[0]?.[0] as unknown as { content: string };
+    expect(options.content).toContain('少し時間を空けて');
+  });
+
+  it('引用元ポストを見るボタンは第三者でも押せて、引用元が ephemeral で返る', async () => {
+    const interaction = createInteraction({
+      customId: 'x-embed:quote:333:someone:30',
+      user: { id: '999' },
+    });
+    const fetchTweet = vi.fn(async () => quoteSourceTweet);
+    await handleXEmbedComponent(createContext(), interaction, { fetchTweet });
+    // customId の引用元参照で再取得する
+    expect(fetchTweet).toHaveBeenCalledWith({
+      tweetId: '30',
+      screenName: 'someone',
+      url: 'https://x.com/someone/status/30',
+    });
+    // ネットワーク処理の前に ephemeral で defer する
+    expect(interaction.deferReply).toHaveBeenCalledWith({ flags: 64 });
+    const options = interaction.reply.mock.calls[0]?.[0] as unknown as {
+      embeds: Array<{ description?: string; author?: { name: string }; footer: { text: string } }>;
+      flags?: number;
+    };
+    expect(options.flags).toBe(64);
+    expect(options.embeds).toHaveLength(1);
+    expect(options.embeds[0]).toMatchObject({
+      description: 'quoted text',
+      author: { name: 'Some One (@someone)' },
+    });
+    expect(options.embeds[0]?.footer.text).toContain('❤️ 10');
+  });
+
+  it('引用元ポストを見るボタンは defer 済みなら followUp で返す', async () => {
+    const interaction = createInteraction({
+      customId: 'x-embed:quote:333:someone:30',
+      user: { id: '999' },
+    });
+    interaction.deferReply = vi.fn(async () => {
+      interaction.deferred = true;
+    });
+    await handleXEmbedComponent(createContext(), interaction, {
+      fetchTweet: vi.fn(async () => quoteSourceTweet),
+    });
+    expect(interaction.reply).not.toHaveBeenCalled();
+    const options = interaction.followUp.mock.calls[0]?.[0] as unknown as {
+      embeds: unknown[];
+      flags?: number;
+    };
+    expect(options.flags).toBe(64);
+    expect(options.embeds).toHaveLength(1);
+  });
+
+  it('引用元の取得に失敗したら ephemeral でエラーを返す (fail-soft)', async () => {
+    const interaction = createInteraction({
+      customId: 'x-embed:quote:333:someone:30',
+      user: { id: '999' },
+    });
+    await handleXEmbedComponent(createContext(), interaction, {
+      fetchTweet: vi.fn(async () => null),
+    });
+    const options = interaction.reply.mock.calls[0]?.[0] as unknown as {
+      content: string;
+      flags?: number;
+    };
+    expect(options.flags).toBe(64);
+    expect(options.content).toContain('引用元ポストを取得できませんでした');
+  });
+
+  it('引用元ポストを見るボタンの連打はクールダウンで抑止される', async () => {
+    const fetchTweet = vi.fn(async () => quoteSourceTweet);
+    const dependencies = { fetchTweet, now: () => 1_000_000 };
+    await handleXEmbedComponent(
+      createContext(),
+      createInteraction({ customId: 'x-embed:quote:333:someone:30', user: { id: '999' } }),
+      dependencies,
+    );
+    const second = createInteraction({
+      customId: 'x-embed:quote:333:someone:30',
+      user: { id: '999' },
+    });
+    await handleXEmbedComponent(createContext(), second, dependencies);
+    expect(fetchTweet).toHaveBeenCalledTimes(1);
     const options = second.reply.mock.calls[0]?.[0] as unknown as { content: string };
     expect(options.content).toContain('少し時間を空けて');
   });

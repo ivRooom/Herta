@@ -6,17 +6,20 @@ export interface XEmbedConfig {
   maxEmbedsPerMessage: number;
   /** 動画/GIF がある場合に fixupx リンクを併記してインライン再生できるようにする */
   linkVideoWithFixupx: boolean;
-  /** 引用ツイートを Embed フィールドでネスト表示する */
+  /** 引用ツイートの「引用元ポストを見る」ボタンを表示する (引用元表示機能の ON/OFF) */
   showQuotedTweet: boolean;
-  /** oEmbed プロバイダ (S3) のサービス別 ON/OFF */
+  /** プロバイダ (S3: oEmbed / S4: 公開 API) のサービス別 ON/OFF */
   providers: XEmbedProvidersConfig;
 }
 
-/** oEmbed 対応プロバイダのサービス別 ON/OFF。欠けたキーは既定値 (全て ON) で補う */
+/** 対応プロバイダのサービス別 ON/OFF。欠けたキーは既定値 (全て ON) で補う */
 export interface XEmbedProvidersConfig {
   youtube: boolean;
   spotify: boolean;
   tiktok: boolean;
+  github: boolean;
+  steam: boolean;
+  nicovideo: boolean;
 }
 
 export const DEFAULT_X_EMBED_CONFIG: XEmbedConfig = {
@@ -31,6 +34,9 @@ export const DEFAULT_X_EMBED_CONFIG: XEmbedConfig = {
     youtube: true,
     spotify: true,
     tiktok: true,
+    github: true,
+    steam: true,
+    nicovideo: true,
   },
 };
 
@@ -65,6 +71,9 @@ function normalizeProviders(value: unknown): XEmbedProvidersConfig {
     youtube: toBoolean(source.youtube, defaults.youtube),
     spotify: toBoolean(source.spotify, defaults.spotify),
     tiktok: toBoolean(source.tiktok, defaults.tiktok),
+    github: toBoolean(source.github, defaults.github),
+    steam: toBoolean(source.steam, defaults.steam),
+    nicovideo: toBoolean(source.nicovideo, defaults.nicovideo),
   };
 }
 
