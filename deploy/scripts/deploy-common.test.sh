@@ -13,6 +13,14 @@ if [ "$1" = "ps" ] && [ "$2" = "-q" ] && [ "$3" = "bot" ]; then
   echo bot-container-id
   exit 0
 fi
+if [ "$1" = "ps" ] && [ "$2" = "-q" ] && [ "$3" = "lavalink" ]; then
+  echo lavalink-container-id
+  exit 0
+fi
+if [ "$1" = "ps" ] && [ "$2" = "-q" ] && [ "$3" = "yt-cipher" ]; then
+  echo yt-cipher-container-id
+  exit 0
+fi
 if [ "$1" = "logs" ]; then
   echo "ERROR: wait_for_bot must not depend on recent login logs" >&2
   exit 91
@@ -23,7 +31,10 @@ SH
 cat > "${TMP_DIR}/docker" <<'SH'
 #!/bin/sh
 if [ "$1" = "inspect" ]; then
-  echo healthy
+  case "$*" in
+    *State.Running*) echo true ;;
+    *) echo healthy ;;
+  esac
   exit 0
 fi
 if [ "$1" = "logs" ]; then
@@ -44,6 +55,12 @@ PATH="${TMP_DIR}:${PATH}"
 COMPOSE="fake-compose"
 
 wait_for_bot
+
+# ---- verify_music_services --------------------------------------------------
+# lavalink / yt-cipher の両コンテナが存在し稼働していることを着地確認の
+# 一部として固定する (#1197)。fake-compose の logs は失敗するため cipher
+# ログ確認は警告に留まり、関数自体は成功する。
+verify_music_services
 
 # ---- assert_runtime_secret_key ----------------------------------------------
 # 有効な32-byte base64 / 64桁hexを受理し、未設定・空・不正長を拒否する。

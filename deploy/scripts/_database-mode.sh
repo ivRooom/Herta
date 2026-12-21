@@ -73,9 +73,13 @@ herta_compose() (
     done
   fi
   # Database settings come only from the protected file; local stderr stays live.
+  # profile music は常時有効化する (#1197)。Deploy Production の compose up が
+  # profile を付けないと lavalink / yt-cipher が作成・更新されず、古い音楽
+  # コンテナが残り続けるため、入口である herta_compose で一律に含める。
+  # whisper 等の他の profile は従来どおり有効化しない。
   local -a command=(env -u DATABASE_URL -u MIGRATION_DATABASE_URL -u HERTA_DATABASE_CA_FILE -u HERTA_DATABASE_PRIVATE_IP -u COMPOSE_PROJECT_NAME
     COMPOSE_REMOVE_ORPHANS=false HERTA_DATABASE_MODE="$mode" docker compose --project-directory "$REPO_ROOT"
-    --project-name "$HERTA_SELECTED_PROJECT" --env-file "$ENV_FILE" -f "$REPO_ROOT/$file")
+    --project-name "$HERTA_SELECTED_PROJECT" --env-file "$ENV_FILE" -f "$REPO_ROOT/$file" --profile music)
   if [[ "$mode" = local ]]; then
     exec "${command[@]}" "$@"
   fi
