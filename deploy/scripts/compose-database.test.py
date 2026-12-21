@@ -19,11 +19,12 @@ with tempfile.TemporaryDirectory(prefix='herta-compose-') as temp:
     values.pop('HERTA_DATABASE_MODE', None)
     values.update(TEAM_SPLIT_RECOMMENDATION_SECRET='fixture', DISCORD_CLIENT_ID='fixture', DISCORD_CLIENT_SECRET='fixture', DISCORD_BOT_TOKEN='fixture')
     envfile = fixture / 'env'
-    def render(file, changes=None):
+    def render(file, changes=None, profiles=()):
         entries = {**values, **(changes or {})}
         envfile.write_text('\n'.join(f'{k}={v}' for k, v in entries.items()), encoding='utf-8')
         env = {k: v for k, v in os.environ.items() if k not in entries and k not in {'HERTA_DATABASE_MODE', 'HERTA_XP_EMITTER_ENABLED', 'HERTA_ACTIVITY_DAILY_SYNC_ENABLED'}}
-        result = subprocess.run(['docker', 'compose', '--project-directory', str(ROOT), '--project-name', 'herta', '--env-file', str(envfile), '-f', str(file), 'config', '--format', 'json'], env=env, capture_output=True, text=True)
+        profile_args = [arg for name in profiles for arg in ('--profile', name)]
+        result = subprocess.run(['docker', 'compose', '--project-directory', str(ROOT), '--project-name', 'herta', '--env-file', str(envfile), '-f', str(file), *profile_args, 'config', '--format', 'json'], env=env, capture_output=True, text=True)
         if result.returncode:
             raise AssertionError('Synthetic Compose render failed: ' + result.stderr)
         return json.loads(result.stdout)
@@ -156,4 +157,31 @@ with tempfile.TemporaryDirectory(prefix='herta-compose-') as temp:
     command = external['services']['migrator']['command'][2]
     assert 'migrate status' in command and 'migrate deploy' not in command and 'timeout 30' in command
     assert external['services']['bot']['depends_on']['migrator']['condition'] == 'service_completed_successfully'
+    # Music profile contract (#1197): production deploys always activate the
+    # `music` profile via herta_compose, so both production entrypoints must
+    # render lavalink and yt-cipher under that profile, wired together, with
+    # no host-published ports. Without this the sidecars silently stay on
+    # stale containers while the rest of the deploy succeeds.
+    def assert_music_services(rendered):
+        services = rendered['services']
+        assert 'lavalink' in services, 'lavalink missing under profile music'
+        assert 'yt-cipher' in services, 'yt-cipher missing under profile music'
+        lavalink = services['lavalink']
+        cipher = services['yt-cipher']
+        assert lavalink['profiles'] == ['music']
+        assert cipher['profiles'] == ['music']
+        assert lavalink['image'] == 'ghcr.io/lavalink-devs/lavalink:4.3.0'
+        assert cipher['image'] == 'ghcr.io/kikkia/yt-cipher:master'
+        assert cipher['pull_policy'] == 'always'
+        assert 'yt-cipher' in lavalink['depends_on']
+        # The remote cipher password must be the same value on both sides.
+        assert cipher['environment']['API_TOKEN'] == lavalink['environment']['YT_CIPHER_PASSWORD']
+        assert not lavalink.get('ports'), 'lavalink must not publish host ports'
+        assert not cipher.get('ports'), 'yt-cipher must not publish host ports'
+    assert_music_services(render(ROOT / 'docker-compose.prod.yml', profiles=('music',)))
+    assert_music_services(render(ROOT / 'docker-compose.external.yml', {
+        'HERTA_DATABASE_MODE': 'external', 'HERTA_DATABASE_PRIVATE_IP': '10.0.0.2',
+        'HERTA_DATABASE_CA_FILE': str(fixture / 'ca.crt'), 'MIGRATION_DATABASE_URL': 'postgresql://migrator-fixture',
+        'POSTGRES_DB': '', 'POSTGRES_USER': '', 'POSTGRES_PASSWORD': '',
+    }, profiles=('music',)))
 print('Compose local baseline and external isolation checks passed')
