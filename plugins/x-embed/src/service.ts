@@ -23,6 +23,8 @@ export interface TweetData {
 
 /** 引用ツイートの要約表現。引用の引用は辿らない (1段まで)。 */
 export interface TweetQuote {
+  /** 引用元ツイートの ID (「引用元ポストを見る」ボタンの再取得に使う) */
+  id: string;
   text: string;
   authorName: string;
   authorScreenName: string;
@@ -159,6 +161,7 @@ function normalizeFxQuote(value: unknown): TweetQuote | null {
   const id = toIdString(value.id);
   if (!screenName || !id) return null;
   return {
+    id,
     text,
     authorName: toText(author.name) ?? screenName,
     authorScreenName: screenName,
@@ -201,6 +204,7 @@ function normalizeVxQuote(payload: Record<string, unknown>): TweetQuote | null {
   const id = toIdString(qrt.tweetID);
   if (text === null || !screenName || !id) return null;
   return {
+    id,
     text,
     authorName: toText(qrt.user_name) ?? screenName,
     authorScreenName: screenName,

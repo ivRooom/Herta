@@ -3,7 +3,7 @@ import type { PluginManifest } from '@herta/shared';
 export const xEmbedManifest: PluginManifest = {
   id: 'x-embed',
   name: 'X Embed',
-  version: '1.3.0',
+  version: '1.4.0',
   description:
     'X (Twitter) のステータスリンクと YouTube / Spotify / TikTok / GitHub / Steam / ニコニコ動画のリンクを投稿内容のEmbedへ自動展開します',
   author: { name: 'Herta' },
@@ -61,7 +61,8 @@ export const xEmbedManifest: PluginManifest = {
       showQuotedTweet: {
         type: 'boolean',
         title: '引用ツイートを表示',
-        description: '引用ツイートがある場合に、展開Embedへ引用内容をネスト表示します',
+        description:
+          '引用ツイートがある場合に「引用元ポストを見る」ボタンを表示します。引用元はボタンを押した人にだけ表示されます (全員への自動表示はしません)。無効にするとボタンも表示されません',
         default: true,
       },
       providers: {

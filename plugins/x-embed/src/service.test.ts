@@ -197,6 +197,7 @@ describe('normalizeFxTweet', () => {
       },
     };
     expect(normalizeFxTweet(payload, ref)?.quote).toEqual({
+      id: '30',
       text: 'quoted text',
       authorName: 'Some One',
       authorScreenName: 'someone',
@@ -261,6 +262,7 @@ describe('normalizeVxTweet', () => {
     };
     const tweet = normalizeVxTweet(payload, ref);
     expect(tweet?.quote).toEqual({
+      id: '30',
       text: 'quoted via vx',
       authorName: 'Some One',
       authorScreenName: 'someone',
