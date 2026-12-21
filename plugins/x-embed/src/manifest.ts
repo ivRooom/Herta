@@ -3,7 +3,7 @@ import type { PluginManifest } from '@herta/shared';
 export const xEmbedManifest: PluginManifest = {
   id: 'x-embed',
   name: 'X Embed',
-  version: '1.3.0',
+  version: '1.4.0',
   description:
     'X (Twitter) のステータスリンクと YouTube / Spotify / TikTok / GitHub / Steam / ニコニコ動画のリンクを投稿内容のEmbedへ自動展開します',
   author: { name: 'Herta' },
@@ -64,6 +64,13 @@ export const xEmbedManifest: PluginManifest = {
         description: '引用ツイートがある場合に、展開Embedへ引用内容をネスト表示します',
         default: true,
       },
+      enableReminders: {
+        type: 'boolean',
+        title: '後で通知 (リマインダー) を有効化',
+        description:
+          'X 展開メッセージに「後で通知」ボタンを表示します。押したユーザーは通知時刻 (1時間後 / 今日21時 / 日時指定) を選べ、予定時刻に DM でリマインドを受けます',
+        default: true,
+      },
       providers: {
         type: 'object',
         title: 'サービス別リンク展開 (YouTube / Spotify / TikTok / GitHub / Steam / ニコニコ動画)',
@@ -121,6 +128,7 @@ export const xEmbedManifest: PluginManifest = {
       'maxEmbedsPerMessage',
       'linkVideoWithFixupx',
       'showQuotedTweet',
+      'enableReminders',
       'providers',
     ],
   },

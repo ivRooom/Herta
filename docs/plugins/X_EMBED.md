@@ -1,6 +1,6 @@
 # X Embed Plugin
 
-X Embed Pluginは、Discord Guild内で投稿されたリンクを投稿内容のEmbedへ自動展開する公式Pluginです。元ネタは ComebackTwitterEmbed (Qiita) で、Herta #1165 の S1 (MVP) として X (旧Twitter) のステータスリンク展開を実装し、#1185 の S2 で X 展開の強化、#1186 の S3 でプロバイダ構造化と YouTube / Spotify / TikTok の展開、#1187 の S4 で GitHub / Steam / ニコニコ動画の展開を追加しました。
+X Embed Pluginは、Discord Guild内で投稿されたリンクを投稿内容のEmbedへ自動展開する公式Pluginです。元ネタは ComebackTwitterEmbed (Qiita) で、Herta #1165 の S1 (MVP) として X (旧Twitter) のステータスリンク展開を実装し、#1185 の S2 で X 展開の強化、#1186 の S3 でプロバイダ構造化と YouTube / Spotify / TikTok の展開、#1187 の S4 で GitHub / Steam / ニコニコ動画の展開、#1205 の S7 で「後で通知」リマインダーを追加しました。
 
 ## 有効化
 
@@ -32,7 +32,17 @@ Botには Message Content Intent が必要です (Auto Response 等で有効化�
   - 「削除」ボタン (Danger): 押せるのは元投稿者本人か、メッセージ管理権限を持つメンバーだけです。
   - 「翻訳」ボタン (Primary): 誰でも押せます。ツイート本文を日本語へ翻訳し、押した人だけに見える形 (ephemeral) で返します。翻訳は認証不要の無料エンドポイント (translate.googleapis.com) を使い、失敗しても展開には影響しません。元ツイートが日本語の場合はその旨を返します。連打抑止のためユーザ単位のクールダウン (5秒) があります。
   - 「メディアを添付ファイルとして表示」ボタン (Secondary、メディアがある場合だけ): 押せるのは元投稿者本人か、メッセージ管理権限を持つメンバーだけです。メディアを実ファイルとして再投稿します。添付上限 (25MB) を超えるメディアは表示できず、その旨を案内します。動画は上限に収まる最大の解像度を選びます。
+  - 「後で通知」ボタン (Secondary、`enableReminders` が有効な場合だけ): 誰でも押せます。後述のリマインダーを設定します。
 - `suppressOriginal` が有効な場合、展開に成功した元投稿の Discord 公式埋め込みを抑制します (Botにメッセージ管理権限が必要です。失敗しても展開は続行します)。
+
+## 後で通知 (リマインダー)
+
+- X 展開メッセージの「後で通知」ボタンを押すと、押した人だけに見える形 (ephemeral) で「いつ見返しますか？通知は自分へのDMに届きます。」と時刻の選択肢 ([1時間後] [今日21時] [日時を指定]) が表示されます。
+  - 「今日21時」は日本時間 (JST) 基準で、既に21時を過ぎている場合は翌日の21時になります。
+  - 「日時を指定」はモーダルで日時を入力します。`2026/12/25 21:00` のような形式で、日本時間として解釈します (年を省略した場合は今年)。形式が読み取れない場合や過去の日時を指定した場合はエラーが返り、時刻選択からやり直せます。
+- リマインダーは DB (`x_embed_reminders` テーブル) に保存され、Bot の再起動を跨いでも保持されます。スケジューラが30秒間隔で予定時刻になったリマインダーを処理し、対象ユーザーへ DM で通知します (ツイート URL と元の投稿へのリンクを含みます)。
+- 同じツイートに対して同じユーザーが再度リマインダーを設定した場合は、既存のリマインダーの通知時刻が新しい指定で上書きされます (重複した DM は届きません)。
+- DM が送れない場合 (DM を閉じている等) は、ログに記録だけを残してリマインダーを消化済みにします (再送はしません)。
 
 ## 展開しない条件
 
@@ -53,6 +63,7 @@ Botには Message Content Intent が必要です (Auto Response 等で有効化�
 | `maxEmbedsPerMessage` | integer  | `2`    | 1メッセージあたりの最大展開数 (1〜3)                 |
 | `linkVideoWithFixupx` | boolean  | `true` | 動画/GIFに fixupx リンクを併記してインライン再生する |
 | `showQuotedTweet`     | boolean  | `true` | 引用ツイートを Embed フィールドでネスト表示する      |
+| `enableReminders`     | boolean  | `true` | 「後で通知」ボタンと DM リマインダーを有効にする     |
 | `providers.youtube`   | boolean  | `true` | YouTube リンクを oEmbed で展開する                   |
 | `providers.spotify`   | boolean  | `true` | Spotify リンクを oEmbed で展開する                   |
 | `providers.tiktok`    | boolean  | `true` | TikTok リンクを oEmbed で展開する                    |
@@ -60,9 +71,9 @@ Botには Message Content Intent が必要です (Auto Response 等で有効化�
 | `providers.steam`     | boolean  | `true` | Steam リンクをストア公開 API で展開する              |
 | `providers.nicovideo` | boolean  | `true` | ニコニコ動画リンクを getthumbinfo で展開する         |
 
-設定はJSON Schemaで検証されます。保存済み設定に新しいキーが無い場合は既定値で補われるため、アップデート時の再保存は不要です。DBは使用しません (ステートレス)。
+設定はJSON Schemaで検証されます。保存済み設定に新しいキーが無い場合は既定値で補われるため、アップデート時の再保存は不要です。リンク展開自体はステートレスですが、「後で通知」のリマインダーだけは DB (`x_embed_reminders` テーブル) を使用します。
 
 ## 対象外 (後続スライス)
 
 - S5 (#1188): Pixiv / Booth、Instagram / Amazon / Twitch の代替経路評価
-- パーク (#1189): ツイート保存／あとで見る／あとで通知 (DB保存が必要)
+- パーク (#1189): ツイート保存／あとで見る (「あとで通知」は S7 #1205 で実装済み)

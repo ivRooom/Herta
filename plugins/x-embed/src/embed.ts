@@ -4,6 +4,11 @@ export const X_EMBED_COLOR = 0x000000;
 export const DELETE_BUTTON_CUSTOM_ID_PREFIX = 'x-embed:delete:';
 export const TRANSLATE_BUTTON_CUSTOM_ID_PREFIX = 'x-embed:translate:';
 export const MEDIA_BUTTON_CUSTOM_ID_PREFIX = 'x-embed:media:';
+export const REMIND_BUTTON_CUSTOM_ID_PREFIX = 'x-embed:remind:';
+export const REMINDER_CHOICE_CUSTOM_ID_PREFIX = 'x-embed:remind-at:';
+export const REMINDER_MODAL_CUSTOM_ID_PREFIX = 'x-embed:remind-modal:';
+/** モーダル内の日時入力フィールドの custom_id */
+export const REMINDER_CUSTOM_TIME_FIELD_ID = 'remind-at-text';
 export const MAX_EMBED_IMAGES = 4;
 
 const MAX_DESCRIPTION_LENGTH = 4096;
@@ -231,12 +236,16 @@ export interface XEmbedButtonParams {
   screenName: string;
   tweetId: string;
   hasMedia: boolean;
+  /** 元メッセージ (リンク投稿) の ID。「後で通知」の元メッセージリンク生成に使う */
+  sourceMessageId?: string;
+  /** 「後で通知」ボタンを表示するか (プラグイン設定 enableReminders) */
+  enableReminders?: boolean;
 }
 
 /**
  * 展開メッセージのボタン行。
- * 並びは [削除 (Danger), 翻訳 (Primary), メディア添付 (Secondary, メディアがある時だけ)]。
- * 削除を先頭に置くのは S1 からの並びを維持するため。
+ * 並びは [削除 (Danger), 翻訳 (Primary), メディア添付 (Secondary, メディアがある時だけ),
+ * 後で通知 (Secondary, 有効な時だけ)]。削除を先頭に置くのは S1 からの並びを維持するため。
  */
 export function buildXEmbedButtonRow(params: XEmbedButtonParams): DiscordActionRowPayload {
   const components: DiscordActionRowPayload['components'] = [
@@ -261,6 +270,14 @@ export function buildXEmbedButtonRow(params: XEmbedButtonParams): DiscordActionR
       custom_id: buildMediaButtonCustomId(params),
     });
   }
+  if (params.enableReminders && params.sourceMessageId) {
+    components.push({
+      type: 2,
+      style: 2,
+      label: '後で通知',
+      custom_id: buildRemindButtonCustomId({ ...params, sourceMessageId: params.sourceMessageId }),
+    });
+  }
   return { type: 1, components };
 }
 
@@ -276,21 +293,52 @@ export function buildMediaButtonCustomId(
   return `${MEDIA_BUTTON_CUSTOM_ID_PREFIX}${params.originalAuthorId}:${params.screenName}:${params.tweetId}`;
 }
 
-export type XEmbedButtonAction = 'delete' | 'translate' | 'media';
+export function buildRemindButtonCustomId(
+  params: Pick<XEmbedButtonParams, 'originalAuthorId' | 'screenName' | 'tweetId'> & {
+    sourceMessageId: string;
+  },
+): string {
+  return `${REMIND_BUTTON_CUSTOM_ID_PREFIX}${params.originalAuthorId}:${params.screenName}:${params.tweetId}:${params.sourceMessageId}`;
+}
+
+export type XEmbedButtonAction = 'delete' | 'translate' | 'media' | 'remind';
 
 export interface ParsedXEmbedButtonCustomId {
   action: XEmbedButtonAction;
   originalAuthorId: string;
-  /** translate / media のときのみ (再取得に使う) */
+  /** translate / media / remind のときのみ (再取得に使う) */
   screenName: string | null;
   tweetId: string | null;
+  /** remind のときのみ (元メッセージリンクの生成に使う) */
+  sourceMessageId: string | null;
 }
 
 /** x-embed のボタン customId を解析する。形式が違えば null */
 export function parseXEmbedButtonCustomId(customId: string): ParsedXEmbedButtonCustomId | null {
   const deleteAuthorId = parseDeleteButtonCustomId(customId);
   if (deleteAuthorId) {
-    return { action: 'delete', originalAuthorId: deleteAuthorId, screenName: null, tweetId: null };
+    return {
+      action: 'delete',
+      originalAuthorId: deleteAuthorId,
+      screenName: null,
+      tweetId: null,
+      sourceMessageId: null,
+    };
+  }
+  if (customId.startsWith(REMIND_BUTTON_CUSTOM_ID_PREFIX)) {
+    const parts = customId.slice(REMIND_BUTTON_CUSTOM_ID_PREFIX.length).split(':');
+    if (parts.length !== 4) return null;
+    const [originalAuthorId, screenName, tweetId, sourceMessageId] = parts as [
+      string,
+      string,
+      string,
+      string,
+    ];
+    if (!/^\d{1,20}$/.test(originalAuthorId)) return null;
+    if (!/^[A-Za-z0-9_]{1,15}$/.test(screenName)) return null;
+    if (!/^\d{1,25}$/.test(tweetId)) return null;
+    if (!/^\d{1,20}$/.test(sourceMessageId)) return null;
+    return { action: 'remind', originalAuthorId, screenName, tweetId, sourceMessageId };
   }
   for (const [prefix, action] of [
     [TRANSLATE_BUTTON_CUSTOM_ID_PREFIX, 'translate'],
@@ -303,9 +351,107 @@ export function parseXEmbedButtonCustomId(customId: string): ParsedXEmbedButtonC
     if (!/^\d{1,20}$/.test(originalAuthorId)) return null;
     if (!/^[A-Za-z0-9_]{1,15}$/.test(screenName)) return null;
     if (!/^\d{1,25}$/.test(tweetId)) return null;
-    return { action, originalAuthorId, screenName, tweetId };
+    return { action, originalAuthorId, screenName, tweetId, sourceMessageId: null };
   }
   return null;
+}
+
+export type ReminderChoice = '1h' | '21' | 'custom';
+
+export interface ParsedReminderChoiceCustomId {
+  choice: ReminderChoice;
+  /** 「後で通知」ボタン押下時に発行した保留セレクションのトークン */
+  token: string;
+}
+
+/**
+ * 時刻選択ボタン (ephemeral) の行。[1時間後] [今日21時] [日時を指定]。
+ * 選択肢はトークンで保留セレクションと紐づく (対象ツイート等の情報は customId に載せない)。
+ */
+export function buildReminderChoiceRow(token: string): DiscordActionRowPayload {
+  return {
+    type: 1,
+    components: [
+      {
+        type: 2,
+        style: 1,
+        label: '1時間後',
+        custom_id: `${REMINDER_CHOICE_CUSTOM_ID_PREFIX}1h:${token}`,
+      },
+      {
+        type: 2,
+        style: 1,
+        label: '今日21時',
+        custom_id: `${REMINDER_CHOICE_CUSTOM_ID_PREFIX}21:${token}`,
+      },
+      {
+        type: 2,
+        style: 2,
+        label: '日時を指定',
+        custom_id: `${REMINDER_CHOICE_CUSTOM_ID_PREFIX}custom:${token}`,
+      },
+    ],
+  };
+}
+
+/** 時刻選択ボタンの customId を解析する。形式が違えば null */
+export function parseReminderChoiceCustomId(customId: string): ParsedReminderChoiceCustomId | null {
+  if (!customId.startsWith(REMINDER_CHOICE_CUSTOM_ID_PREFIX)) return null;
+  const rest = customId.slice(REMINDER_CHOICE_CUSTOM_ID_PREFIX.length);
+  const separatorIndex = rest.indexOf(':');
+  if (separatorIndex < 0) return null;
+  const choice = rest.slice(0, separatorIndex);
+  const token = rest.slice(separatorIndex + 1);
+  if (choice !== '1h' && choice !== '21' && choice !== 'custom') return null;
+  if (!/^[A-Za-z0-9-]{1,64}$/.test(token)) return null;
+  return { choice, token };
+}
+
+/** Discord モーダルのプレーン表現 (discord.js の ModalBuilder と同じ形) */
+export interface DiscordModalPayload {
+  custom_id: string;
+  title: string;
+  components: Array<{
+    type: 1;
+    components: Array<{
+      type: 4;
+      custom_id: string;
+      label: string;
+      style: 1;
+      placeholder?: string;
+      required: boolean;
+    }>;
+  }>;
+}
+
+/** 「日時を指定」モーダル。日時は JST として解釈する */
+export function buildReminderCustomTimeModal(token: string): DiscordModalPayload {
+  return {
+    custom_id: `${REMINDER_MODAL_CUSTOM_ID_PREFIX}${token}`,
+    title: '後で通知する日時を指定',
+    components: [
+      {
+        type: 1,
+        components: [
+          {
+            type: 4,
+            custom_id: REMINDER_CUSTOM_TIME_FIELD_ID,
+            label: '通知する日時 (日本時間)',
+            style: 1,
+            placeholder: '2026/12/25 21:00',
+            required: true,
+          },
+        ],
+      },
+    ],
+  };
+}
+
+/** モーダル送信の customId からトークンを取り出す。形式が違えば null */
+export function parseReminderModalCustomId(customId: string): string | null {
+  if (!customId.startsWith(REMINDER_MODAL_CUSTOM_ID_PREFIX)) return null;
+  const token = customId.slice(REMINDER_MODAL_CUSTOM_ID_PREFIX.length);
+  return /^[A-Za-z0-9-]{1,64}$/.test(token) ? token : null;
 }
 
 /** customId から元投稿者のIDを取り出す。形式が違えば null */

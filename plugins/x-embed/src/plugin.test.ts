@@ -8,12 +8,15 @@ import {
   handleXEmbedMessage,
   MAX_FETCH_ATTEMPTS_PER_MESSAGE,
   resetButtonCooldowns,
+  resetPendingReminderSelections,
+  type XEmbedDiscordClient,
 } from './plugin.js';
 import type { OEmbedData } from './oembed.js';
 import type { LinkEmbedData } from './providers.js';
+import type { XEmbedReminderPrismaClient, XEmbedReminderStore } from './reminders.js';
 import type { TweetData } from './service.js';
 
-type Context = PluginRuntimeContext<XEmbedConfig, unknown, unknown>;
+type Context = PluginRuntimeContext<XEmbedConfig, XEmbedDiscordClient, XEmbedReminderPrismaClient>;
 
 const tweet: TweetData = {
   id: '20',
@@ -48,6 +51,7 @@ const videoTweet: TweetData = {
 
 beforeEach(() => {
   resetButtonCooldowns();
+  resetPendingReminderSelections();
 });
 
 function createContext(config: Record<string, unknown> = {}): Context {
@@ -63,10 +67,11 @@ function createContext(config: Record<string, unknown> = {}): Context {
     guildId: '111',
     config: config as unknown as XEmbedConfig,
     manifest: xEmbedManifest,
-  };
+  } as unknown as Context;
 }
 
 interface TestMessage {
+  id: string;
   guildId: string | null;
   channelId: string;
   content: string;
@@ -79,6 +84,7 @@ interface TestMessage {
 
 function createMessage(overrides: Partial<TestMessage> = {}): TestMessage {
   return {
+    id: '900',
     guildId: '111',
     channelId: '222',
     content: '見て https://x.com/jack/status/20',
@@ -164,6 +170,21 @@ describe('handleXEmbedMessage', () => {
       'x-embed:delete:333',
       'x-embed:translate:333:jack:20',
       'x-embed:media:333:jack:20',
+      'x-embed:remind:333:jack:20:900',
+    ]);
+  });
+
+  it('enableReminders=false なら後で通知ボタンは付かない', async () => {
+    const message = createMessage();
+    await handleXEmbedMessage(createContext({ enableReminders: false }), message, {
+      fetchTweet: vi.fn(async () => tweet),
+    });
+    const options = message.reply.mock.calls[0]?.[0] as unknown as {
+      components: ReturnType<typeof buildDeleteButtonRow>[];
+    };
+    expect(options.components[0]?.components.map((component) => component.custom_id)).toEqual([
+      'x-embed:delete:333',
+      'x-embed:translate:333:jack:20',
     ]);
   });
 
@@ -441,12 +462,16 @@ describe('handleXEmbedMessage', () => {
 
 interface TestInteraction {
   guildId: string | null;
+  channelId: string;
   customId: string;
   user: { id: string };
   memberPermissions: { has(permission: bigint): boolean };
-  message: { delete: ReturnType<typeof vi.fn> };
+  message: { channelId: string; delete: ReturnType<typeof vi.fn> };
   deferred?: boolean;
   isButton(): boolean;
+  isModalSubmit(): boolean;
+  showModal: ReturnType<typeof vi.fn>;
+  fields?: { getTextInputValue(id: string): string };
   reply: ReturnType<typeof vi.fn>;
   deferReply: ReturnType<typeof vi.fn>;
   followUp: ReturnType<typeof vi.fn>;
@@ -455,11 +480,14 @@ interface TestInteraction {
 function createInteraction(overrides: Partial<TestInteraction> = {}): TestInteraction {
   return {
     guildId: '111',
+    channelId: '222',
     customId: 'x-embed:delete:333',
     user: { id: '333' },
     memberPermissions: { has: () => false },
-    message: { delete: vi.fn(async () => undefined) },
+    message: { channelId: '222', delete: vi.fn(async () => undefined) },
     isButton: () => true,
+    isModalSubmit: () => false,
+    showModal: vi.fn(async () => undefined),
     reply: vi.fn(async () => undefined),
     deferReply: vi.fn(async () => undefined),
     followUp: vi.fn(async () => undefined),
@@ -648,5 +676,221 @@ describe('handleXEmbedComponent', () => {
     expect(interaction.followUp).not.toHaveBeenCalled();
     const options = interaction.reply.mock.calls[0]?.[0] as unknown as { content: string };
     expect(options.content).toContain('25MB');
+  });
+});
+
+describe('後で通知ボタン (S7)', () => {
+  // 2026-12-21T00:00:00Z = JST 2026/12/21 09:00
+  const NOW = Date.UTC(2026, 11, 21, 0, 0, 0);
+
+  function createReminderStoreFake(created = true) {
+    const schedule = vi.fn(async (input: Parameters<XEmbedReminderStore['schedule']>[0]) => ({
+      record: {
+        id: 'reminder-1',
+        guildId: input.guildId,
+        userId: input.userId,
+        tweetUrl: input.tweetUrl,
+        sourceMessageUrl: input.sourceMessageUrl,
+        remindAt: input.remindAt,
+        status: 'pending',
+        notifiedAt: null,
+        createdAt: new Date(NOW),
+        updatedAt: new Date(NOW),
+      },
+      created,
+    }));
+    const store: XEmbedReminderStore = {
+      schedule,
+      listDue: vi.fn(async () => []),
+      claim: vi.fn(async () => true),
+      complete: vi.fn(async () => undefined),
+    };
+    return { store, schedule };
+  }
+
+  function baseDependencies(store: XEmbedReminderStore) {
+    return {
+      reminderStore: store,
+      createReminderToken: () => 'token-1',
+      now: () => NOW,
+    };
+  }
+
+  async function pressRemindButton(store: XEmbedReminderStore) {
+    const interaction = createInteraction({
+      customId: 'x-embed:remind:333:jack:20:900',
+      user: { id: '999' },
+    });
+    await handleXEmbedComponent(createContext(), interaction, baseDependencies(store));
+    return interaction;
+  }
+
+  it('後で通知ボタンで時刻選択が ephemeral で提示される', async () => {
+    const { store } = createReminderStoreFake();
+    const interaction = await pressRemindButton(store);
+    expect(interaction.reply).toHaveBeenCalledTimes(1);
+    const options = interaction.reply.mock.calls[0]?.[0] as unknown as {
+      content: string;
+      flags?: number;
+      components: Array<{ components: Array<{ custom_id: string; label: string }> }>;
+    };
+    expect(options.flags).toBe(64);
+    expect(options.content).toContain('DMに届きます');
+    expect(options.components[0]?.components.map((component) => component.custom_id)).toEqual([
+      'x-embed:remind-at:1h:token-1',
+      'x-embed:remind-at:21:token-1',
+      'x-embed:remind-at:custom:token-1',
+    ]);
+    expect(options.components[0]?.components.map((component) => component.label)).toEqual([
+      '1時間後',
+      '今日21時',
+      '日時を指定',
+    ]);
+  });
+
+  it('「1時間後」を選ぶと now+1時間で登録される', async () => {
+    const { store, schedule } = createReminderStoreFake();
+    await pressRemindButton(store);
+    const choice = createInteraction({
+      customId: 'x-embed:remind-at:1h:token-1',
+      user: { id: '999' },
+    });
+    await handleXEmbedComponent(createContext(), choice, baseDependencies(store));
+    expect(schedule).toHaveBeenCalledTimes(1);
+    expect(schedule.mock.calls[0]?.[0]).toMatchObject({
+      guildId: '111',
+      userId: '999',
+      tweetUrl: 'https://x.com/jack/status/20',
+      sourceMessageUrl: 'https://discord.com/channels/111/222/900',
+    });
+    expect(schedule.mock.calls[0]?.[0].remindAt).toEqual(new Date(NOW + 60 * 60 * 1000));
+    const options = choice.reply.mock.calls[0]?.[0] as unknown as {
+      content: string;
+      flags?: number;
+    };
+    expect(options.flags).toBe(64);
+    expect(options.content).toContain('2026/12/21 10:00');
+  });
+
+  it('「今日21時」を選ぶと JST の今日21時で登録される', async () => {
+    const { store, schedule } = createReminderStoreFake();
+    await pressRemindButton(store);
+    const choice = createInteraction({
+      customId: 'x-embed:remind-at:21:token-1',
+      user: { id: '999' },
+    });
+    await handleXEmbedComponent(createContext(), choice, baseDependencies(store));
+    // JST 2026/12/21 21:00 = 2026-12-21T12:00:00Z
+    expect(schedule.mock.calls[0]?.[0].remindAt).toEqual(
+      new Date(Date.UTC(2026, 11, 21, 12, 0, 0)),
+    );
+  });
+
+  it('既存リマインダーがある場合は更新として案内される', async () => {
+    const { store } = createReminderStoreFake(false);
+    await pressRemindButton(store);
+    const choice = createInteraction({
+      customId: 'x-embed:remind-at:1h:token-1',
+      user: { id: '999' },
+    });
+    await handleXEmbedComponent(createContext(), choice, baseDependencies(store));
+    const options = choice.reply.mock.calls[0]?.[0] as unknown as { content: string };
+    expect(options.content).toContain('更新しました');
+  });
+
+  it('「日時を指定」を選ぶとモーダルが開く', async () => {
+    const { store, schedule } = createReminderStoreFake();
+    await pressRemindButton(store);
+    const choice = createInteraction({
+      customId: 'x-embed:remind-at:custom:token-1',
+      user: { id: '999' },
+    });
+    await handleXEmbedComponent(createContext(), choice, baseDependencies(store));
+    expect(schedule).not.toHaveBeenCalled();
+    expect(choice.showModal).toHaveBeenCalledTimes(1);
+    const modal = choice.showModal.mock.calls[0]?.[0] as unknown as { custom_id: string };
+    expect(modal.custom_id).toBe('x-embed:remind-modal:token-1');
+  });
+
+  it('モーダル送信で指定日時が登録される', async () => {
+    const { store, schedule } = createReminderStoreFake();
+    await pressRemindButton(store);
+    const submit = createInteraction({
+      customId: 'x-embed:remind-modal:token-1',
+      user: { id: '999' },
+      isButton: () => false,
+      isModalSubmit: () => true,
+      fields: { getTextInputValue: () => '2026/12/25 21:00' },
+    });
+    await handleXEmbedComponent(createContext(), submit, baseDependencies(store));
+    expect(schedule).toHaveBeenCalledTimes(1);
+    // JST 2026/12/25 21:00 = 2026-12-25T12:00:00Z
+    expect(schedule.mock.calls[0]?.[0].remindAt).toEqual(
+      new Date(Date.UTC(2026, 11, 25, 12, 0, 0)),
+    );
+  });
+
+  it('モーダルの日時が読み取れない場合はエラーになり登録されない', async () => {
+    const { store, schedule } = createReminderStoreFake();
+    await pressRemindButton(store);
+    const submit = createInteraction({
+      customId: 'x-embed:remind-modal:token-1',
+      user: { id: '999' },
+      isButton: () => false,
+      isModalSubmit: () => true,
+      fields: { getTextInputValue: () => 'あしたのよる' },
+    });
+    await handleXEmbedComponent(createContext(), submit, baseDependencies(store));
+    expect(schedule).not.toHaveBeenCalled();
+    const options = submit.reply.mock.calls[0]?.[0] as unknown as {
+      content: string;
+      flags?: number;
+    };
+    expect(options.flags).toBe(64);
+    expect(options.content).toContain('読み取れませんでした');
+  });
+
+  it('期限切れの選択は案内され登録されない', async () => {
+    const { store, schedule } = createReminderStoreFake();
+    await pressRemindButton(store);
+    const choice = createInteraction({
+      customId: 'x-embed:remind-at:1h:token-1',
+      user: { id: '999' },
+    });
+    await handleXEmbedComponent(createContext(), choice, {
+      ...baseDependencies(store),
+      now: () => NOW + 11 * 60 * 1000,
+    });
+    expect(schedule).not.toHaveBeenCalled();
+    const options = choice.reply.mock.calls[0]?.[0] as unknown as { content: string };
+    expect(options.content).toContain('期限切れ');
+  });
+
+  it('他人の選択は操作できない', async () => {
+    const { store, schedule } = createReminderStoreFake();
+    await pressRemindButton(store);
+    const choice = createInteraction({
+      customId: 'x-embed:remind-at:1h:token-1',
+      user: { id: '555' },
+    });
+    await handleXEmbedComponent(createContext(), choice, baseDependencies(store));
+    expect(schedule).not.toHaveBeenCalled();
+    const options = choice.reply.mock.calls[0]?.[0] as unknown as { content: string };
+    expect(options.content).toContain('他のユーザー');
+  });
+
+  it('enableReminders=false では後で通知ボタンが無効になる', async () => {
+    const { store } = createReminderStoreFake();
+    const interaction = createInteraction({
+      customId: 'x-embed:remind:333:jack:20:900',
+      user: { id: '999' },
+    });
+    await handleXEmbedComponent(
+      createContext({ enableReminders: false }),
+      interaction,
+      baseDependencies(store),
+    );
+    const options = interaction.reply.mock.calls[0]?.[0] as unknown as { content: string };
+    expect(options.content).toContain('現在無効です');
   });
 });

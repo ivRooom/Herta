@@ -14,6 +14,13 @@ describe('X Embed config', () => {
     expect(normalizeXEmbedConfig({ linkVideoWithFixupx: 'yes' }).linkVideoWithFixupx).toBe(true);
   });
 
+  it('enableReminders は既定 ON で、明示的な false だけを尊重する', () => {
+    expect(DEFAULT_X_EMBED_CONFIG.enableReminders).toBe(true);
+    expect(normalizeXEmbedConfig({}).enableReminders).toBe(true);
+    expect(normalizeXEmbedConfig({ enableReminders: false }).enableReminders).toBe(false);
+    expect(normalizeXEmbedConfig({ enableReminders: 'no' }).enableReminders).toBe(true);
+  });
+
   it('providers は既定で全プロバイダ ON、欠けたキーは既定値で補う', () => {
     expect(normalizeXEmbedConfig({}).providers).toEqual({
       youtube: true,

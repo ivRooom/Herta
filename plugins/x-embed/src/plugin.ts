@@ -1,17 +1,34 @@
+import { randomUUID } from 'node:crypto';
 import { definePlugin } from '@herta/plugin-sdk';
 import type { PluginEventHandler, PluginRuntimeContext } from '@herta/plugin-sdk';
 import { isChannelAllowed, normalizeXEmbedConfig, type XEmbedConfig } from './config.js';
 import {
+  REMINDER_CUSTOM_TIME_FIELD_ID,
   buildDeleteButtonRow,
+  buildReminderChoiceRow,
+  buildReminderCustomTimeModal,
   buildTweetEmbeds,
   buildVideoPlaybackContent,
   buildXEmbedButtonRow,
   canDeleteExpansion,
+  parseReminderChoiceCustomId,
+  parseReminderModalCustomId,
   parseXEmbedButtonCustomId,
   type DiscordActionRowPayload,
   type DiscordEmbedPayload,
+  type DiscordModalPayload,
+  type ParsedReminderChoiceCustomId,
   type ParsedXEmbedButtonCustomId,
 } from './embed.js';
+import {
+  computeRemindAt,
+  createXEmbedReminderStore,
+  formatRemindAtJst,
+  parseCustomRemindAt,
+  processDueReminders,
+  type XEmbedReminderPrismaClient,
+  type XEmbedReminderStore,
+} from './reminders.js';
 import { extractTweetRefs, type TweetRef } from './extract.js';
 import { xEmbedManifest } from './manifest.js';
 import { downloadMediaFile, type DownloadMediaResult } from './media.js';
@@ -59,6 +76,7 @@ interface XEmbedReplyOptions {
 }
 
 interface XEmbedMessage {
+  id: string;
   guildId: string | null;
   channelId: string;
   content: string;
@@ -72,27 +90,45 @@ interface XEmbedMessage {
 interface XEmbedInteractionReplyOptions {
   content?: string;
   files?: XEmbedFilePayload[];
+  components?: DiscordActionRowPayload[];
   flags?: number;
   allowedMentions: { parse: [] };
 }
 
 interface XEmbedComponentInteraction {
   guildId: string | null;
+  channelId?: string | null;
   customId?: string;
   user: { id: string };
   memberPermissions?: { has(permission: bigint): boolean } | null;
   member?: { permissions?: { has(permission: bigint): boolean } | null } | null;
-  message: { delete(): Promise<unknown> };
+  message: { channelId?: string; delete(): Promise<unknown> };
   isButton?(): boolean;
+  isModalSubmit?(): boolean;
   /** discord.js の Interaction の応答状態 (defer 済みかどうかで後続の応答方法が変わる) */
   deferred?: boolean;
   replied?: boolean;
   reply(options: XEmbedInteractionReplyOptions): Promise<unknown>;
   deferReply?(options?: { flags?: number }): Promise<unknown>;
   followUp?(options: XEmbedInteractionReplyOptions): Promise<unknown>;
+  showModal?(modal: DiscordModalPayload): Promise<unknown>;
+  fields?: { getTextInputValue(id: string): string };
 }
 
-type XEmbedRuntimeContext = PluginRuntimeContext<XEmbedConfig, unknown, unknown>;
+/** DM 送信に使う Discord クライアントの最小構造 (discord.js Client の users.fetch → send) */
+export interface XEmbedDiscordClient {
+  users: {
+    fetch(userId: string): Promise<{
+      send(options: { content: string; allowedMentions: { parse: [] } }): Promise<unknown>;
+    }>;
+  };
+}
+
+type XEmbedRuntimeContext = PluginRuntimeContext<
+  XEmbedConfig,
+  XEmbedDiscordClient,
+  XEmbedReminderPrismaClient
+>;
 
 export interface XEmbedDependencies {
   fetchTweet?: (ref: TweetRef) => Promise<TweetData | null>;
@@ -100,18 +136,28 @@ export interface XEmbedDependencies {
   fetchApiData?: (ref: ApiRef) => Promise<LinkEmbedData | null>;
   translateText?: (text: string) => Promise<TranslateResult | null>;
   downloadMedia?: (media: TweetMedia, tweetId: string) => Promise<DownloadMediaResult>;
+  /** 後で通知の永続化ストア (未指定なら context.prisma から生成する) */
+  reminderStore?: XEmbedReminderStore;
+  /** 後で通知の選択セレクション用トークン生成 (テスト用に差し替え可能) */
+  createReminderToken?: () => string;
   now?: () => number;
 }
 
-export const xEmbedPlugin = definePlugin<XEmbedConfig, unknown, unknown>({
+export const xEmbedPlugin = definePlugin<
+  XEmbedConfig,
+  XEmbedDiscordClient,
+  XEmbedReminderPrismaClient
+>({
   manifest: xEmbedManifest,
 
   async onEnable(context) {
     context.logger.info('X Embed Pluginを有効化しました');
+    startReminderScheduler(context as XEmbedRuntimeContext);
   },
 
   async onDisable(context) {
     context.logger.info('X Embed Pluginを無効化しました');
+    stopReminderScheduler(context as XEmbedRuntimeContext);
   },
 
   provideEvents() {
@@ -191,6 +237,8 @@ export async function handleXEmbedMessage(
             screenName: tweet.authorScreenName,
             tweetId: tweet.id,
             hasMedia: tweet.media.length > 0,
+            sourceMessageId: message.id,
+            enableReminders: config.enableReminders,
           }),
         ],
         allowedMentions: { parse: [] },
@@ -276,10 +324,23 @@ export async function handleXEmbedComponent(
   interaction: XEmbedComponentInteraction | undefined,
   dependencies: XEmbedDependencies = {},
 ): Promise<void> {
-  if (!interaction?.isButton?.() || !interaction.customId) return;
-  const parsed = parseXEmbedButtonCustomId(interaction.customId);
-  if (!parsed) return;
+  if (!interaction?.customId) return;
   if (!interaction.guildId || interaction.guildId !== context.guildId) return;
+
+  // 「日時を指定」モーダルの送信はボタンではないため、先に振り分ける
+  if (interaction.isModalSubmit?.()) {
+    const token = parseReminderModalCustomId(interaction.customId);
+    if (!token) return;
+    const config = normalizeXEmbedConfig(context.config);
+    if (!config.enabled) {
+      await replyEphemeral(interaction, 'X Embed Pluginは現在無効です。');
+      return;
+    }
+    await handleReminderModalSubmit(context, interaction, token, dependencies);
+    return;
+  }
+
+  if (!interaction.isButton?.()) return;
 
   const config = normalizeXEmbedConfig(context.config);
   if (!config.enabled) {
@@ -287,12 +348,26 @@ export async function handleXEmbedComponent(
     return;
   }
 
+  // 後で通知の時刻選択ボタン (ephemeral 内) は対象情報をトークンで引くため別系統で解析する
+  const choice = parseReminderChoiceCustomId(interaction.customId);
+  if (choice) {
+    await handleReminderChoice(context, interaction, choice, config, dependencies);
+    return;
+  }
+
+  const parsed = parseXEmbedButtonCustomId(interaction.customId);
+  if (!parsed) return;
+
   if (parsed.action === 'delete') {
     await handleDeleteButton(context, interaction, parsed);
     return;
   }
   if (parsed.action === 'translate') {
     await handleTranslateButton(context, interaction, parsed, dependencies);
+    return;
+  }
+  if (parsed.action === 'remind') {
+    await handleRemindButton(context, interaction, parsed, config, dependencies);
     return;
   }
   await handleMediaButton(context, interaction, parsed, dependencies);
@@ -435,6 +510,303 @@ async function handleMediaButton(
     );
     await replyEphemeral(interaction, 'メディアの表示に失敗しました。').catch(() => undefined);
   }
+}
+
+/** 「後で通知」の時刻選択セレクションの保持時間。これを過ぎた選択は期限切れとして扱う */
+export const REMINDER_SELECTION_TTL_MS = 10 * 60 * 1000;
+
+interface PendingReminderSelection {
+  userId: string;
+  guildId: string;
+  tweetUrl: string;
+  sourceMessageUrl: string;
+  createdAt: number;
+}
+
+/**
+ * 時刻選択の保留状態。対象ツイート等の情報は customId に載せず、トークンで引く。
+ * 選択 UI は短時間の対話であり、プロセス再起動で消えても実害が小さいため
+ * 永続化しない (永続化対象は登録済みリマインダーのみ)。消えた場合は期限切れを案内する。
+ */
+const pendingReminderSelections = new Map<string, PendingReminderSelection>();
+
+export function resetPendingReminderSelections(): void {
+  pendingReminderSelections.clear();
+}
+
+function prunePendingReminderSelections(now: number): void {
+  for (const [token, selection] of pendingReminderSelections) {
+    if (now - selection.createdAt >= REMINDER_SELECTION_TTL_MS) {
+      pendingReminderSelections.delete(token);
+    }
+  }
+}
+
+type PendingSelectionLookup =
+  | { status: 'ok'; selection: PendingReminderSelection }
+  | { status: 'expired' }
+  | { status: 'forbidden' };
+
+function lookupPendingReminderSelection(
+  token: string,
+  userId: string,
+  now: number,
+): PendingSelectionLookup {
+  const selection = pendingReminderSelections.get(token);
+  if (!selection || now - selection.createdAt >= REMINDER_SELECTION_TTL_MS) {
+    pendingReminderSelections.delete(token);
+    return { status: 'expired' };
+  }
+  if (selection.userId !== userId) return { status: 'forbidden' };
+  return { status: 'ok', selection };
+}
+
+async function handleRemindButton(
+  context: XEmbedRuntimeContext,
+  interaction: XEmbedComponentInteraction,
+  parsed: ParsedXEmbedButtonCustomId,
+  config: XEmbedConfig,
+  dependencies: XEmbedDependencies,
+): Promise<void> {
+  // 後で通知は誰でも押せる (翻訳ボタンと同じ)。連打抑止のクールダウンだけ入れる
+  if (!config.enableReminders) {
+    await replyEphemeral(interaction, '後で通知は現在無効です。');
+    return;
+  }
+  if (!parsed.screenName || !parsed.tweetId || !parsed.sourceMessageId) return;
+  if (!consumeButtonCooldown(`remind:${context.guildId}:${interaction.user.id}`, dependencies)) {
+    await replyEphemeral(interaction, '後で通知ボタンは少し時間を空けてから押してください。');
+    return;
+  }
+
+  const now = (dependencies.now ?? Date.now)();
+  prunePendingReminderSelections(now);
+  const channelId = interaction.channelId ?? interaction.message.channelId;
+  if (!channelId) {
+    await replyEphemeral(interaction, '後で通知を設定できませんでした。');
+    return;
+  }
+  const token = (dependencies.createReminderToken ?? randomUUID)();
+  pendingReminderSelections.set(token, {
+    userId: interaction.user.id,
+    guildId: context.guildId,
+    tweetUrl: `https://x.com/${parsed.screenName}/status/${parsed.tweetId}`,
+    sourceMessageUrl: `https://discord.com/channels/${context.guildId}/${channelId}/${parsed.sourceMessageId}`,
+    createdAt: now,
+  });
+
+  try {
+    await interaction.reply({
+      content: 'いつ見返しますか？通知は自分へのDMに届きます。',
+      components: [buildReminderChoiceRow(token)],
+      flags: EPHEMERAL_FLAG,
+      allowedMentions: { parse: [] },
+    });
+  } catch {
+    // 応答失敗は握りつぶす (他のハンドラと同じ)
+  }
+}
+
+async function handleReminderChoice(
+  context: XEmbedRuntimeContext,
+  interaction: XEmbedComponentInteraction,
+  choice: ParsedReminderChoiceCustomId,
+  config: XEmbedConfig,
+  dependencies: XEmbedDependencies,
+): Promise<void> {
+  if (!config.enableReminders) {
+    await replyEphemeral(interaction, '後で通知は現在無効です。');
+    return;
+  }
+  const now = (dependencies.now ?? Date.now)();
+  const lookup = lookupPendingReminderSelection(choice.token, interaction.user.id, now);
+  if (lookup.status === 'expired') {
+    await replyEphemeral(
+      interaction,
+      'この選択は期限切れです。もう一度「後で通知」ボタンから設定してください。',
+    );
+    return;
+  }
+  if (lookup.status === 'forbidden') {
+    await replyEphemeral(interaction, 'この選択は他のユーザーのものです。');
+    return;
+  }
+
+  if (choice.choice === 'custom') {
+    if (!interaction.showModal) {
+      await replyEphemeral(interaction, '日時指定はこの環境では利用できません。');
+      return;
+    }
+    try {
+      await interaction.showModal(buildReminderCustomTimeModal(choice.token));
+    } catch {
+      // モーダル表示失敗時は選択からやり直してもらう
+    }
+    return;
+  }
+
+  const remindAt = computeRemindAt(choice.choice === '1h' ? 'after-1h' : 'today-21', new Date(now));
+  await scheduleReminderAndConfirm(
+    context,
+    interaction,
+    choice.token,
+    lookup.selection,
+    remindAt,
+    dependencies,
+  );
+}
+
+async function handleReminderModalSubmit(
+  context: XEmbedRuntimeContext,
+  interaction: XEmbedComponentInteraction,
+  token: string,
+  dependencies: XEmbedDependencies,
+): Promise<void> {
+  const config = normalizeXEmbedConfig(context.config);
+  if (!config.enableReminders) {
+    await replyEphemeral(interaction, '後で通知は現在無効です。');
+    return;
+  }
+  const now = (dependencies.now ?? Date.now)();
+  const lookup = lookupPendingReminderSelection(token, interaction.user.id, now);
+  if (lookup.status === 'expired') {
+    await replyEphemeral(
+      interaction,
+      'この入力は期限切れです。もう一度「後で通知」ボタンから設定してください。',
+    );
+    return;
+  }
+  if (lookup.status === 'forbidden') {
+    await replyEphemeral(interaction, 'この入力は他のユーザーのものです。');
+    return;
+  }
+
+  const input = interaction.fields?.getTextInputValue(REMINDER_CUSTOM_TIME_FIELD_ID) ?? '';
+  const remindAt = parseCustomRemindAt(input, new Date(now));
+  if (!remindAt) {
+    // セレクションは残すので、時刻選択からやり直せる
+    await replyEphemeral(
+      interaction,
+      '日時を読み取れませんでした。「2026/12/25 21:00」の形式で、未来の日時を指定してください。',
+    );
+    return;
+  }
+  await scheduleReminderAndConfirm(
+    context,
+    interaction,
+    token,
+    lookup.selection,
+    remindAt,
+    dependencies,
+  );
+}
+
+async function scheduleReminderAndConfirm(
+  context: XEmbedRuntimeContext,
+  interaction: XEmbedComponentInteraction,
+  token: string,
+  selection: PendingReminderSelection,
+  remindAt: Date,
+  dependencies: XEmbedDependencies,
+): Promise<void> {
+  const store = resolveReminderStore(context, dependencies);
+  if (!store) {
+    await replyEphemeral(interaction, '後で通知を登録できませんでした。');
+    return;
+  }
+  try {
+    const result = await store.schedule({
+      guildId: selection.guildId,
+      userId: selection.userId,
+      tweetUrl: selection.tweetUrl,
+      sourceMessageUrl: selection.sourceMessageUrl,
+      remindAt,
+    });
+    pendingReminderSelections.delete(token);
+    await replyEphemeral(
+      interaction,
+      result.created
+        ? `🔔 ${formatRemindAtJst(remindAt)} にDMでお知らせします。`
+        : `🔔 このツイートのリマインダーを ${formatRemindAtJst(remindAt)} に更新しました。`,
+    );
+  } catch (error) {
+    context.logger.warn(
+      { err: error, guildId: context.guildId, userId: selection.userId },
+      '後で通知の登録に失敗しました',
+    );
+    await replyEphemeral(interaction, '後で通知を登録できませんでした。');
+  }
+}
+
+function resolveReminderStore(
+  context: XEmbedRuntimeContext,
+  dependencies: XEmbedDependencies,
+): XEmbedReminderStore | null {
+  if (dependencies.reminderStore) return dependencies.reminderStore;
+  return context.prisma ? createXEmbedReminderStore(context.prisma) : null;
+}
+
+/** 後で通知のスケジューラ間隔 (既存の reminder プラグインと同じ30秒) */
+export const REMINDER_SCHEDULER_INTERVAL_MS = 30_000;
+
+interface ReminderSchedulerState {
+  timer: ReturnType<typeof setInterval>;
+  activeGuildIds: Set<string>;
+  store: XEmbedReminderStore;
+  sendDirectMessage: (userId: string, content: string) => Promise<void>;
+  logger: XEmbedRuntimeContext['logger'];
+}
+
+let reminderScheduler: ReminderSchedulerState | null = null;
+
+/**
+ * 後で通知のスケジューラ。プラグインは Guild 単位で有効化されるが、タイマーは
+ * プロセス全体で1つだけ持ち、最初に有効化された Guild の context (prisma / client は
+ * 全 Guild 共通の実体) で全 Guild 分のリマインダーを処理する。全 Guild で無効化
+ * されたら停止する。再起動後は DB に残った pending から自動で処理が再開する。
+ */
+export function startReminderScheduler(context: XEmbedRuntimeContext): void {
+  if (!reminderScheduler) {
+    const store = context.prisma ? createXEmbedReminderStore(context.prisma) : null;
+    const client = context.client;
+    if (!store || !client) return;
+    const sendDirectMessage = async (userId: string, content: string): Promise<void> => {
+      const user = await client.users.fetch(userId);
+      await user.send({ content, allowedMentions: { parse: [] } });
+    };
+    const state: ReminderSchedulerState = {
+      timer: setInterval(() => {
+        void processDueReminders({
+          store: state.store,
+          sendDirectMessage: state.sendDirectMessage,
+          logger: state.logger,
+        }).catch((error: unknown) => {
+          state.logger.error({ err: error }, '後で通知スケジューラの処理に失敗しました');
+        });
+      }, REMINDER_SCHEDULER_INTERVAL_MS),
+      activeGuildIds: new Set<string>(),
+      store,
+      sendDirectMessage,
+      logger: context.logger,
+    };
+    state.timer.unref?.();
+    reminderScheduler = state;
+  }
+  reminderScheduler.activeGuildIds.add(context.guildId);
+}
+
+export function stopReminderScheduler(context: XEmbedRuntimeContext): void {
+  if (!reminderScheduler) return;
+  reminderScheduler.activeGuildIds.delete(context.guildId);
+  if (reminderScheduler.activeGuildIds.size > 0) return;
+  clearInterval(reminderScheduler.timer);
+  reminderScheduler = null;
+}
+
+/** テスト用: スケジューラの状態を初期化する */
+export function resetReminderScheduler(): void {
+  if (reminderScheduler) clearInterval(reminderScheduler.timer);
+  reminderScheduler = null;
 }
 
 function canActOnExpansion(
