@@ -513,12 +513,39 @@ export function valorantTierEmbedColor(tier: ValorantStoreTierView | null): numb
 }
 
 /**
+ * chroma の表示名から色名だけを取り出す (#1172)。上流の付け方
+ * は2通りある: 正式名スタイル「<スキン名> （ヴァリアント1
+ * ブラック）」と、色名のみのスタイル「ブラック」。正式名
+ * スタイルでは末尾の括弧内から「ヴァリアントN」を除いた残りが
+ * 色名。括弧の無い名前は、空白もレベル表記も含まない短い名前
+ * だけを色名として採用する。どちらでも取り出せない場合は
+ * null (呼び出し側が位置ラベルにフォールバックする)。
+ */
+export function valorantChromaColorLabel(name: string | null): string | null {
+  if (!name) return null;
+  const trimmed = name.trim();
+  if (!trimmed) return null;
+  const paren = trimmed.match(/[（(]([^（）()]*)[）)]\s*$/u);
+  if (paren) {
+    const inner = (paren[1] ?? '')
+      .trim()
+      .replace(/^ヴァリアント\s*\d+\s*/u, '')
+      .trim();
+    return inner.length > 0 ? inner : null;
+  }
+  if (!/\s/u.test(trimmed) && !trimmed.includes('Lv')) return trimmed;
+  return null;
+}
+
+/**
  * 動画リンクのフィールド群 (S10-19)。Discord では動画を埋め込め
  * ないため、レベル別・ヴァリアント別のリンクとして並べる。レベル
  * はゲーム内の並びに合わせて降順 (レベルN → レベル1) にし、
  * ラベルは位置から付ける (API のレベル名は全レベル同名のことが
- * 多く、そのままでは区別が付かない)。ヴァリアントは API の名前
- * (色名) で出す。
+ * 多く、そのままでは区別が付かない)。ヴァリアントは色名だけの
+ * リンクにする (#1172: 正式名称のままだと間延びして見にくい
+ * ため)。色名を取り出せない場合は位置ラベル (ヴァリアント1…)
+ * にフォールバックする。
  */
 function videoLinkFields(
   videos: ValorantStoreVideosView | null,
@@ -535,7 +562,7 @@ function videoLinkFields(
   if (videos.chromas.length > 0) {
     const links = videos.chromas.map(
       (link, index) =>
-        `[${escapeMarkdown(link.name ?? `ヴァリアント${index + 1}`)}](${link.videoUrl})`,
+        `[${escapeMarkdown(valorantChromaColorLabel(link.name) ?? `ヴァリアント${index + 1}`)}](${link.videoUrl})`,
     );
     fields.push({ name: '各ヴァリアントの動画', value: links.join(' ') });
   }
@@ -676,34 +703,27 @@ export function buildValorantNightMarketEmbeds(view: ValorantStoreTodayView): Em
   return embeds;
 }
 
-/** `/valorant wallet`: 3通貨の残高を 1 Embed にまとめる */
+/**
+ * `/valorant wallet`: アカウント名＋3通貨の残高をラベル付きの
+ * 縦並びで出す (#3138 の参考形)。数値はカンマ区切り、KC は
+ * 通貨名を添える。残高が取れていない通貨は「―」。
+ */
 export function buildValorantWalletEmbed(view: ValorantStoreTodayView): EmbedBuilder {
   const wallet = view.wallet;
-  const embed = new EmbedBuilder()
+  const lines: string[] = [];
+  if (view.riotIdName) {
+    lines.push(`アカウント： \`${view.riotIdName}#${view.riotIdTag ?? ''}\``);
+  }
+  lines.push(`VP： ${formatValorantAmount(wallet?.valorantPoints ?? null)}`);
+  lines.push(`RP： ${formatValorantAmount(wallet?.radianitePoints ?? null)}`);
+  lines.push(
+    `KC： ${formatValorantAmount(wallet?.kingdomCredits ?? null)} （キングダムクレジット）`,
+  );
+  return new EmbedBuilder()
     .setColor(VALORANT_STORE_EMBED_COLOR)
     .setTitle('ウォレット残高')
-    .addFields(
-      {
-        name: 'VALORANTポイント',
-        value: formatValorantVp(wallet?.valorantPoints ?? null),
-        inline: true,
-      },
-      {
-        name: 'キングダムクレジット',
-        value: formatValorantCurrency(wallet?.kingdomCredits ?? null, 'KC'),
-        inline: true,
-      },
-      {
-        name: 'ラジアナイト',
-        value: formatValorantCurrency(wallet?.radianitePoints ?? null, 'RP'),
-        inline: true,
-      },
-    )
+    .setDescription(lines.join('\n'))
     .setFooter({ text: `取得: ${view.fetchedAt}` });
-  if (view.riotIdName) {
-    embed.setDescription(`Riot ID: \`${view.riotIdName}#${view.riotIdTag ?? ''}\``);
-  }
-  return embed;
 }
 
 /* ------------------------------------------------------------------ */
@@ -722,7 +742,29 @@ export const VALORANT_STORE_BUTTON_PREFIX = 'herta:valorant:store:v1:';
 
 export type ValorantStoreButtonAction = 'accessory' | 'bundles';
 
-/** `/valorant daily` の下部ボタン。対象が無いボタンは出さない */
+/** ポータルのストア欄へのリンク (#1200)。Kanata 指定の #store アンカー付き */
+export const VALORANT_STORE_PORTAL_URL = 'https://member.ivrm.jp/games/valorant#store';
+
+/** 「メンバーポータルで確認する」リンクボタン (#1200) */
+export function buildValorantStorePortalButton(): ButtonBuilder {
+  return new ButtonBuilder()
+    .setStyle(ButtonStyle.Link)
+    .setLabel('メンバーポータルで確認する')
+    .setURL(VALORANT_STORE_PORTAL_URL);
+}
+
+/**
+ * ポータルボタンだけの行 (#1200)。daily 以外の表示
+ * (nightmarket / wallet) はこの行をそのまま足す。
+ */
+export function buildValorantStorePortalComponents(): ActionRowBuilder<ButtonBuilder>[] {
+  return [new ActionRowBuilder<ButtonBuilder>().addComponents(buildValorantStorePortalButton())];
+}
+
+/**
+ * `/valorant daily` の下部ボタン。対象が無いボタンは出さないが、
+ * ポータルへの導線 (#1200) は常時出す。
+ */
 export function buildValorantStoreDailyComponents(
   view: ValorantStoreTodayView,
   ownerId: string,
@@ -744,7 +786,7 @@ export function buildValorantStoreDailyComponents(
         .setStyle(ButtonStyle.Secondary),
     );
   }
-  if (buttons.length === 0) return [];
+  buttons.push(buildValorantStorePortalButton());
   return [new ActionRowBuilder<ButtonBuilder>().addComponents(buttons)];
 }
 
