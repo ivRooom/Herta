@@ -53,6 +53,7 @@ export interface TweetMediaRendition {
 export interface FetchResponseLike {
   ok: boolean;
   status: number;
+  body?: { cancel(): Promise<unknown> } | null;
   json(): Promise<unknown>;
 }
 
@@ -103,7 +104,15 @@ async function fetchJson(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetchFn(url, { signal: controller.signal });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      // 破棄する応答本文はキャンセルして接続リソースを解放する
+      try {
+        await response.body?.cancel();
+      } catch {
+        // キャンセル失敗でも失敗結果は変わらない
+      }
+      return null;
+    }
     return await response.json();
   } catch {
     return null;

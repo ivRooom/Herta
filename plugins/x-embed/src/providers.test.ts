@@ -424,6 +424,34 @@ describe('fetchApiData', () => {
     expect(fetchFn).toHaveBeenCalledTimes(2);
   });
 
+  it('非2xx では応答本文をキャンセルしてから null を返す', async () => {
+    const cancel = vi.fn(async () => {});
+    const fetchFn: ApiFetchLike = vi.fn(async () => ({
+      ok: false,
+      status: 500,
+      body: { cancel },
+      json: async () => ({}),
+      text: async () => '',
+    }));
+    await expect(fetchApiData(githubRepoRef, { fetchFn })).resolves.toBeNull();
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('本文キャンセルが失敗しても null を返す (fail-soft)', async () => {
+    const fetchFn: ApiFetchLike = vi.fn(async () => ({
+      ok: false,
+      status: 503,
+      body: {
+        cancel: async () => {
+          throw new Error('cancel failed');
+        },
+      },
+      json: async () => ({}),
+      text: async () => '',
+    }));
+    await expect(fetchApiData(steamRef, { fetchFn })).resolves.toBeNull();
+  });
+
   it('Steam は appdetails を叩く', async () => {
     const fetchFn = jsonFetch({
       '1245620': { success: true, data: { name: 'ELDEN RING', is_free: false } },

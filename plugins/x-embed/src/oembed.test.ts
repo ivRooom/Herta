@@ -224,6 +224,18 @@ describe('fetchOEmbed', () => {
     });
     expect(await fetchOEmbed(youtubeRef, { fetchFn: badJson })).toBeNull();
   });
+
+  it('HTTPエラーでは応答本文をキャンセルする', async () => {
+    const cancel = vi.fn(async () => {});
+    const fetchFn: FetchLike = async () => ({
+      ok: false,
+      status: 404,
+      body: { cancel },
+      json: async () => ({}),
+    });
+    expect(await fetchOEmbed(youtubeRef, { fetchFn })).toBeNull();
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('buildOEmbedEmbed', () => {

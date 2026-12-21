@@ -251,6 +251,7 @@ export interface FetchApiOptions {
 export interface ApiFetchResponseLike {
   ok: boolean;
   status: number;
+  body?: { cancel(): Promise<unknown> } | null;
   json(): Promise<unknown>;
   text(): Promise<string>;
 }
@@ -398,12 +399,25 @@ async function fetchWithTimeout<T>(
       signal: controller.signal,
       ...(headers ? { headers } : {}),
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      // 破棄する応答本文はキャンセルして接続リソースを解放する
+      await cancelResponseBody(response);
+      return null;
+    }
     return await consume(response);
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/** 読み捨てる応答本文をキャンセルする。失敗しても結果 (null) は変わらない。 */
+async function cancelResponseBody(response: ApiFetchResponseLike): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // キャンセルできない応答でも処理は続行する
   }
 }
 
