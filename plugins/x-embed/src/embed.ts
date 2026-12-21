@@ -4,12 +4,11 @@ export const X_EMBED_COLOR = 0x000000;
 export const DELETE_BUTTON_CUSTOM_ID_PREFIX = 'x-embed:delete:';
 export const TRANSLATE_BUTTON_CUSTOM_ID_PREFIX = 'x-embed:translate:';
 export const MEDIA_BUTTON_CUSTOM_ID_PREFIX = 'x-embed:media:';
+export const QUOTE_BUTTON_CUSTOM_ID_PREFIX = 'x-embed:quote:';
 export const MAX_EMBED_IMAGES = 4;
 
 const MAX_DESCRIPTION_LENGTH = 4096;
 const MAX_AUTHOR_NAME_LENGTH = 256;
-const MAX_FIELD_NAME_LENGTH = 256;
-const MAX_FIELD_VALUE_LENGTH = 1024;
 /**
  * Discord の Embed 合計文字数上限 (全 Embed の author/description/footer/fields の合計)。
  * 個別フィールドの切り詰めだけでは複数 Embed 合算で超過し得るため、配列全体で予算管理する。
@@ -47,20 +46,14 @@ export interface DiscordActionRowPayload {
   }>;
 }
 
-export interface BuildTweetEmbedsOptions {
-  /** 引用ツイートをフィールドでネスト表示するか (既定 true) */
-  showQuote?: boolean;
-}
-
 /**
  * ツイートを Embed 配列へ変換する。
  * 複数画像は「同一URLの複数Embed」で Discord のギャラリー表示にする定石に従い、
  * 最大4枚まで Embed を分ける (動画はサムネイル画像として表示する)。
+ * 引用ツイートはインライン表示せず、「引用元ポストを見る」ボタンから
+ * 押した人だけに表示する (S6)。
  */
-export function buildTweetEmbeds(
-  tweet: TweetData,
-  options: BuildTweetEmbedsOptions = {},
-): DiscordEmbedPayload[] {
+export function buildTweetEmbeds(tweet: TweetData): DiscordEmbedPayload[] {
   const authorName = truncate(
     `${tweet.authorName} (@${tweet.authorScreenName})`,
     MAX_AUTHOR_NAME_LENGTH,
@@ -68,11 +61,11 @@ export function buildTweetEmbeds(
   const footerText = buildFooterText(tweet);
   const images = tweet.media.slice(0, MAX_EMBED_IMAGES);
   const embedCount = Math.max(1, images.length);
-  // フィールド (Media情報・引用) はギャラリー表示で重複しないよう先頭の Embed にだけ付ける
-  const fields = buildTweetFields(tweet, options);
+  // フィールド (Media情報) はギャラリー表示で重複しないよう先頭の Embed にだけ付ける
+  const fields = buildTweetFields(tweet);
   // 合計6000文字の予算配分: 著者・フッター (Embed ごとに重複する分も含む) と
   // フィールドを先に確保し、フィールドだけで予算を超える場合は末尾フィールド
-  // (引用) の値から切り詰め、残りを本文 (description) に割り当てる
+  // の値から切り詰め、残りを本文 (description) に割り当てる
   let fixedTextLength =
     embedCount * (authorName.length + footerText.length) + fieldsTextLength(fields);
   if (fixedTextLength > MAX_TOTAL_EMBED_TEXT_LENGTH) {
@@ -141,26 +134,14 @@ export function totalEmbedTextLength(embeds: DiscordEmbedPayload[]): number {
   );
 }
 
-/** Media count/type と引用ツイートのフィールドを組み立てる。 */
-export function buildTweetFields(
-  tweet: TweetData,
-  options: BuildTweetEmbedsOptions = {},
-): DiscordEmbedField[] {
+/** Media count/type のフィールドを組み立てる (引用はボタン経由の表示のため含めない)。 */
+export function buildTweetFields(tweet: TweetData): DiscordEmbedField[] {
   const fields: DiscordEmbedField[] = [];
   if (tweet.media.length > 0) {
     fields.push(
       { name: 'Media count', value: String(tweet.media.length), inline: true },
       { name: 'Media type', value: describeMediaTypes(tweet.media), inline: true },
     );
-  }
-  if (tweet.quote && options.showQuote !== false) {
-    fields.push({
-      name: truncate(
-        `引用ツイート — ${tweet.quote.authorName} (@${tweet.quote.authorScreenName})`,
-        MAX_FIELD_NAME_LENGTH,
-      ),
-      value: truncate(tweet.quote.text, MAX_FIELD_VALUE_LENGTH),
-    });
   }
   return fields;
 }
@@ -231,11 +212,17 @@ export interface XEmbedButtonParams {
   screenName: string;
   tweetId: string;
   hasMedia: boolean;
+  /**
+   * 引用元ポストの参照 (引用があり、かつ引用表示が有効な場合だけボタンを付ける)。
+   * customId には引用元の screenName / ツイート ID を保持する。
+   */
+  quote?: { screenName: string; tweetId: string } | null;
 }
 
 /**
  * 展開メッセージのボタン行。
- * 並びは [削除 (Danger), 翻訳 (Primary), メディア添付 (Secondary, メディアがある時だけ)]。
+ * 並びは [削除 (Danger), 翻訳 (Primary), 引用元ポストを見る (Secondary, 引用がある時だけ),
+ * メディア添付 (Secondary, メディアがある時だけ)]。
  * 削除を先頭に置くのは S1 からの並びを維持するため。
  */
 export function buildXEmbedButtonRow(params: XEmbedButtonParams): DiscordActionRowPayload {
@@ -253,6 +240,14 @@ export function buildXEmbedButtonRow(params: XEmbedButtonParams): DiscordActionR
       custom_id: buildTranslateButtonCustomId(params),
     },
   ];
+  if (params.quote) {
+    components.push({
+      type: 2,
+      style: 2,
+      label: '引用元ポストを見る',
+      custom_id: buildQuoteButtonCustomId(params, params.quote),
+    });
+  }
   if (params.hasMedia) {
     components.push({
       type: 2,
@@ -276,12 +271,19 @@ export function buildMediaButtonCustomId(
   return `${MEDIA_BUTTON_CUSTOM_ID_PREFIX}${params.originalAuthorId}:${params.screenName}:${params.tweetId}`;
 }
 
-export type XEmbedButtonAction = 'delete' | 'translate' | 'media';
+export function buildQuoteButtonCustomId(
+  params: Pick<XEmbedButtonParams, 'originalAuthorId'>,
+  quote: { screenName: string; tweetId: string },
+): string {
+  return `${QUOTE_BUTTON_CUSTOM_ID_PREFIX}${params.originalAuthorId}:${quote.screenName}:${quote.tweetId}`;
+}
+
+export type XEmbedButtonAction = 'delete' | 'translate' | 'media' | 'quote';
 
 export interface ParsedXEmbedButtonCustomId {
   action: XEmbedButtonAction;
   originalAuthorId: string;
-  /** translate / media のときのみ (再取得に使う) */
+  /** translate / media / quote のときのみ (再取得に使う。quote では引用元の値) */
   screenName: string | null;
   tweetId: string | null;
 }
@@ -295,6 +297,7 @@ export function parseXEmbedButtonCustomId(customId: string): ParsedXEmbedButtonC
   for (const [prefix, action] of [
     [TRANSLATE_BUTTON_CUSTOM_ID_PREFIX, 'translate'],
     [MEDIA_BUTTON_CUSTOM_ID_PREFIX, 'media'],
+    [QUOTE_BUTTON_CUSTOM_ID_PREFIX, 'quote'],
   ] as const) {
     if (!customId.startsWith(prefix)) continue;
     const parts = customId.slice(prefix.length).split(':');

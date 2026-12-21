@@ -105,19 +105,12 @@ describe('buildTweetEmbeds', () => {
     expect(embeds[2]?.fields).toBeUndefined();
   });
 
-  it('長文・引用・複数画像でも Embed 配列全体で合計6000文字に収まる', () => {
+  it('長文・複数画像でも Embed 配列全体で合計6000文字に収まる', () => {
     const media = Array.from({ length: 4 }, (_, index) => photoMedia(index));
     const embeds = buildTweetEmbeds({
       ...baseTweet,
       text: 'a'.repeat(5000),
       media,
-      quote: {
-        text: 'q'.repeat(2000),
-        authorName: 'Some One',
-        authorScreenName: 'someone',
-        url: 'https://x.com/someone/status/30',
-        media: [],
-      },
     });
     expect(embeds).toHaveLength(4);
     expect(totalEmbedTextLength(embeds)).toBeLessThanOrEqual(MAX_TOTAL_EMBED_TEXT_LENGTH);
@@ -127,10 +120,11 @@ describe('buildTweetEmbeds', () => {
     expect(embeds[1]?.fields).toBeUndefined();
   });
 
-  it('引用ツイートをフィールドでネスト表示し、showQuote=false で消える', () => {
+  it('引用ツイートはインライン表示しない (ボタン経由で表示する)', () => {
     const quoted = {
       ...baseTweet,
       quote: {
+        id: '30',
         text: 'quoted text',
         authorName: 'Some One',
         authorScreenName: 'someone',
@@ -139,11 +133,9 @@ describe('buildTweetEmbeds', () => {
       },
     };
     const embeds = buildTweetEmbeds(quoted);
-    expect(embeds[0]?.fields).toContainEqual({
-      name: '引用ツイート — Some One (@someone)',
-      value: 'quoted text',
-    });
-    expect(buildTweetEmbeds(quoted, { showQuote: false })[0]?.fields).toBeUndefined();
+    // 引用内容はフィールドにも本文にも混ざらない
+    expect(embeds[0]?.fields).toBeUndefined();
+    expect(embeds[0]?.description).toBe('just setting up my twttr');
   });
 });
 
@@ -201,6 +193,50 @@ describe('ボタン行 (S2)', () => {
     });
   });
 
+  it('引用がある場合は「引用元ポストを見る」ボタンが翻訳の後・メディア添付の前に付く', () => {
+    const quote = { screenName: 'someone', tweetId: '30' };
+    const withoutMedia = buildXEmbedButtonRow({
+      originalAuthorId: '333',
+      screenName: 'jack',
+      tweetId: '20',
+      hasMedia: false,
+      quote,
+    });
+    expect(withoutMedia.components.map((component) => component.custom_id)).toEqual([
+      'x-embed:delete:333',
+      'x-embed:translate:333:jack:20',
+      'x-embed:quote:333:someone:30',
+    ]);
+    expect(withoutMedia.components[2]).toMatchObject({ label: '引用元ポストを見る', style: 2 });
+
+    const withMedia = buildXEmbedButtonRow({
+      originalAuthorId: '333',
+      screenName: 'jack',
+      tweetId: '20',
+      hasMedia: true,
+      quote,
+    });
+    expect(withMedia.components.map((component) => component.custom_id)).toEqual([
+      'x-embed:delete:333',
+      'x-embed:translate:333:jack:20',
+      'x-embed:quote:333:someone:30',
+      'x-embed:media:333:jack:20',
+    ]);
+
+    // quote が null / 未指定ならボタンは付かない
+    const withoutQuote = buildXEmbedButtonRow({
+      originalAuthorId: '333',
+      screenName: 'jack',
+      tweetId: '20',
+      hasMedia: false,
+      quote: null,
+    });
+    expect(withoutQuote.components.map((component) => component.custom_id)).toEqual([
+      'x-embed:delete:333',
+      'x-embed:translate:333:jack:20',
+    ]);
+  });
+
   it('customId を解析できる (不正形式は null)', () => {
     expect(parseXEmbedButtonCustomId('x-embed:delete:333')).toEqual({
       action: 'delete',
@@ -215,9 +251,18 @@ describe('ボタン行 (S2)', () => {
       tweetId: '20',
     });
     expect(parseXEmbedButtonCustomId('x-embed:media:333:jack:20')?.action).toBe('media');
+    // quote の screenName / tweetId は引用元のもの
+    expect(parseXEmbedButtonCustomId('x-embed:quote:333:someone:30')).toEqual({
+      action: 'quote',
+      originalAuthorId: '333',
+      screenName: 'someone',
+      tweetId: '30',
+    });
     expect(parseXEmbedButtonCustomId('x-embed:translate:abc:jack:20')).toBeNull();
     expect(parseXEmbedButtonCustomId('x-embed:translate:333:bad name:20')).toBeNull();
     expect(parseXEmbedButtonCustomId('x-embed:translate:333:jack')).toBeNull();
+    expect(parseXEmbedButtonCustomId('x-embed:quote:333:someone')).toBeNull();
+    expect(parseXEmbedButtonCustomId('x-embed:quote:333:someone:abc')).toBeNull();
     expect(parseXEmbedButtonCustomId('giveaway:entry:1')).toBeNull();
   });
 });

@@ -34,7 +34,7 @@ import { isJapaneseLanguage, translateText, type TranslateResult } from './trans
 
 const EPHEMERAL_FLAG = 64;
 const MANAGE_MESSAGES_PERMISSION = 8192n;
-/** 翻訳・メディア添付ボタンの連打抑止 (ユーザ単位) */
+/** 翻訳・メディア添付・引用元表示ボタンの連打抑止 (ユーザ単位) */
 export const BUTTON_COOLDOWN_MS = 5000;
 const MAX_TRANSLATION_MESSAGE_LENGTH = 1900;
 const MAX_MEDIA_FILES_PER_POST = 4;
@@ -71,6 +71,7 @@ interface XEmbedMessage {
 
 interface XEmbedInteractionReplyOptions {
   content?: string;
+  embeds?: DiscordEmbedPayload[];
   files?: XEmbedFilePayload[];
   flags?: number;
   allowedMentions: { parse: [] };
@@ -184,13 +185,19 @@ export async function handleXEmbedMessage(
     try {
       await message.reply({
         ...(videoContent ? { content: videoContent } : {}),
-        embeds: buildTweetEmbeds(tweet, { showQuote: config.showQuotedTweet }),
+        embeds: buildTweetEmbeds(tweet),
         components: [
           buildXEmbedButtonRow({
             originalAuthorId: message.author.id,
             screenName: tweet.authorScreenName,
             tweetId: tweet.id,
             hasMedia: tweet.media.length > 0,
+            // 引用はインライン表示せず、ボタンから押した人だけが見られるようにする (S6)。
+            // showQuotedTweet は「引用元表示機能の ON/OFF」としてボタン表示を制御する
+            quote:
+              config.showQuotedTweet && tweet.quote
+                ? { screenName: tweet.quote.authorScreenName, tweetId: tweet.quote.id }
+                : null,
           }),
         ],
         allowedMentions: { parse: [] },
@@ -295,6 +302,10 @@ export async function handleXEmbedComponent(
     await handleTranslateButton(context, interaction, parsed, dependencies);
     return;
   }
+  if (parsed.action === 'quote') {
+    await handleQuoteButton(context, interaction, parsed, dependencies);
+    return;
+  }
   await handleMediaButton(context, interaction, parsed, dependencies);
 }
 
@@ -356,6 +367,34 @@ async function handleTranslateButton(
     return;
   }
   await replyEphemeral(interaction, truncateForMessage(`🌐 日本語訳:\n${result.translatedText}`));
+}
+
+async function handleQuoteButton(
+  context: XEmbedRuntimeContext,
+  interaction: XEmbedComponentInteraction,
+  parsed: ParsedXEmbedButtonCustomId,
+  dependencies: XEmbedDependencies,
+): Promise<void> {
+  // 引用元表示は誰でも押せる。ただし連打抑止のためユーザ単位のクールダウンを入れる
+  if (!consumeButtonCooldown(`quote:${context.guildId}:${interaction.user.id}`, dependencies)) {
+    await replyEphemeral(
+      interaction,
+      '引用元ポストを見るボタンは少し時間を空けてから押してください。',
+    );
+    return;
+  }
+
+  // 再取得は数秒かかり得るため、ネットワーク処理の前に ephemeral で応答を保留する
+  await deferInteraction(interaction, { flags: EPHEMERAL_FLAG });
+
+  // customId の screenName / tweetId は引用元のもの (refetchTweet はそのまま使える)
+  const quoted = await refetchTweet(parsed, dependencies);
+  if (!quoted) {
+    await replyEphemeral(interaction, '引用元ポストを取得できませんでした。');
+    return;
+  }
+  // 引用元は通常の展開形式で、押した人にだけ (ephemeral) 表示する
+  await replyEphemeralWithEmbeds(interaction, buildTweetEmbeds(quoted));
 }
 
 async function handleMediaButton(
@@ -509,8 +548,23 @@ async function replyEphemeral(
   interaction: XEmbedComponentInteraction,
   content: string,
 ): Promise<void> {
+  await replyEphemeralOptions(interaction, { content });
+}
+
+/** Embed を ephemeral で届ける (引用元ポストの表示用)。 */
+async function replyEphemeralWithEmbeds(
+  interaction: XEmbedComponentInteraction,
+  embeds: DiscordEmbedPayload[],
+): Promise<void> {
+  await replyEphemeralOptions(interaction, { embeds });
+}
+
+async function replyEphemeralOptions(
+  interaction: XEmbedComponentInteraction,
+  partial: Pick<XEmbedInteractionReplyOptions, 'content' | 'embeds'>,
+): Promise<void> {
   const options: XEmbedInteractionReplyOptions = {
-    content,
+    ...partial,
     flags: EPHEMERAL_FLAG,
     allowedMentions: { parse: [] },
   };
