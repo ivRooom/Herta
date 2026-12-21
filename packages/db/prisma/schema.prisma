@@ -1984,3 +1984,32 @@ model MusicPlayHistory {
   @@index([guildId, playedAt(sort: Desc)])
   @@map("music_play_history")
 }
+
+// ============================================================
+// X Embed Plugin (S7 #1205: 後で通知リマインダー)
+// ============================================================
+
+/**
+ * X 展開メッセージの「後で通知」ボタンから登録するリマインダー。
+ * 予定時刻になったらスケジューラが対象ユーザーへ DM で通知する。
+ * 同一 (guild_id, user_id, tweet_url) の pending はアプリ側で1件に保ち、
+ * 再登録は通知予定時刻の上書きとして扱う (delivered / failed の履歴は残す)。
+ * status は pending / processing / delivered / failed。
+ * DM が送れない場合は fail-soft で failed として消化済みにする (再送しない)。
+ */
+model XEmbedReminder {
+  id               String    @id @default(uuid())
+  guildId          String    @map("guild_id")
+  userId           String    @map("user_id")
+  tweetUrl         String    @map("tweet_url")
+  sourceMessageUrl String    @map("source_message_url")
+  remindAt         DateTime  @map("remind_at") @db.Timestamptz(3)
+  status           String    @default("pending") @db.VarChar(20)
+  notifiedAt       DateTime? @map("notified_at") @db.Timestamptz(3)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([status, remindAt])
+  @@index([guildId, userId, status])
+  @@map("x_embed_reminders")
+}

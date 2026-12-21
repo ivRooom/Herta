@@ -3,6 +3,8 @@ import {
   MAX_TOTAL_EMBED_TEXT_LENGTH,
   buildDeleteButtonRow,
   buildFooterText,
+  buildReminderChoiceRow,
+  buildReminderCustomTimeModal,
   buildTweetEmbeds,
   buildVideoPlaybackContent,
   buildXEmbedButtonRow,
@@ -10,6 +12,8 @@ import {
   describeMediaTypes,
   formatCount,
   parseDeleteButtonCustomId,
+  parseReminderChoiceCustomId,
+  parseReminderModalCustomId,
   parseXEmbedButtonCustomId,
   totalEmbedTextLength,
 } from './embed.js';
@@ -243,12 +247,14 @@ describe('ボタン行 (S2)', () => {
       originalAuthorId: '333',
       screenName: null,
       tweetId: null,
+      sourceMessageId: null,
     });
     expect(parseXEmbedButtonCustomId('x-embed:translate:333:jack:20')).toEqual({
       action: 'translate',
       originalAuthorId: '333',
       screenName: 'jack',
       tweetId: '20',
+      sourceMessageId: null,
     });
     expect(parseXEmbedButtonCustomId('x-embed:media:333:jack:20')?.action).toBe('media');
     // quote の screenName / tweetId は引用元のもの
@@ -257,6 +263,7 @@ describe('ボタン行 (S2)', () => {
       originalAuthorId: '333',
       screenName: 'someone',
       tweetId: '30',
+      sourceMessageId: null,
     });
     expect(parseXEmbedButtonCustomId('x-embed:translate:abc:jack:20')).toBeNull();
     expect(parseXEmbedButtonCustomId('x-embed:translate:333:bad name:20')).toBeNull();
@@ -264,6 +271,72 @@ describe('ボタン行 (S2)', () => {
     expect(parseXEmbedButtonCustomId('x-embed:quote:333:someone')).toBeNull();
     expect(parseXEmbedButtonCustomId('x-embed:quote:333:someone:abc')).toBeNull();
     expect(parseXEmbedButtonCustomId('giveaway:entry:1')).toBeNull();
+  });
+});
+
+describe('後で通知ボタン (S7)', () => {
+  it('有効な場合だけ末尾に後で通知ボタンが付く', () => {
+    const enabled = buildXEmbedButtonRow({
+      originalAuthorId: '333',
+      screenName: 'jack',
+      tweetId: '20',
+      hasMedia: false,
+      sourceMessageId: '900',
+      enableReminders: true,
+    });
+    expect(enabled.components.map((component) => component.custom_id)).toEqual([
+      'x-embed:delete:333',
+      'x-embed:translate:333:jack:20',
+      'x-embed:remind:333:jack:20:900',
+    ]);
+    expect(enabled.components[2]).toMatchObject({ label: '後で通知', style: 2 });
+
+    const disabled = buildXEmbedButtonRow({
+      originalAuthorId: '333',
+      screenName: 'jack',
+      tweetId: '20',
+      hasMedia: false,
+      sourceMessageId: '900',
+      enableReminders: false,
+    });
+    expect(disabled.components.map((component) => component.custom_id)).toEqual([
+      'x-embed:delete:333',
+      'x-embed:translate:333:jack:20',
+    ]);
+  });
+
+  it('後で通知ボタンの customId を解析できる', () => {
+    expect(parseXEmbedButtonCustomId('x-embed:remind:333:jack:20:900')).toEqual({
+      action: 'remind',
+      originalAuthorId: '333',
+      screenName: 'jack',
+      tweetId: '20',
+      sourceMessageId: '900',
+    });
+    expect(parseXEmbedButtonCustomId('x-embed:remind:333:jack:20')).toBeNull();
+    expect(parseXEmbedButtonCustomId('x-embed:remind:333:jack:20:abc')).toBeNull();
+  });
+
+  it('時刻選択行とモーダルの customId を解析できる', () => {
+    const row = buildReminderChoiceRow('token-1');
+    expect(row.components.map((component) => component.custom_id)).toEqual([
+      'x-embed:remind-at:1h:token-1',
+      'x-embed:remind-at:21:token-1',
+      'x-embed:remind-at:custom:token-1',
+    ]);
+    expect(parseReminderChoiceCustomId('x-embed:remind-at:1h:token-1')).toEqual({
+      choice: '1h',
+      token: 'token-1',
+    });
+    expect(parseReminderChoiceCustomId('x-embed:remind-at:21:token-1')?.choice).toBe('21');
+    expect(parseReminderChoiceCustomId('x-embed:remind-at:custom:token-1')?.choice).toBe('custom');
+    expect(parseReminderChoiceCustomId('x-embed:remind-at:3h:token-1')).toBeNull();
+    expect(parseReminderChoiceCustomId('x-embed:remind:333:jack:20:900')).toBeNull();
+
+    const modal = buildReminderCustomTimeModal('token-1');
+    expect(modal.custom_id).toBe('x-embed:remind-modal:token-1');
+    expect(parseReminderModalCustomId('x-embed:remind-modal:token-1')).toBe('token-1');
+    expect(parseReminderModalCustomId('x-embed:remind-at:1h:token-1')).toBeNull();
   });
 });
 
