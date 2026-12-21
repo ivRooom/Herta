@@ -41,6 +41,25 @@ describe('buildGachaImportApiRequest', () => {
   });
 });
 
+describe('buildGachaImportApiRequest (saved-key declaration, #3067)', () => {
+  it('adds the savedKeyRerun declaration to a starrail body and signs it', () => {
+    const request = buildGachaImportApiRequest(
+      config,
+      { ...input, gameCode: 'starrail', savedKeyRerun: true },
+      { timestamp: '1766000000000', eventId: 'gi-test-event-2' },
+    );
+    const body = JSON.stringify({ ...input, gameCode: 'starrail', savedKeyRerun: true });
+    expect(request.init.body).toBe(body);
+    const expected = createHmac('sha256', config.secret)
+      .update(`1766000000000.gi-test-event-2.POST.${GACHA_IMPORT_PATH}.${body}`)
+      .digest('hex');
+    expect(request.init.headers['X-IVRM-Signature']).toBe(expected);
+    // The declaration is a capability flag only — never a key or a URL.
+    expect(body).not.toContain('authkey');
+    expect(body).not.toContain('http');
+  });
+});
+
 describe('parseGachaImportResponse', () => {
   it('parses an imported result', () => {
     expect(
@@ -75,6 +94,55 @@ describe('parseGachaImportResponse', () => {
     expect(
       parseGachaImportResponse({ status: 'ok', state: 'auto_unsupported', gameCode: 'starrail' }),
     ).toEqual({ status: 'auto_unsupported', gameCode: 'starrail' });
+  });
+
+  it('parses the saved-key states (#3067) and the keySource marker', () => {
+    expect(
+      parseGachaImportResponse({
+        status: 'ok',
+        state: 'saved_key_unavailable',
+        gameCode: 'starrail',
+      }),
+    ).toEqual({ status: 'saved_key_unavailable', gameCode: 'starrail' });
+    expect(parseGachaImportResponse({ status: 'ok', state: 'saved_key_unavailable' })).toBeNull();
+    expect(
+      parseGachaImportResponse({
+        status: 'ok',
+        gameCode: 'starrail',
+        importStatus: 'ok',
+        addedCount: 2,
+        fetchedCount: 7,
+        backfillComplete: true,
+        keySource: 'saved',
+      }),
+    ).toEqual({
+      status: 'imported',
+      gameCode: 'starrail',
+      importStatus: 'ok',
+      addedCount: 2,
+      fetchedCount: 7,
+      backfillComplete: true,
+      keySource: 'saved',
+    });
+    // An unknown keySource value is dropped, not trusted.
+    expect(
+      parseGachaImportResponse({
+        status: 'ok',
+        gameCode: 'starrail',
+        importStatus: 'ok',
+        addedCount: 0,
+        fetchedCount: 0,
+        backfillComplete: true,
+        keySource: 'cookie',
+      }),
+    ).toEqual({
+      status: 'imported',
+      gameCode: 'starrail',
+      importStatus: 'ok',
+      addedCount: 0,
+      fetchedCount: 0,
+      backfillComplete: true,
+    });
   });
 
   it('rejects malformed payloads', () => {
@@ -130,6 +198,44 @@ describe('fetchGachaImport', () => {
     expect(await fetchGachaImport(config, { ...input, gameCode: 'genshin' }, missing)).toEqual({
       status: 'member_not_found',
     });
+  });
+
+  it('declares savedKeyRerun only for starrail, and still reads a legacy API answer (#3067 cross-version)', async () => {
+    const seenBodies: string[] = [];
+    const legacy = vi.fn(async (_url: unknown, init?: { body?: unknown }) => {
+      seenBodies.push(String(init?.body ?? ''));
+      return jsonResponse(200, {
+        status: 'ok',
+        state: 'auto_unsupported',
+        gameCode: 'starrail',
+      });
+    }) as unknown as typeof fetch;
+    // New Bot against the OLD API: the old API ignores the
+    // declaration and answers auto_unsupported, which must
+    // keep parsing into the legacy guidance.
+    const starrail = await fetchGachaImport(config, { ...input, gameCode: 'starrail' }, legacy);
+    expect(starrail).toEqual({ status: 'auto_unsupported', gameCode: 'starrail' });
+    expect(JSON.parse(seenBodies[0]!)).toMatchObject({ savedKeyRerun: true });
+
+    const genshinLegacy = vi.fn(async (_url: unknown, init?: { body?: unknown }) => {
+      seenBodies.push(String(init?.body ?? ''));
+      return jsonResponse(200, {
+        status: 'ok',
+        gameCode: 'genshin',
+        importStatus: 'ok',
+        addedCount: 1,
+        fetchedCount: 1,
+        backfillComplete: true,
+      });
+    }) as unknown as typeof fetch;
+    const genshin = await fetchGachaImport(
+      config,
+      { ...input, gameCode: 'genshin' },
+      genshinLegacy,
+    );
+    expect(genshin.status).toBe('imported');
+    // Other titles keep the pre-#3067 body byte for byte.
+    expect(seenBodies[1]).toBe(JSON.stringify({ ...input, gameCode: 'genshin' }));
   });
 
   it('fails soft on network errors and invalid payloads', async () => {
@@ -188,5 +294,44 @@ describe('guidance messages', () => {
       .map((row) => row.toJSON())
       .flatMap((row) => row.components ?? []);
     expect(buttons[0]).toMatchObject({ style: 5, url: 'https://member.ivrm.jp/games/hsr' });
+  });
+
+  it('the summary embed renders the saved-key guidance and the condemned-key line (#3067)', () => {
+    const unavailable = buildGachaImportSummaryEmbed([
+      { status: 'saved_key_unavailable', gameCode: 'starrail' },
+    ]);
+    const embed = unavailable.embeds[0]!.toJSON();
+    expect(embed.description).toContain('保存したリンクがありません');
+    expect(embed.description).toContain('最初にポータルで跳躍履歴のリンクを貼ってください');
+    expect(embed.description).toContain('保存したリンクが有効な間は、ここから再実行できます');
+    // No internal state names leak into member-facing copy.
+    expect(embed.description).not.toContain('saved_key_unavailable');
+    const buttons = unavailable.components
+      .map((row) => row.toJSON())
+      .flatMap((row) => row.components ?? []);
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]).toMatchObject({ style: 5, url: 'https://member.ivrm.jp/games/hsr' });
+
+    const condemned = buildGachaImportSummaryEmbed([
+      {
+        status: 'imported',
+        gameCode: 'starrail',
+        importStatus: 'authkey_expired',
+        addedCount: 0,
+        fetchedCount: 0,
+        backfillComplete: false,
+        keySource: 'saved',
+      },
+    ]);
+    const condemnedEmbed = condemned.embeds[0]!.toJSON();
+    expect(condemnedEmbed.description).toContain('保存したリンクの期限が切れました');
+    expect(condemnedEmbed.description).toContain('新しいリンクをポータルで貼ってください');
+    const condemnedButtons = condemned.components
+      .map((row) => row.toJSON())
+      .flatMap((row) => row.components ?? []);
+    expect(condemnedButtons[0]).toMatchObject({
+      style: 5,
+      url: 'https://member.ivrm.jp/games/hsr',
+    });
   });
 });
