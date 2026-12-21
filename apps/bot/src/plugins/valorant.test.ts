@@ -786,13 +786,9 @@ describe('VALORANT ranking command (#1199)', () => {
     expect(metric?.choices?.map((choice) => choice.value)).toEqual([
       'valorant_kills',
       'valorant_winrate',
-      'valorant_deaths',
       'valorant_assists',
-      'valorant_top_agent_rate',
       'valorant_matches',
       'valorant_win_streak',
-      'valorant_headshot_rate',
-      'valorant_adr',
     ]);
     const period = sub!.options!.find((option) => option.name === 'period');
     expect(period?.choices?.map((choice) => Number(choice.value))).toEqual([30, 90, 365]);
@@ -824,8 +820,8 @@ describe('VALORANT ranking command (#1199)', () => {
           JSON.stringify({
             status: 'ok',
             game: 'valorant',
-            metric: { key: 'valorant_adr', label: '火力王（ADR）', days: 30 },
-            metrics: [{ key: 'valorant_adr', label: '火力王（ADR）', available: true }],
+            metric: { key: 'valorant_win_streak', label: '連勝数', days: 30 },
+            metrics: [{ key: 'valorant_win_streak', label: '連勝数', available: true }],
             populationSize: 3,
             rankedCount: 3,
             entries: [
@@ -833,7 +829,7 @@ describe('VALORANT ranking command (#1199)', () => {
                 rank: 1,
                 memberName: 'プレイヤー01',
                 value: 125,
-                displayValue: '125.0',
+                displayValue: '125',
                 detail: null,
                 details: [],
                 isSelf: false,
@@ -843,7 +839,7 @@ describe('VALORANT ranking command (#1199)', () => {
               rank: 1,
               memberName: 'プレイヤー01',
               value: 125,
-              displayValue: '125.0',
+              displayValue: '125',
               detail: null,
               details: [],
               isSelf: true,
@@ -855,7 +851,7 @@ describe('VALORANT ranking command (#1199)', () => {
     vi.stubGlobal('fetch', fetchMock);
     try {
       const { deferReply, editReply, reply } = await executeRanking({
-        metric: 'valorant_adr',
+        metric: 'valorant_win_streak',
         period: 30,
       });
       expect(reply).not.toHaveBeenCalled();
@@ -863,7 +859,7 @@ describe('VALORANT ranking command (#1199)', () => {
       expect(deferReply).toHaveBeenCalledWith();
       expect(editReply).toHaveBeenCalledOnce();
       const payload = editReply.mock.calls[0]![0];
-      expect(payload.embeds[0].data.title).toBe('VALORANT ランキング — 火力王（ADR）');
+      expect(payload.embeds[0].data.title).toBe('VALORANT ランキング — 連勝数');
       const [url, init] = fetchMock.mock.calls[0]! as unknown as [
         string,
         { body: string; headers: Record<string, string> },
@@ -872,7 +868,7 @@ describe('VALORANT ranking command (#1199)', () => {
       expect(JSON.parse(init.body)).toEqual({
         discordUserId: 'owner',
         guildId: 'guild',
-        metric: 'valorant_adr',
+        metric: 'valorant_win_streak',
         days: 30,
       });
       expect(init.headers['X-IVRM-Signature']).toBeTypeOf('string');

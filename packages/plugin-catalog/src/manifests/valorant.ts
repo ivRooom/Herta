@@ -402,13 +402,9 @@ export const valorantManifest: PluginManifest = {
               choices: [
                 { name: 'キル数', value: 'valorant_kills' },
                 { name: '勝率', value: 'valorant_winrate' },
-                { name: '一番槍（デス数）', value: 'valorant_deaths' },
-                { name: '影の立役者（アシスト数）', value: 'valorant_assists' },
-                { name: '一途（エージェント使用率）', value: 'valorant_top_agent_rate' },
-                { name: '鉄人（マッチ数）', value: 'valorant_matches' },
-                { name: '連勝街道', value: 'valorant_win_streak' },
-                { name: 'ヘッドハンター（HS率）', value: 'valorant_headshot_rate' },
-                { name: '火力王（ADR）', value: 'valorant_adr' },
+                { name: 'アシスト数', value: 'valorant_assists' },
+                { name: 'マッチ数', value: 'valorant_matches' },
+                { name: '連勝数', value: 'valorant_win_streak' },
               ],
             },
             {

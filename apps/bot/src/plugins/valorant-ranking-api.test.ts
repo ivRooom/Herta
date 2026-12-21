@@ -88,13 +88,13 @@ describe('buildValorantRankingApiRequest', () => {
   it('includes metric and days only when given', () => {
     const request = buildValorantRankingApiRequest(
       config,
-      { discordUserId: 'user-1', guildId: 'guild-1', metric: 'valorant_adr', days: 30 },
+      { discordUserId: 'user-1', guildId: 'guild-1', metric: 'valorant_win_streak', days: 30 },
       { timestamp: '1700000000000', eventId: 'vr-fixed' },
     );
     expect(JSON.parse(request.init.body)).toEqual({
       discordUserId: 'user-1',
       guildId: 'guild-1',
-      metric: 'valorant_adr',
+      metric: 'valorant_win_streak',
       days: 30,
     });
   });
