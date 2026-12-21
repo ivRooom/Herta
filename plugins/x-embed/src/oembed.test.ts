@@ -17,6 +17,7 @@ const ALL_PROVIDERS: XEmbedProvidersConfig = {
   github: true,
   steam: true,
   nicovideo: true,
+  booth: true,
 };
 
 describe('parseOEmbedUrl / YouTube', () => {
