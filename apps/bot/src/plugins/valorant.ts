@@ -66,6 +66,7 @@ import {
   buildValorantStoreBundleListEmbeds,
   buildValorantStoreDailyComponents,
   buildValorantStoreDailyEmbeds,
+  buildValorantStorePortalComponents,
   buildValorantWalletEmbed,
   fetchValorantStoreToday,
   parseValorantStoreButton,
@@ -318,11 +319,18 @@ async function handleStoreView(
       components: buildValorantStoreDailyComponents(view, interaction.user.id),
     });
   } else if (kind === 'nightmarket') {
-    await interaction.editReply({ embeds: buildValorantNightMarketEmbeds(view) });
+    await interaction.editReply({
+      embeds: buildValorantNightMarketEmbeds(view),
+      // #1200: ポータルへの導線を daily と揃える
+      components: buildValorantStorePortalComponents(),
+    });
   } else if (!view.wallet) {
     await interaction.editReply('残高を取得できませんでした。時間をおいてもう一度お試しください。');
   } else {
-    await interaction.editReply({ embeds: [buildValorantWalletEmbed(view)] });
+    await interaction.editReply({
+      embeds: [buildValorantWalletEmbed(view)],
+      components: buildValorantStorePortalComponents(),
+    });
   }
 }
 
