@@ -310,6 +310,19 @@ describe('fetchTweet', () => {
     );
   });
 
+  it('FxのHTTPエラーでは応答本文をキャンセルしてからVxへフォールバックする', async () => {
+    const cancel = vi.fn(async () => {});
+    const fetchFn = vi.fn<FetchLike>(async (url: string) => {
+      if (url.includes('fxtwitter')) {
+        return { ok: false, status: 404, body: { cancel }, json: async () => ({ code: 404 }) };
+      }
+      return { ok: true, status: 200, json: async () => vxPhotoPayload };
+    });
+    const tweet = await fetchTweet(ref, { fetchFn });
+    expect(tweet?.source).toBe('vxtwitter');
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
   it('両方失敗したら null (例外を投げない)', async () => {
     const fetchFn = vi.fn<FetchLike>(async () => {
       throw new Error('network down');

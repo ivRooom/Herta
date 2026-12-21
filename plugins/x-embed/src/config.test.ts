@@ -19,18 +19,32 @@ describe('X Embed config', () => {
       youtube: true,
       spotify: true,
       tiktok: true,
+      github: true,
+      steam: true,
+      nicovideo: true,
     });
     expect(normalizeXEmbedConfig({ providers: { spotify: false } }).providers).toEqual({
       youtube: true,
       spotify: false,
       tiktok: true,
+      github: true,
+      steam: true,
+      nicovideo: true,
     });
     expect(normalizeXEmbedConfig({ providers: 'invalid' }).providers).toEqual({
       youtube: true,
       spotify: true,
       tiktok: true,
+      github: true,
+      steam: true,
+      nicovideo: true,
     });
     expect(normalizeXEmbedConfig({ providers: { youtube: 'yes' } }).providers.youtube).toBe(true);
+    expect(normalizeXEmbedConfig({ providers: { github: false } }).providers.github).toBe(false);
+    expect(normalizeXEmbedConfig({ providers: { steam: 'no' } }).providers.steam).toBe(true);
+    expect(normalizeXEmbedConfig({ providers: { nicovideo: false } }).providers.nicovideo).toBe(
+      false,
+    );
   });
 
   it('最大展開数を1〜3へ丸める', () => {
