@@ -1,0 +1,33 @@
+{
+  "dependencies": {
+    "kuromoji": "^0.1.2"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vitest": "^3.2.7"
+  },
+  "exports": {
+    ".": {
+      "default": "./dist/index.js",
+      "types": "./src/index.ts"
+    },
+    "./core": {
+      "default": "./dist/detect.js",
+      "types": "./src/detect.ts"
+    }
+  },
+  "main": "./dist/index.js",
+  "name": "@herta/plugin-senryu-detection",
+  "private": true,
+  "scripts": {
+    "build": "tsc",
+    "clean": "rm -rf dist",
+    "lint": "echo 'no lint configured'",
+    "test": "vitest run --passWithNoTests",
+    "test:unit": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "type": "module",
+  "types": "./src/index.ts",
+  "version": "0.1.0"
+}
