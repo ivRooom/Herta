@@ -902,3 +902,295 @@ describe('VALORANT ranking command (#1199)', () => {
     }
   });
 });
+
+describe('VALORANT mobile login (#1203)', () => {
+  const ENV_KEYS = ['IVRM_WEB_API_BASE_URL', 'HERTA_TROLL_BOT_SECRET'] as const;
+  const PNG_BASE64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const QR_URL = 'https://qrlogin.riotgames.com/riotmobile?cluster=uw2&suuid=abc';
+
+  function enableMobileLoginApi() {
+    process.env['IVRM_WEB_API_BASE_URL'] = 'https://api.example.test';
+    process.env['HERTA_TROLL_BOT_SECRET'] = 'test-secret';
+  }
+
+  function clearEnv() {
+    for (const key of ENV_KEYS) delete process.env[key];
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    clearEnv();
+  });
+
+  function json(body: unknown, status = 200): Response {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
+  /** start → qr → status (terminal を即返す) の Bot API を URL で振り分ける */
+  function stubMobileLoginFetch(options: { startStatus?: number; state?: string } = {}) {
+    const fetchMock = vi.fn(async (url: unknown) => {
+      const path = String(url);
+      if (path.endsWith('/mobile-login/start')) {
+        if (options.startStatus === 404) {
+          return json({ status: 'error', code: 'valorant_store_mobile_login_disabled' }, 404);
+        }
+        return json({
+          status: 'ok',
+          sessionId: 'session-1',
+          qrUrl: QR_URL,
+          expiresAt: '2027-01-01T00:05:00.000Z',
+        });
+      }
+      if (path.endsWith('/mobile-login/qr')) {
+        return json({ status: 'ok', qrPngBase64: PNG_BASE64 });
+      }
+      if (path.endsWith('/mobile-login/status')) {
+        const state = options.state ?? 'completed';
+        return json({
+          status: 'ok',
+          loginStatus: state,
+          failureReason: state === 'failed' ? 'exchange_failed' : null,
+          riotIdName: state === 'completed' ? 'Player' : null,
+          riotIdTag: state === 'completed' ? 'JP1' : null,
+          expiresAt: '2027-01-01T00:05:00.000Z',
+        });
+      }
+      if (path.endsWith('/mobile-login/cancel')) return json({ status: 'ok' });
+      throw new Error(`unexpected url: ${path}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  function commandInteraction(subcommand: string) {
+    const reply = vi.fn().mockResolvedValue({});
+    const deferReply = vi.fn().mockResolvedValue({});
+    const editReply = vi.fn().mockResolvedValue({});
+    const interaction = {
+      guildId: 'guild',
+      channelId: 'channel',
+      user: { id: 'owner' },
+      appPermissions: null,
+      options: {
+        getSubcommand: () => subcommand,
+        getString: () => null,
+        getBoolean: () => null,
+        getUser: () => null,
+        getMember: () => null,
+      },
+      deferred: false,
+      replied: false,
+      deferReply,
+      reply,
+      editReply,
+      followUp: vi.fn().mockResolvedValue({}),
+      client: undefined,
+    };
+    const context = {
+      config: { enabled: true },
+      prisma: {},
+      logger: { error: vi.fn(), warn: vi.fn() },
+    } as unknown as Parameters<NonNullable<typeof valorantPlugin.provideCommands>>[0];
+    return { interaction, context, reply, deferReply, editReply };
+  }
+
+  async function executeCommand(subcommand: string) {
+    const fixture = commandInteraction(subcommand);
+    const commands = await valorantPlugin.provideCommands!(fixture.context);
+    await commands[0]!.execute(fixture.interaction as unknown as ChatInputCommandInteraction);
+    return fixture;
+  }
+
+  async function dispatchMobileButton(customId: string, userId: string) {
+    const reply = vi.fn().mockResolvedValue({});
+    const deferReply = vi.fn().mockResolvedValue({});
+    const editReply = vi.fn().mockResolvedValue({});
+    const update = vi.fn().mockResolvedValue({});
+    const interaction = {
+      customId,
+      guildId: 'guild',
+      channelId: 'channel',
+      user: { id: userId },
+      isButton: () => true,
+      isStringSelectMenu: () => false,
+      isUserSelectMenu: () => false,
+      isChannelSelectMenu: () => false,
+      deferReply,
+      reply,
+      editReply,
+      update,
+    };
+    const context = {
+      config: { enabled: true },
+      prisma: {},
+      logger: { error: vi.fn(), warn: vi.fn() },
+    };
+    const events = valorantPlugin.provideEvents?.(context as never) ?? [];
+    const entry = events.find((event) => event.event === 'interactionCreate')!;
+    await entry.handler(context as never, interaction as never);
+    return { reply, deferReply, editReply, update };
+  }
+
+  it('registers the login subcommand in the manifest', () => {
+    const login = valorantManifest.commands[0]!.subcommands!.find(({ name }) => name === 'login');
+    expect(login).toBeDefined();
+    expect(login?.options ?? []).toHaveLength(0);
+  });
+
+  it('keeps the link message unchanged without an owner id', () => {
+    const message = buildValorantStoreLinkMessage();
+    const buttons = message.components[0]!.components;
+    expect(buttons).toHaveLength(1);
+    const fieldText = (message.embeds[0]!.data.fields ?? []).map((field) => field.name).join('\n');
+    expect(fieldText).not.toContain('Riotモバイル');
+  });
+
+  it('adds the mobile login field and start button when an owner id is given', () => {
+    const message = buildValorantStoreLinkMessage('owner');
+    const fieldText = (message.embeds[0]!.data.fields ?? [])
+      .map((field) => `${field.name}\n${field.value}`)
+      .join('\n');
+    expect(fieldText).toContain('Riotモバイルでログイン');
+    expect(fieldText).toContain('Riot Mobile');
+    const buttons = message.components[0]!.components.map(
+      (button) =>
+        (button.data as { custom_id?: string; url?: string }).custom_id ??
+        (button.data as { url?: string }).url,
+    );
+    expect(buttons).toEqual([
+      VALORANT_STORE_PORTAL_URL,
+      'herta:valorant:mobile-login:v1:start:owner',
+    ]);
+  });
+
+  it('fails soft without calling the API while the Bot API env is unset', async () => {
+    clearEnv();
+    const { reply, deferReply } = await executeCommand('login');
+    expect(deferReply).not.toHaveBeenCalled();
+    expect(reply).toHaveBeenCalledOnce();
+    const payload = reply.mock.calls[0]![0];
+    expect(payload.flags).toBe(MessageFlags.Ephemeral);
+    expect(payload.content).toContain('利用できません');
+  });
+
+  it('runs the login flow to completion with the QR attached', async () => {
+    enableMobileLoginApi();
+    const fetchMock = stubMobileLoginFetch();
+    const { deferReply, editReply, reply } = await executeCommand('login');
+    expect(reply).not.toHaveBeenCalled();
+    expect(deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+    expect(editReply).toHaveBeenCalledTimes(2);
+    const pending = editReply.mock.calls[0]![0];
+    expect(pending.embeds[0].data.title).toBe('Riotモバイルでログイン');
+    expect(pending.embeds[0].data.description).toContain('Riot Client へのサインイン');
+    expect(pending.files).toHaveLength(1);
+    const pendingButtons = (pending.components ?? []).flatMap(
+      (row: { components: Array<{ data: { custom_id?: string; url?: string } }> }) =>
+        row.components.map((button) => button.data.custom_id ?? button.data.url),
+    );
+    expect(pendingButtons).toEqual([
+      QR_URL,
+      'herta:valorant:mobile-login:v1:cancel:owner:session-1',
+    ]);
+    const completed = editReply.mock.calls[1]![0];
+    expect(completed.embeds[0].data.title).toBe('連携が完了しました');
+    expect(completed.embeds[0].data.description).toContain('Player#JP1');
+    expect(completed.attachments).toEqual([]);
+    const urls = (fetchMock.mock.calls as unknown as Array<[string]>).map(([url]) => url);
+    expect(urls).toEqual([
+      'https://api.example.test/valorant/bot/store/mobile-login/start',
+      'https://api.example.test/valorant/bot/store/mobile-login/qr',
+      'https://api.example.test/valorant/bot/store/mobile-login/status',
+    ]);
+  });
+
+  it('guides to a fresh start when the session expires', async () => {
+    enableMobileLoginApi();
+    stubMobileLoginFetch({ state: 'expired' });
+    const { editReply } = await executeCommand('login');
+    const last = editReply.mock.calls[editReply.mock.calls.length - 1]![0];
+    expect(last.embeds[0].data.title).toBe('有効期限が切れました');
+    expect(last.attachments).toEqual([]);
+  });
+
+  it('shows the member-facing failure reason without internal codes', async () => {
+    enableMobileLoginApi();
+    stubMobileLoginFetch({ state: 'failed' });
+    const { editReply } = await executeCommand('login');
+    const last = editReply.mock.calls[editReply.mock.calls.length - 1]![0];
+    expect(last.embeds[0].data.title).toBe('連携できませんでした');
+    expect(last.embeds[0].data.description).toContain('承認は確認できましたが');
+    expect(last.embeds[0].data.description).not.toContain('exchange_failed');
+  });
+
+  it('answers that mobile login is unavailable while the flag is off', async () => {
+    enableMobileLoginApi();
+    stubMobileLoginFetch({ startStatus: 404 });
+    const { editReply } = await executeCommand('login');
+    expect(editReply).toHaveBeenCalledOnce();
+    const payload = editReply.mock.calls[0]![0];
+    expect(payload.content).toContain('モバイルログインは現在利用できません');
+  });
+
+  it('starts the same flow from the link-message button', async () => {
+    enableMobileLoginApi();
+    stubMobileLoginFetch();
+    const { deferReply, editReply } = await dispatchMobileButton(
+      'herta:valorant:mobile-login:v1:start:owner',
+      'owner',
+    );
+    expect(deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+    expect(editReply).toHaveBeenCalledTimes(2);
+    const completed = editReply.mock.calls[1]![0];
+    expect(completed.embeds[0].data.title).toBe('連携が完了しました');
+  });
+
+  it('refuses the start button for other users without calling the API', async () => {
+    enableMobileLoginApi();
+    const fetchMock = stubMobileLoginFetch();
+    const { reply, deferReply } = await dispatchMobileButton(
+      'herta:valorant:mobile-login:v1:start:owner',
+      'someone-else',
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(deferReply).not.toHaveBeenCalled();
+    expect(reply).toHaveBeenCalledOnce();
+    const payload = reply.mock.calls[0]![0];
+    expect(payload.flags).toBe(MessageFlags.Ephemeral);
+    expect(payload.content).toContain('本人だけが使えます');
+  });
+
+  it('cancels through the API and closes the message for the owner', async () => {
+    enableMobileLoginApi();
+    const fetchMock = stubMobileLoginFetch();
+    const { update, reply } = await dispatchMobileButton(
+      'herta:valorant:mobile-login:v1:cancel:owner:session-1',
+      'owner',
+    );
+    expect(reply).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledOnce();
+    const payload = update.mock.calls[0]![0];
+    expect(payload.embeds[0].data.title).toBe('キャンセルしました');
+    expect(payload.components).toEqual([]);
+    expect(payload.attachments).toEqual([]);
+    const urls = (fetchMock.mock.calls as unknown as Array<[string]>).map(([url]) => url);
+    expect(urls).toEqual(['https://api.example.test/valorant/bot/store/mobile-login/cancel']);
+  });
+
+  it('refuses the cancel button for other users', async () => {
+    enableMobileLoginApi();
+    const fetchMock = stubMobileLoginFetch();
+    const { reply, update } = await dispatchMobileButton(
+      'herta:valorant:mobile-login:v1:cancel:owner:session-1',
+      'someone-else',
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+    expect(reply).toHaveBeenCalledOnce();
+    expect(reply.mock.calls[0]![0].content).toContain('本人だけが使えます');
+  });
+});
