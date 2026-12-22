@@ -14,6 +14,7 @@ import {
   escapeMarkdown,
   type ChatInputCommandInteraction,
   type ButtonInteraction,
+  type InteractionEditReplyOptions,
   type ChannelSelectMenuInteraction,
   type StringSelectMenuInteraction,
   type UserSelectMenuInteraction,
@@ -73,6 +74,23 @@ import {
   VALORANT_STORE_BUTTON_PREFIX,
 } from './valorant-store-api.js';
 import { buildValorantRankingEmbeds, fetchValorantRanking } from './valorant-ranking-api.js';
+import {
+  buildValorantMobileLoginApprovedEmbed,
+  buildValorantMobileLoginCancelledEmbed,
+  buildValorantMobileLoginCompletedEmbed,
+  buildValorantMobileLoginExpiredEmbed,
+  buildValorantMobileLoginFailedEmbed,
+  buildValorantMobileLoginPendingMessage,
+  buildValorantMobileLoginPortalComponents,
+  buildValorantMobileLoginStartButton,
+  cancelValorantMobileLogin,
+  fetchValorantMobileLoginQr,
+  parseValorantMobileLoginButton,
+  pollValorantMobileLoginSession,
+  startValorantMobileLogin,
+  VALORANT_MOBILE_LOGIN_BUTTON_PREFIX,
+  type ValorantMobileLoginApiConfig,
+} from './valorant-mobile-login-api.js';
 import {
   drawValorantTrolls,
   formatValorantTrollCardText,
@@ -227,8 +245,13 @@ export const VALORANT_STORE_PORTAL_URL = 'https://member.ivrm.jp/games/valorant'
  * fail-closed するため、Bot 側に専用の Guild 設定は持たない。
  * 連携方法は Embed のフィールドとボタンで対応させる構成にし、将来の方法追加
  * (例: モバイル) はフィールド＋ボタンの追加で済むようにしてある。
+ *
+ * mobileLoginOwnerId を渡した場合は「Riotモバイルでログイン」(#1203、
+ * S10-26 のモバイル経路) のフィールドと開始ボタンを追加する。ボタンは
+ * 所有者チェック付きの customId で、押した本人のセッションとして
+ * 開始する。引数なしの形は従来どおり (テスト・互換用)。
  */
-export function buildValorantStoreLinkMessage() {
+export function buildValorantStoreLinkMessage(mobileLoginOwnerId?: string) {
   const embed = new EmbedBuilder()
     .setTitle('Riotアカウントにログイン')
     .setColor(0xff4655)
@@ -246,17 +269,26 @@ export function buildValorantStoreLinkMessage() {
         value: 'ポータルの連携ページ内の案内に沿って、Cookie を貼り付けて連携できます。',
       },
     );
-  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+  const buttons = [
     new ButtonBuilder()
       .setLabel('拡張機能でログイン')
       .setStyle(ButtonStyle.Link)
       .setURL(VALORANT_STORE_PORTAL_URL),
-  );
+  ];
+  if (mobileLoginOwnerId) {
+    embed.addFields({
+      name: 'Riotモバイルでログイン（スマホのみでも可）',
+      value:
+        'PCや拡張機能が無くても、スマホの Riot Mobile アプリの承認だけで連携できます。下のボタンから開始してください。',
+    });
+    buttons.push(buildValorantMobileLoginStartButton(mobileLoginOwnerId));
+  }
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(buttons);
   return { embeds: [embed], components: [row] };
 }
 
 async function handleStoreLink(interaction: ChatInputCommandInteraction): Promise<void> {
-  const message = buildValorantStoreLinkMessage();
+  const message = buildValorantStoreLinkMessage(interaction.user.id);
   if (interaction.replied || interaction.deferred) {
     await interaction.followUp({ ...message, flags: MessageFlags.Ephemeral });
     return;
@@ -289,12 +321,12 @@ async function handleStoreView(
     guildId: interaction.guildId!,
   });
   if (result.status === 'not_linked' || result.status === 'member_not_found') {
-    const message = buildValorantStoreLinkMessage();
+    const message = buildValorantStoreLinkMessage(interaction.user.id);
     await interaction.editReply({ embeds: message.embeds, components: message.components });
     return;
   }
   if (result.status === 'auth_expired') {
-    const message = buildValorantStoreLinkMessage();
+    const message = buildValorantStoreLinkMessage(interaction.user.id);
     await interaction.editReply({
       content: 'Riotアカウント連携の有効期限が切れています。下の案内から再度連携してください。',
       embeds: message.embeds,
@@ -413,12 +445,12 @@ async function handleValorantStoreButton(interaction: ButtonInteraction): Promis
     guildId: interaction.guildId!,
   });
   if (result.status === 'not_linked' || result.status === 'member_not_found') {
-    const message = buildValorantStoreLinkMessage();
+    const message = buildValorantStoreLinkMessage(interaction.user.id);
     await interaction.editReply({ embeds: message.embeds, components: message.components });
     return;
   }
   if (result.status === 'auth_expired') {
-    const message = buildValorantStoreLinkMessage();
+    const message = buildValorantStoreLinkMessage(interaction.user.id);
     await interaction.editReply({
       content: 'Riotアカウント連携の有効期限が切れています。下の案内から再度連携してください。',
       embeds: message.embeds,
@@ -441,6 +473,228 @@ async function handleValorantStoreButton(interaction: ButtonInteraction): Promis
       ? buildValorantStoreAccessoryEmbeds(result.view)
       : buildValorantStoreBundleListEmbeds(result.view);
   await interaction.editReply({ embeds });
+}
+
+/* ------------------------------------------------------------------ */
+/* S10-26 (#1203): Riotモバイルでログイン                              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 進行中のモバイルログインセッション。キャンセルボタン側から
+ * ポーリングを止められるよう、セッション ID ごとに共有の停止
+ * フラグを持つ。Bot プロセスのメモリ内だけの状態で、正本は
+ * API 側の保留レコード (プロセスが再起動してもセッション自体は
+ * API 側で期限切れまで進み、ポーリングだけが止まる)。
+ */
+const activeValorantMobileLoginSessions = new Map<string, { cancelled: boolean }>();
+
+/** モバイルログインのフローが editReply へ渡す表示一式 */
+interface ValorantMobileLoginFlowMessage {
+  content?: string;
+  embeds?: EmbedBuilder[];
+  components?: ActionRowBuilder<ButtonBuilder>[];
+  files?: AttachmentBuilder[];
+  attachments?: InteractionEditReplyOptions['attachments'];
+}
+
+type ValorantMobileLoginEditReply = (message: ValorantMobileLoginFlowMessage) => Promise<void>;
+
+/**
+ * モバイルログインの共通フロー (#1203)。Bot API で保留
+ * セッションを開始し、QR (取れなければリンクのみ) を ephemeral
+ * メッセージに表示して、状態をポーリングしながら進捗を編集で
+ * 伝える。開始点は `/valorant login` コマンドと連携案内の
+ * 「Riotモバイルでログイン」ボタンの2つで、どちらもこの形に
+ * 集約する。フラグ OFF は API の 404 に合わせて
+ * 「現在利用できません」の fail-soft 案内に倒す。
+ */
+async function runValorantMobileLoginFlow(
+  config: ValorantMobileLoginApiConfig,
+  input: { discordUserId: string; guildId: string },
+  editReply: ValorantMobileLoginEditReply,
+): Promise<void> {
+  const started = await startValorantMobileLogin(config, input);
+  if (started.status === 'disabled') {
+    await editReply({ content: 'モバイルログインは現在利用できません。' });
+    return;
+  }
+  if (started.status === 'member_not_found') {
+    await editReply({
+      content:
+        'ポータルのメンバー登録が見つかりませんでした。先にポータルへログインしてからお試しください。\nポータル: https://member.ivrm.jp/games/valorant',
+    });
+    return;
+  }
+  if (started.status !== 'ok') {
+    await editReply({
+      content: 'モバイルログインを開始できませんでした。時間をおいてもう一度お試しください。',
+    });
+    return;
+  }
+  const session = started.session;
+  const sessionInput = { ...input, sessionId: session.sessionId };
+  const qr = await fetchValorantMobileLoginQr(config, sessionInput);
+  const pending = buildValorantMobileLoginPendingMessage({
+    session,
+    qrPng: qr.status === 'ok' ? qr.png : null,
+    ownerId: input.discordUserId,
+  });
+  const cancelState = { cancelled: false };
+  activeValorantMobileLoginSessions.set(session.sessionId, cancelState);
+  try {
+    await editReply({
+      embeds: pending.embeds,
+      components: pending.components,
+      files: pending.files,
+    });
+    const outcome = await pollValorantMobileLoginSession(config, sessionInput, {
+      shouldStop: () => cancelState.cancelled,
+      onProgress: async (status) => {
+        // 承認検知のときだけ表示を進める (QR はそのまま残す)
+        if (status.state === 'approved') {
+          await editReply({
+            embeds: [buildValorantMobileLoginApprovedEmbed()],
+            components: pending.components,
+          });
+        }
+      },
+    });
+    // キャンセルボタン側が表示を締めているため、ここでは触らない
+    if (outcome.status === 'stopped') return;
+    if (outcome.status === 'disabled') {
+      await editReply({
+        content: 'モバイルログインは現在利用できません。',
+        embeds: [],
+        components: [],
+        attachments: [],
+      });
+      return;
+    }
+    if (outcome.status === 'not_found') {
+      await editReply({
+        content: 'セッションが終了しました。もう一度 /valorant login から開始してください。',
+        embeds: [],
+        components: [],
+        attachments: [],
+      });
+      return;
+    }
+    if (outcome.status !== 'ok') {
+      await editReply({
+        content:
+          '連携の状態を確認できませんでした。連携されたかどうかはポータルで確認してください。',
+        embeds: [],
+        components: [],
+        attachments: [],
+      });
+      return;
+    }
+    const final = outcome.session;
+    if (final.state === 'completed') {
+      await editReply({
+        embeds: [buildValorantMobileLoginCompletedEmbed(final)],
+        components: buildValorantMobileLoginPortalComponents(),
+        attachments: [],
+      });
+    } else if (final.state === 'expired') {
+      await editReply({
+        embeds: [buildValorantMobileLoginExpiredEmbed()],
+        components: [],
+        attachments: [],
+      });
+    } else if (final.state === 'failed') {
+      await editReply({
+        embeds: [buildValorantMobileLoginFailedEmbed(final.failureReason)],
+        components: buildValorantMobileLoginPortalComponents(),
+        attachments: [],
+      });
+    } else {
+      // ポーリング上限まで承認待ちが続いた場合 (通常は API 側が
+      // expired を返すため到達しない想定の安全弁)
+      await editReply({
+        content:
+          '承認の確認がタイムアウトしました。連携されたかどうかはポータルで確認してください。',
+        embeds: [],
+        components: [],
+        attachments: [],
+      });
+    }
+  } finally {
+    activeValorantMobileLoginSessions.delete(session.sessionId);
+  }
+}
+
+/** `/valorant login`: モバイルログインを開始する (#1203) */
+async function handleValorantMobileLogin(interaction: ChatInputCommandInteraction): Promise<void> {
+  const config = resolveValorantTrollApiConfig(process.env);
+  if (!config) {
+    await replyEphemeral(
+      interaction,
+      'モバイルログインは現在利用できません。時間をおいてもう一度お試しください。',
+    );
+    return;
+  }
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  await runValorantMobileLoginFlow(
+    config,
+    { discordUserId: interaction.user.id, guildId: interaction.guildId! },
+    async (message) => {
+      await interaction.editReply(message);
+    },
+  );
+}
+
+/**
+ * モバイルログインのボタン (#1203)。開始ボタンは連携案内
+ * (#1152 のメッセージ) から新しい ephemeral でフローを開始し、
+ * キャンセルボタンは進行中メッセージ側でポーリングを止めて
+ * API へキャンセルを伝え、そのメッセージ自体を締める。
+ * どちらも customId の所有者本人だけが使える。
+ */
+async function handleValorantMobileLoginButton(interaction: ButtonInteraction): Promise<void> {
+  const parsed = parseValorantMobileLoginButton(interaction.customId);
+  if (!parsed) return;
+  if (interaction.user.id !== parsed.ownerId) {
+    await interaction.reply({
+      content:
+        'このボタンは、表示した本人だけが使えます。自分の連携は /valorant login から開始できます。',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  const config = resolveValorantTrollApiConfig(process.env);
+  if (parsed.action === 'cancel' && parsed.sessionId) {
+    const state = activeValorantMobileLoginSessions.get(parsed.sessionId);
+    if (state) state.cancelled = true;
+    if (config) {
+      await cancelValorantMobileLogin(config, {
+        discordUserId: interaction.user.id,
+        guildId: interaction.guildId!,
+        sessionId: parsed.sessionId,
+      });
+    }
+    await interaction.update({
+      embeds: [buildValorantMobileLoginCancelledEmbed()],
+      components: [],
+      attachments: [],
+    });
+    return;
+  }
+  if (!config) {
+    await interaction.reply({
+      content: 'モバイルログインは現在利用できません。時間をおいてもう一度お試しください。',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  await runValorantMobileLoginFlow(
+    config,
+    { discordUserId: interaction.user.id, guildId: interaction.guildId! },
+    async (message) => {
+      await interaction.editReply(message);
+    },
+  );
 }
 
 export function buildValorantSessionMessage(
@@ -2995,6 +3249,8 @@ export const valorantPlugin = definePlugin<ValorantPluginConfig, unknown, Prisma
             await handleMyId(interaction, context.prisma);
           } else if (subcommand === 'store') {
             await handleStoreLink(interaction);
+          } else if (subcommand === 'login') {
+            await handleValorantMobileLogin(interaction);
           } else if (subcommand === 'daily') {
             await handleStoreView(interaction, 'daily');
           } else if (subcommand === 'nightmarket') {
@@ -3024,6 +3280,13 @@ export const valorantPlugin = definePlugin<ValorantPluginConfig, unknown, Prisma
         event: 'interactionCreate',
         async handler(_context, ...args) {
           const candidate = args[0] as ValorantManagedInteraction | undefined;
+          // モバイルログインのボタン (#1203) は専用プレフィックスで先に捌く
+          if (candidate?.customId?.startsWith(VALORANT_MOBILE_LOGIN_BUTTON_PREFIX)) {
+            if (candidate.isButton()) {
+              await handleValorantMobileLoginButton(candidate as ButtonInteraction);
+            }
+            return;
+          }
           // ストア表示のボタン (#1159) はピック用セッションとは
           // 別プレフィックスで先に捌く
           if (candidate?.customId?.startsWith(VALORANT_STORE_BUTTON_PREFIX)) {
