@@ -84,6 +84,7 @@ import {
   startVoiceSession,
   type CommunityActivityMetric,
 } from './activity/community-activity.js';
+import { idleGameSessionAction, shouldSeedGameSession } from './activity/game-presence.js';
 import {
   COMMUNITY_MEMBERSHIP_SYNC_INTERVAL_MS,
   recordCommunityGuildMemberJoined,
@@ -474,7 +475,10 @@ export class HertaBot {
               ) {
                 await startPresenceSession(this.prisma, guildId, presence.userId);
               }
-              if (shouldCountGamePresence(activityRules, { roleIds })) {
+              if (
+                shouldCountGamePresence(activityRules, { roleIds }) &&
+                shouldSeedGameSession(presence.status)
+              ) {
                 const game = primaryGameActivity(presence, activityRules);
                 if (game)
                   await startGameSession(
@@ -1042,7 +1046,17 @@ export class HertaBot {
             activityRules.excludedGameActivityNames,
             activityRules.excludedGameApplicationIds,
           );
-          if (discardedExcludedSession) {
+          // 離席中（idle）の区間はプレイ時間に数えない (#1223)。idle へ
+          // 移った瞬間にセッションを締めて idle 開始までだけを加算し、
+          // idle 中はゲームが変わっても開始しない。復帰時はセッションが
+          // 締められているため、下の従来処理（同一性比較＋ensure/start）
+          // が復帰時点のゲームで新しいセッションを張る。在席側の
+          // online_seconds は対象外で、presenceStatus() は変えない。
+          const idleAction = idleGameSessionAction(oldPresence?.status, newPresence?.status);
+          if (idleAction !== 'process') {
+            if (idleAction === 'finish-and-suppress' && previousGame && !discardedExcludedSession)
+              await finishGameSession(this.prisma, guildId, userId);
+          } else if (discardedExcludedSession) {
             if (currentGame)
               await startGameSession(
                 this.prisma,
