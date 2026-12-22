@@ -22,6 +22,19 @@ import {
  * だけで、API 側もその ID の連携しか引けない。他人の履歴は
  * このモジュールからも取り込めない。
  *
+ * スタレの保存キー再実行 (ivrm-web #3067、S-A3): スタレの
+ * リクエストには `savedKeyRerun: true` を宣言として添える。
+ * ポータルで検証・保存された authkey (#3065) が有効な間は
+ * API が保存キーで取り込み、結果は通常の imported 形に
+ * `keySource: "saved"` が付いて返る。保存キーが無い／期限
+ * 切れのときは専用状態 `saved_key_unavailable` が返る。
+ * 宣言はキーでも URL でもなく、能力の表明だけ: 旧 API は
+ * このフィールドを無視して従来の auto_unsupported を返し、
+ * 新 API も宣言の無い旧 Bot には新状態を返さない (旧 Bot は
+ * 従来表示に落ちる)。有効化は API 側のフラグ
+ * (HOYOLAB_GACHA_AUTHKEY_STORE_ENABLED) が正本で、この
+ * モジュール側に新規フラグ・env は持たない。
+ *
  * 失敗はすべて fail-soft: HTTP エラー・タイムアウト・応答不正は
  * unavailable として返し、呼び出し側は案内文を出す。例外は投げない。
  */
@@ -72,7 +85,17 @@ export interface GachaImportApiRequest {
  */
 export function buildGachaImportApiRequest(
   config: GachaImportApiConfig,
-  fields: { discordUserId: string; guildId: string; gameCode: GachaImportGameCode },
+  fields: {
+    discordUserId: string;
+    guildId: string;
+    gameCode: GachaImportGameCode;
+    /**
+     * 保存キー再実行 (#3067) の能力宣言。true のときだけ
+     * API は新状態 saved_key_unavailable と keySource
+     * マーカーを返してよい。キー・URL は決して載せない。
+     */
+    savedKeyRerun?: boolean;
+  },
   options: { timestamp?: string; eventId?: string } = {},
 ): GachaImportApiRequest {
   const timestamp = options.timestamp ?? String(Date.now());
@@ -114,11 +137,19 @@ export type GachaImportResult =
       addedCount: number;
       fetchedCount: number;
       backfillComplete: boolean;
+      /**
+       * 取り込みに使われたキーの出どころ (#3067)。API は
+       * 保存キー再実行のときだけ "saved" を付け、それ以外
+       * (旧 API・Cookie 発行) では付けない。文言の出し分け
+       * (保存リンクの期限切れ案内) にだけ使う。
+       */
+      keySource?: 'saved';
     }
   | { status: 'account_not_found'; gameCode: GachaImportGameCode }
   | { status: 'credential_not_registered' }
   | { status: 'credential_expired' }
   | { status: 'auto_unsupported'; gameCode: GachaImportGameCode }
+  | { status: 'saved_key_unavailable'; gameCode: GachaImportGameCode }
   | { status: 'disabled' }
   | { status: 'member_not_found' }
   | { status: 'unavailable'; httpStatus: number; code: string | null };
@@ -134,12 +165,18 @@ export function parseGachaImportResponse(
   const state = data['state'];
   if (state === 'credential_not_registered') return { status: 'credential_not_registered' };
   if (state === 'credential_expired') return { status: 'credential_expired' };
-  if (state === 'account_not_found' || state === 'auto_unsupported') {
+  if (
+    state === 'account_not_found' ||
+    state === 'auto_unsupported' ||
+    state === 'saved_key_unavailable'
+  ) {
     const gameCode = asGameCode(data['gameCode']);
     if (!gameCode) return null;
     return state === 'account_not_found'
       ? { status: 'account_not_found', gameCode }
-      : { status: 'auto_unsupported', gameCode };
+      : state === 'auto_unsupported'
+        ? { status: 'auto_unsupported', gameCode }
+        : { status: 'saved_key_unavailable', gameCode };
   }
   if (state !== undefined) return null;
   const gameCode = asGameCode(data['gameCode']);
@@ -163,6 +200,9 @@ export function parseGachaImportResponse(
     addedCount,
     fetchedCount,
     backfillComplete: data['backfillComplete'],
+    // #3067: "saved" 以外の値・欠落は「出どころ不明」とし
+    // て落とす (旧 API はこのフィールド自体を返さない)。
+    ...(data['keySource'] === 'saved' ? { keySource: 'saved' as const } : {}),
   };
 }
 
@@ -178,7 +218,12 @@ export async function fetchGachaImport(
   input: { discordUserId: string; guildId: string; gameCode: GachaImportGameCode },
   fetcher: typeof fetch = fetch,
 ): Promise<GachaImportResult> {
-  const request = buildGachaImportApiRequest(config, input);
+  // #3067: 保存キー再実行の宣言はスタレのリクエストにだけ
+  // 添える。他タイトルの本文は従来と1バイトも変えない。
+  const request = buildGachaImportApiRequest(config, {
+    ...input,
+    ...(input.gameCode === 'starrail' ? { savedKeyRerun: true } : {}),
+  });
   let response: Response;
   try {
     response = await fetcher(request.url, {
@@ -257,6 +302,15 @@ export function buildGachaImportRelinkMessage(): {
 
 function importedLine(result: Extract<GachaImportResult, { status: 'imported' }>): string {
   const name = GACHA_IMPORT_GAME_NAMES[result.gameCode];
+  // #3067: 保存キーが取り込み中に失効・無効化された場合は
+  // そのキーが削除され再利用が止まっている。汎用の失敗文
+  // ではなく、開き直して貼り直す案内を出す。
+  if (result.keySource === 'saved' && result.importStatus === 'authkey_expired') {
+    return `${name}: 保存したリンクの期限が切れました。ゲームで跳躍履歴を開き直し、新しいリンクをポータルで貼ってください。`;
+  }
+  if (result.keySource === 'saved' && result.importStatus === 'authkey_invalid') {
+    return `${name}: 保存したリンクが使えなくなりました。ゲームで跳躍履歴を開き直し、新しいリンクをポータルで貼ってください。`;
+  }
   if (result.importStatus === 'ok') {
     const base = `${name}: ${result.fetchedCount}件取り込みました（新しく${result.addedCount}件）`;
     return result.backfillComplete
@@ -285,10 +339,17 @@ export function buildGachaImportSummaryEmbed(results: GachaImportResult[]): {
 } {
   const lines: string[] = [];
   let starrailGuidance = false;
+  let savedKeyGuidance = false;
   for (const result of results) {
     switch (result.status) {
       case 'imported':
         lines.push(importedLine(result));
+        if (
+          result.keySource === 'saved' &&
+          (result.importStatus === 'authkey_expired' || result.importStatus === 'authkey_invalid')
+        ) {
+          savedKeyGuidance = true;
+        }
         break;
       case 'account_not_found':
         lines.push(
@@ -299,6 +360,12 @@ export function buildGachaImportSummaryEmbed(results: GachaImportResult[]): {
         starrailGuidance = true;
         lines.push(
           `${GACHA_IMPORT_GAME_NAMES[result.gameCode]}: Discordからは取り込めません。ポータルの祈願履歴にある「URLを貼り付けて取り込む」をご利用ください。`,
+        );
+        break;
+      case 'saved_key_unavailable':
+        savedKeyGuidance = true;
+        lines.push(
+          `${GACHA_IMPORT_GAME_NAMES[result.gameCode]}: 保存したリンクがありません。最初にポータルで跳躍履歴のリンクを貼ってください。保存したリンクが有効な間は、ここから再実行できます。`,
         );
         break;
       case 'disabled':
@@ -316,11 +383,11 @@ export function buildGachaImportSummaryEmbed(results: GachaImportResult[]): {
     .setTitle('祈願履歴の取り込み結果')
     .setDescription(lines.join('\n') || '取り込める履歴がありませんでした。');
   const components: ActionRowBuilder<ButtonBuilder>[] = [];
-  if (starrailGuidance) {
+  if (starrailGuidance || savedKeyGuidance) {
     components.push(
       new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
-          .setLabel('ポータルで貼り付けて取り込む')
+          .setLabel(savedKeyGuidance ? 'ポータルでリンクを貼る' : 'ポータルで貼り付けて取り込む')
           .setStyle(ButtonStyle.Link)
           .setURL(GACHA_IMPORT_PORTAL_STARRAIL_URL),
       ),
