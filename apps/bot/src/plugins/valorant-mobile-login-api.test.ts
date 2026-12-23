@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { ButtonStyle } from 'discord.js';
 import {
+  buildValorantLoginExtensionButton,
   buildValorantMobileLoginApiRequest,
   buildValorantMobileLoginCancelButton,
   buildValorantMobileLoginCancelledEmbed,
@@ -365,6 +366,19 @@ describe('mobile login buttons', () => {
       ownerId: 'owner',
       sessionId: 'session-1',
     });
+    const extension = buildValorantLoginExtensionButton('owner');
+    const extensionData = extension.data as {
+      label?: string;
+      style?: ButtonStyle;
+      custom_id?: string;
+    };
+    expect(extensionData.label).toBe('拡張機能でログイン');
+    expect(extensionData.style).toBe(ButtonStyle.Primary);
+    expect(parseValorantMobileLoginButton(extensionData.custom_id!)).toEqual({
+      action: 'extension',
+      ownerId: 'owner',
+      sessionId: null,
+    });
   });
 
   it('rejects foreign or malformed customIds', () => {
@@ -374,6 +388,10 @@ describe('mobile login buttons', () => {
       parseValorantMobileLoginButton('herta:valorant:mobile-login:v1:cancel:owner'),
     ).toBeNull();
     expect(parseValorantMobileLoginButton('herta:valorant:mobile-login:v1:peek:owner')).toBeNull();
+    expect(parseValorantMobileLoginButton('herta:valorant:mobile-login:v1:extension:')).toBeNull();
+    expect(
+      parseValorantMobileLoginButton('herta:valorant:mobile-login:v1:extension:owner:extra'),
+    ).toBeNull();
   });
 });
 

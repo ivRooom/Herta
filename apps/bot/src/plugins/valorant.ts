@@ -75,6 +75,7 @@ import {
 } from './valorant-store-api.js';
 import { buildValorantRankingEmbeds, fetchValorantRanking } from './valorant-ranking-api.js';
 import {
+  buildValorantLoginExtensionButton,
   buildValorantMobileLoginApprovedEmbed,
   buildValorantMobileLoginCancelledEmbed,
   buildValorantMobileLoginCompletedEmbed,
@@ -284,6 +285,40 @@ export function buildValorantStoreLinkMessage(mobileLoginOwnerId?: string) {
     buttons.push(buildValorantMobileLoginStartButton(mobileLoginOwnerId));
   }
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(buttons);
+  return { embeds: [embed], components: [row] };
+}
+
+/**
+ * `/valorant login` の連携方法の選択画面 (#1227)。#1203 の当初実装は
+ * モバイルの QR フローを即開始していたが、入口で拡張機能か
+ * Riot モバイルかを選べる形にする (Kanata 指摘の UX ギャップ対応)。
+ * 選択画面自体は API を叩かないため、フラグ OFF や Bot API 未設定でも
+ * そのまま出せる。「拡張機能でログイン」はこのメッセージを連携案内
+ * (#1152) に切り替え、「Riotモバイルでログイン」は既存の開始ボタン
+ * そのもので QR フローを新しい ephemeral で開始する。
+ */
+export function buildValorantLoginMethodChoiceMessage(ownerId: string) {
+  const embed = new EmbedBuilder()
+    .setTitle('Riotアカウントにログイン')
+    .setColor(0xff4655)
+    .setDescription(
+      'VALORANTストア連携（デイリー／ナイトマーケットの確認）には、Riotアカウントの連携が必要です。連携方法を選んでください。',
+    )
+    .addFields(
+      {
+        name: '拡張機能でログイン（PC / Android）',
+        value:
+          '拡張機能「ivRooom HoYoLAB Link」を入れたブラウザで、ポータルの連携ページから連携します。',
+      },
+      {
+        name: 'Riotモバイルでログイン（スマホのみでも可）',
+        value: 'PCや拡張機能が無くても、スマホの Riot Mobile アプリの承認だけで連携できます。',
+      },
+    );
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    buildValorantLoginExtensionButton(ownerId),
+    buildValorantMobileLoginStartButton(ownerId),
+  );
   return { embeds: [embed], components: [row] };
 }
 
@@ -503,10 +538,11 @@ type ValorantMobileLoginEditReply = (message: ValorantMobileLoginFlowMessage) =>
  * モバイルログインの共通フロー (#1203)。Bot API で保留
  * セッションを開始し、QR (取れなければリンクのみ) を ephemeral
  * メッセージに表示して、状態をポーリングしながら進捗を編集で
- * 伝える。開始点は `/valorant login` コマンドと連携案内の
- * 「Riotモバイルでログイン」ボタンの2つで、どちらもこの形に
- * 集約する。フラグ OFF は API の 404 に合わせて
- * 「現在利用できません」の fail-soft 案内に倒す。
+ * 伝える。開始点は `/valorant login` の選択画面 (#1227) と
+ * 連携案内の「Riotモバイルでログイン」ボタンで、どちらも
+ * 開始ボタンのハンドラ経由でこの形に集約する。フラグ OFF は
+ * API の 404 に合わせて「現在利用できません」の fail-soft
+ * 案内に倒す。
  */
 async function runValorantMobileLoginFlow(
   config: ValorantMobileLoginApiConfig,
@@ -624,32 +660,30 @@ async function runValorantMobileLoginFlow(
   }
 }
 
-/** `/valorant login`: モバイルログインを開始する (#1203) */
+/**
+ * `/valorant login`: 連携方法の選択画面を出す (#1227)。
+ * 選択画面は API を叩かないため、Bot API 未設定やフラグ OFF でも
+ * そのまま表示する。モバイル側の開始可否は開始ボタンのハンドラが
+ * 既存の fail-soft で出し分ける。
+ */
 async function handleValorantMobileLogin(interaction: ChatInputCommandInteraction): Promise<void> {
-  const config = resolveValorantTrollApiConfig(process.env);
-  if (!config) {
-    await replyEphemeral(
-      interaction,
-      'モバイルログインは現在利用できません。時間をおいてもう一度お試しください。',
-    );
+  const message = buildValorantLoginMethodChoiceMessage(interaction.user.id);
+  if (interaction.replied || interaction.deferred) {
+    await interaction.followUp({ ...message, flags: MessageFlags.Ephemeral });
     return;
   }
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  await runValorantMobileLoginFlow(
-    config,
-    { discordUserId: interaction.user.id, guildId: interaction.guildId! },
-    async (message) => {
-      await interaction.editReply(message);
-    },
-  );
+  await interaction.reply({ ...message, flags: MessageFlags.Ephemeral });
 }
 
 /**
  * モバイルログインのボタン (#1203)。開始ボタンは連携案内
- * (#1152 のメッセージ) から新しい ephemeral でフローを開始し、
- * キャンセルボタンは進行中メッセージ側でポーリングを止めて
- * API へキャンセルを伝え、そのメッセージ自体を締める。
- * どちらも customId の所有者本人だけが使える。
+ * (#1152 のメッセージ) と連携方法の選択画面 (#1227) から新しい
+ * ephemeral でフローを開始し、キャンセルボタンは進行中
+ * メッセージ側でポーリングを止めて API へキャンセルを伝え、
+ * そのメッセージ自体を締める。選択画面の「拡張機能でログイン」
+ * (#1227) はメッセージを連携案内に切り替えるだけなので、
+ * Bot API の設定が無くても使える。いずれも customId の
+ * 所有者本人だけが使える。
  */
 async function handleValorantMobileLoginButton(interaction: ButtonInteraction): Promise<void> {
   const parsed = parseValorantMobileLoginButton(interaction.customId);
@@ -660,6 +694,11 @@ async function handleValorantMobileLoginButton(interaction: ButtonInteraction): 
         'このボタンは、表示した本人だけが使えます。自分の連携は /valorant login から開始できます。',
       flags: MessageFlags.Ephemeral,
     });
+    return;
+  }
+  if (parsed.action === 'extension') {
+    const message = buildValorantStoreLinkMessage(interaction.user.id);
+    await interaction.update({ embeds: message.embeds, components: message.components });
     return;
   }
   const config = resolveValorantTrollApiConfig(process.env);

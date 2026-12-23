@@ -495,19 +495,33 @@ export async function pollValorantMobileLoginSession(
  * モバイルログインボタンの customId プレフィックス。ストア表示
  * (`herta:valorant:store:v1:`) ともピック用セッションとも
  * 競合しない。customId には所有者 (Discord ユーザー ID) を
- * 埋め込み、他人のクリックでは開始もキャンセルもしない
+ * 埋め込み、他人のクリックでは開始もキャンセルも案内切替もしない
  * (API 側も開始者本人に束縛されるため二重の守りになる)。
- * キャンセルは対象セッション ID も埋め込む。
+ * キャンセルは対象セッション ID も埋め込む。連携方法の選択画面
+ * (#1227) の「拡張機能でログイン」もこの体系に載せる。
  */
 export const VALORANT_MOBILE_LOGIN_BUTTON_PREFIX = 'herta:valorant:mobile-login:v1:';
 
-export type ValorantMobileLoginButtonAction = 'start' | 'cancel';
+export type ValorantMobileLoginButtonAction = 'start' | 'cancel' | 'extension';
 
 /** 連携案内メッセージに付ける「Riotモバイルでログイン」ボタン */
 export function buildValorantMobileLoginStartButton(ownerId: string): ButtonBuilder {
   return new ButtonBuilder()
     .setCustomId(`${VALORANT_MOBILE_LOGIN_BUTTON_PREFIX}start:${ownerId}`)
     .setLabel('Riotモバイルでログイン')
+    .setStyle(ButtonStyle.Primary);
+}
+
+/**
+ * 連携方法の選択画面 (#1227) に付ける「拡張機能でログイン」ボタン。
+ * 押すと選択画面を拡張機能での連携案内に切り替える (valorant.ts 側)。
+ * モバイルの開始ボタンと並べるため、customId は同じプレフィックスと
+ * 所有者チェックの体系に載せる (アクションだけが異なる)。
+ */
+export function buildValorantLoginExtensionButton(ownerId: string): ButtonBuilder {
+  return new ButtonBuilder()
+    .setCustomId(`${VALORANT_MOBILE_LOGIN_BUTTON_PREFIX}extension:${ownerId}`)
+    .setLabel('拡張機能でログイン')
     .setStyle(ButtonStyle.Primary);
 }
 
@@ -529,7 +543,7 @@ export function parseValorantMobileLoginButton(
   const rest = customId.slice(VALORANT_MOBILE_LOGIN_BUTTON_PREFIX.length);
   const parts = rest.split(':');
   const action = parts[0];
-  if (action === 'start') {
+  if (action === 'start' || action === 'extension') {
     const ownerId = parts[1];
     if (parts.length !== 2 || !ownerId) return null;
     return { action, ownerId, sessionId: null };
