@@ -13,6 +13,7 @@ import {
 } from './plugin.js';
 import type { OEmbedData } from './oembed.js';
 import type { LinkEmbedData } from './providers.js';
+import type { SaveLinkInput, SaveLinkResult, SavedLinksApiConfig } from './saved-links.js';
 import type { XEmbedReminderPrismaClient, XEmbedReminderStore } from './reminders.js';
 import type { TweetData } from './service.js';
 
@@ -532,7 +533,11 @@ interface TestInteraction {
   customId: string;
   user: { id: string };
   memberPermissions: { has(permission: bigint): boolean };
-  message: { channelId: string; delete: ReturnType<typeof vi.fn> };
+  message: {
+    channelId: string;
+    embeds?: Array<{ url?: string | null; title?: string | null }>;
+    delete: ReturnType<typeof vi.fn>;
+  };
   deferred?: boolean;
   isButton(): boolean;
   isModalSubmit(): boolean;
@@ -1040,5 +1045,177 @@ describe('後で通知ボタン (S7)', () => {
     );
     const options = interaction.reply.mock.calls[0]?.[0] as unknown as { content: string };
     expect(options.content).toContain('現在無効です');
+  });
+});
+
+describe('あとで見るに保存ボタン (S3)', () => {
+  const apiConfig: SavedLinksApiConfig = {
+    apiBaseUrl: 'https://api.ivrm.jp',
+    secret: 'test-secret',
+  };
+
+  function saveLinkReturning(result: SaveLinkResult) {
+    return vi.fn<(config: SavedLinksApiConfig, input: SaveLinkInput) => Promise<SaveLinkResult>>(
+      async () => result,
+    );
+  }
+
+  it('Bot API の設定がある場合だけ、X 展開の2行目に保存ボタンが付く', async () => {
+    const withConfig = createMessage();
+    await handleXEmbedMessage(createContext(), withConfig, {
+      fetchTweet: vi.fn(async () => tweet),
+      savedLinksApiConfig: apiConfig,
+    });
+    const enabledOptions = withConfig.reply.mock.calls[0]?.[0] as unknown as {
+      components: ReturnType<typeof buildDeleteButtonRow>[];
+    };
+    expect(enabledOptions.components).toHaveLength(2);
+    expect(enabledOptions.components[1]?.components.map((c) => c.custom_id)).toEqual([
+      'x-embed:save:333:900',
+    ]);
+    expect(enabledOptions.components[1]?.components[0]?.label).toBe('あとで見るに保存');
+
+    const withoutConfig = createMessage();
+    await handleXEmbedMessage(createContext(), withoutConfig, {
+      fetchTweet: vi.fn(async () => tweet),
+      savedLinksApiConfig: null,
+    });
+    const disabledOptions = withoutConfig.reply.mock.calls[0]?.[0] as unknown as {
+      components: ReturnType<typeof buildDeleteButtonRow>[];
+    };
+    expect(disabledOptions.components).toHaveLength(1);
+  });
+
+  it('oEmbed 展開にも保存ボタンが付く', async () => {
+    const message = createMessage({ content: '見て https://youtu.be/dQw4w9WgXcQ' });
+    const oembed: OEmbedData = {
+      provider: 'youtube',
+      url: 'https://youtu.be/dQw4w9WgXcQ',
+      title: '動画タイトル',
+      authorName: 'チャンネル名',
+      authorUrl: 'https://www.youtube.com/@example',
+      thumbnailUrl: null,
+      providerName: 'YouTube',
+    };
+    await handleXEmbedMessage(createContext(), message, {
+      fetchOEmbed: vi.fn(async () => oembed),
+      savedLinksApiConfig: apiConfig,
+    });
+    const options = message.reply.mock.calls[0]?.[0] as unknown as {
+      components: ReturnType<typeof buildDeleteButtonRow>[];
+    };
+    expect(options.components).toHaveLength(2);
+    expect(options.components[0]?.components.map((c) => c.custom_id)).toEqual([
+      'x-embed:delete:333',
+    ]);
+    expect(options.components[1]?.components.map((c) => c.custom_id)).toEqual([
+      'x-embed:save:333:900',
+    ]);
+  });
+
+  function createSaveInteraction(overrides: Partial<TestInteraction> = {}): TestInteraction {
+    return createInteraction({
+      customId: 'x-embed:save:333:900',
+      user: { id: '999' },
+      message: {
+        channelId: '222',
+        embeds: [{ url: 'https://x.com/jack/status/20', title: null }],
+        delete: vi.fn(async () => undefined),
+      },
+      ...overrides,
+    });
+  }
+
+  it('第三者が押しても押した本人の ID で保存され、結果が ephemeral で返る', async () => {
+    const interaction = createSaveInteraction();
+    const saveLink = saveLinkReturning({ status: 'created' });
+    await handleXEmbedComponent(createContext(), interaction, {
+      savedLinksApiConfig: apiConfig,
+      saveLink,
+    });
+    expect(saveLink).toHaveBeenCalledTimes(1);
+    expect(saveLink.mock.calls[0]?.[1]).toEqual({
+      discordUserId: '999',
+      guildId: '111',
+      url: 'https://x.com/jack/status/20',
+      title: null,
+      channelId: '222',
+      messageId: '900',
+    });
+    const options = interaction.reply.mock.calls[0]?.[0] as unknown as {
+      content: string;
+      flags?: number;
+    };
+    expect(options.flags).toBe(64);
+    expect(options.content).toContain('あとで見るに保存しました');
+  });
+
+  it('Embed にタイトルがあればタイトル付きで保存する (oEmbed 展開)', async () => {
+    const interaction = createSaveInteraction({
+      message: {
+        channelId: '222',
+        embeds: [{ url: 'https://youtu.be/dQw4w9WgXcQ', title: '動画タイトル' }],
+        delete: vi.fn(async () => undefined),
+      },
+    });
+    const saveLink = saveLinkReturning({ status: 'already_saved' });
+    await handleXEmbedComponent(createContext(), interaction, {
+      savedLinksApiConfig: apiConfig,
+      saveLink,
+    });
+    expect(saveLink.mock.calls[0]?.[1]).toMatchObject({
+      url: 'https://youtu.be/dQw4w9WgXcQ',
+      title: '動画タイトル',
+    });
+    const options = interaction.reply.mock.calls[0]?.[0] as unknown as { content: string };
+    expect(options.content).toContain('すでに');
+  });
+
+  it('未登録メンバーにはポータル登録の案内が返る', async () => {
+    const interaction = createSaveInteraction();
+    const saveLink = saveLinkReturning({ status: 'not_registered' });
+    await handleXEmbedComponent(createContext(), interaction, {
+      savedLinksApiConfig: apiConfig,
+      saveLink,
+    });
+    const options = interaction.reply.mock.calls[0]?.[0] as unknown as { content: string };
+    expect(options.content).toContain('アカウントが見つかりませんでした');
+  });
+
+  it('Bot API 未設定ではボタン押下時に設定待ちの案内を返し、API は叩かない', async () => {
+    const interaction = createSaveInteraction();
+    const saveLink = saveLinkReturning({ status: 'created' });
+    await handleXEmbedComponent(createContext(), interaction, {
+      savedLinksApiConfig: null,
+      saveLink,
+    });
+    expect(saveLink).not.toHaveBeenCalled();
+    const options = interaction.reply.mock.calls[0]?.[0] as unknown as { content: string };
+    expect(options.content).toContain('現在利用できません');
+  });
+
+  it('展開 Embed から URL を読めない場合は保存せず案内する', async () => {
+    const interaction = createSaveInteraction({
+      message: { channelId: '222', embeds: [], delete: vi.fn(async () => undefined) },
+    });
+    const saveLink = saveLinkReturning({ status: 'created' });
+    await handleXEmbedComponent(createContext(), interaction, {
+      savedLinksApiConfig: apiConfig,
+      saveLink,
+    });
+    expect(saveLink).not.toHaveBeenCalled();
+    const options = interaction.reply.mock.calls[0]?.[0] as unknown as { content: string };
+    expect(options.content).toContain('取得できませんでした');
+  });
+
+  it('保存ボタンの連打はクールダウンで抑止される', async () => {
+    const saveLink = saveLinkReturning({ status: 'created' });
+    const dependencies = { savedLinksApiConfig: apiConfig, saveLink };
+    await handleXEmbedComponent(createContext(), createSaveInteraction(), dependencies);
+    const second = createSaveInteraction();
+    await handleXEmbedComponent(createContext(), second, dependencies);
+    expect(saveLink).toHaveBeenCalledTimes(1);
+    const options = second.reply.mock.calls[0]?.[0] as unknown as { content: string };
+    expect(options.content).toContain('少し時間を空けて');
   });
 });
