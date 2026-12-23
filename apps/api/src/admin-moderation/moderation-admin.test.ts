@@ -10,6 +10,7 @@ import {
   ModerationAdminService,
   type ModerationAdminPrismaClient,
 } from './moderation-admin.service';
+import { isSafeAutomaticRegexPattern } from './moderation-config';
 
 const GUILD_ID = '111111111111111111';
 const OTHER_GUILD_ID = '222222222222222222';
@@ -372,5 +373,74 @@ describe('ModerationAdminService / Controller', () => {
         reason: 's3_not_merged',
       });
     }
+  });
+});
+
+describe('isSafeAutomaticRegexPattern', () => {
+  it('通常のキーワード正規表現を通す', () => {
+    for (const pattern of [
+      '^foo\\d+$',
+      'spam|free',
+      '(foo|bar)+baz',
+      'https?://example\\.com',
+      '[a-z0-9]+',
+      'a{2,3}',
+      '^(?:ng|ok)word$',
+      'a+b*c?',
+    ]) {
+      expect(isSafeAutomaticRegexPattern(pattern), pattern).toBe(true);
+    }
+  });
+
+  it('長さ境界 (120文字は可、121文字と空は不可)', () => {
+    expect(isSafeAutomaticRegexPattern('a'.repeat(120))).toBe(true);
+    expect(isSafeAutomaticRegexPattern('a'.repeat(121))).toBe(false);
+    expect(isSafeAutomaticRegexPattern('')).toBe(false);
+  });
+
+  it('コンパイルできないパターンを弾く', () => {
+    for (const pattern of ['[invalid', '(', 'a)', 'x{2,1}']) {
+      expect(isSafeAutomaticRegexPattern(pattern), pattern).toBe(false);
+    }
+  });
+
+  it('後方参照と先読み/後読みを弾く', () => {
+    for (const pattern of ['(a)\\1', '(?=secret)secret', '(?!x)y', '(?<=x)y', '(?<!x)y']) {
+      expect(isSafeAutomaticRegexPattern(pattern), pattern).toBe(false);
+    }
+  });
+
+  it('入れ子量化 (量化されたグループ内包量化) を弾く', () => {
+    for (const pattern of [
+      '(a+)+$',
+      '(a*)*',
+      '(\\d+)*',
+      '((a+))+',
+      '([a-z]+)*$',
+      '(.+)+$',
+      '(a?)+',
+      '(x+x+)+y',
+    ]) {
+      expect(isSafeAutomaticRegexPattern(pattern), pattern).toBe(false);
+    }
+  });
+
+  it('量化された重なり合う選択肢と同一アトムの量化の隣接を弾く', () => {
+    for (const pattern of ['(a|aa)+$', '(a|a)*', '(\\d|\\w)+', '.*.*', '\\d+\\d+', 'a*a+']) {
+      expect(isSafeAutomaticRegexPattern(pattern), pattern).toBe(false);
+    }
+  });
+
+  it('service 経由でも危険なパターンは 400 で書き込まれない', async () => {
+    const prisma = new FakePrisma();
+    const service = new ModerationAdminService(prisma);
+    await expect(
+      service.updateKeywords(GUILD_ID, { actorId: 'admin-1', autoRegexPatterns: ['(a+)+$'] }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      service.updateKeywords(GUILD_ID, { actorId: 'admin-1', autoRegexPatterns: ['[invalid'] }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(prisma.auditEntries).toHaveLength(0);
+    expect(prisma.pluginConfig.autoRegexPatterns).toBeUndefined();
   });
 });

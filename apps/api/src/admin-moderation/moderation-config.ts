@@ -176,13 +176,26 @@ export function normalizeAutomaticText(value: string): string {
   return value.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase('ja-JP');
 }
 
+/**
+ * Admin が設定するキーワード正規表現 (word_regex) の検証。
+ *
+ * この正規表現は「管理者が意図して設定する機能仕様」であり、利用者入力を
+ * そのまま汎用マッチングに使うものではない。その前提のうえで、保存前に
+ * 次の全てを満たすものだけを通す (プラグイン側 isSafeAutomaticRegexPattern
+ * の規則を包含し、構造検査ぶんだけ厳しくしてある):
+ * - 長さ上限 (MAX_AUTOMATIC_PATTERN_LENGTH) とコンパイル可否
+ * - 後方参照・先読み/後読みの禁止
+ * - 壊滅的バックトラッキングを招く構造の禁止 (hasUnsafeRegexStructure):
+ *   量化されたグループ内包量化、量化された重なり合う選択肢、
+ *   同一アトムの量化の隣接繰り返し
+ * 検証を通ったパターンだけが guild_plugins.config に保存され、実行時も
+ * normalizeAutomaticRegexPatterns 経由で同じ検証を再適用する。
+ */
 export function isSafeAutomaticRegexPattern(pattern: string): boolean {
   if (!pattern || pattern.length > MAX_AUTOMATIC_PATTERN_LENGTH) return false;
   if (/\\[1-9]/u.test(pattern)) return false;
   if (/\(\?[=!<]/u.test(pattern)) return false;
-  if (/\([^)]*(?:\+|\*|\{\d+,?\d*\})[^)]*\)(?:\+|\*|\{\d+,?\d*\})/u.test(pattern)) {
-    return false;
-  }
+  if (hasUnsafeRegexStructure(pattern)) return false;
 
   try {
     new RegExp(pattern, 'iu');
@@ -190,6 +203,201 @@ export function isSafeAutomaticRegexPattern(pattern: string): boolean {
   } catch {
     return false;
   }
+}
+
+interface RegexAlternativeState {
+  /** この選択肢の中 (入れ子のグループ内を含む) に量化子があるか */
+  hasQuantifier: boolean;
+  /** 先頭アトムが単一リテラル文字ならその文字、それ以外は null */
+  firstLiteral: string | null;
+  /** 先頭アトムを既に読んだか */
+  hasFirstAtom: boolean;
+  /** 直前のアトムのキー (量化の隣接繰り返し検出用)。量化されていなければ null */
+  previousQuantifiedAtomKey: string | null;
+}
+
+interface RegexGroupFrame {
+  alternatives: RegexAlternativeState[];
+  /** グループ開始位置 (同一アトム判定のキー導出用)。ルートフレームは -1 */
+  startIndex: number;
+}
+
+function newAlternativeState(): RegexAlternativeState {
+  return {
+    hasQuantifier: false,
+    firstLiteral: null,
+    hasFirstAtom: false,
+    previousQuantifiedAtomKey: null,
+  };
+}
+
+/**
+ * 正規表現の構造を線形に走査し、壊滅的バックトラッキングの代表パターンを
+ * 検出する。文字列リテラルとしての検証用正規表現は使わず、エスケープと
+ * 文字クラスを正しく読み飛ばす手書きスキャナで判定する (判定不能な場合は
+ * 安全側 = unsafe に倒す)。
+ */
+function hasUnsafeRegexStructure(pattern: string): boolean {
+  const root: RegexGroupFrame = { alternatives: [newAlternativeState()], startIndex: -1 };
+  const stack: RegexGroupFrame[] = [root];
+  const current = (): RegexAlternativeState => {
+    const frame = stack[stack.length - 1]!;
+    return frame.alternatives[frame.alternatives.length - 1]!;
+  };
+
+  let index = 0;
+  while (index < pattern.length) {
+    const char = pattern[index]!;
+
+    if (char === '\\') {
+      // エスケープ列は1アトムとして読み飛ばす (\1 等の後方参照は呼び出し側で禁止済み)
+      const key = pattern.slice(index, index + 2);
+      if (key.length < 2) return true;
+      index += 2;
+      const quantifier = readQuantifier(pattern, index);
+      index = quantifier.next;
+      const escapedLiteral = /^[^a-zA-Z0-9]$/u.test(key[1]!) ? key[1]! : null;
+      if (registerAtom(current(), key, escapedLiteral, quantifier.present)) return true;
+      continue;
+    }
+
+    if (char === '[') {
+      const classEnd = readCharacterClassEnd(pattern, index);
+      if (classEnd === -1) return true;
+      const key = pattern.slice(index, classEnd);
+      index = classEnd;
+      const quantifier = readQuantifier(pattern, index);
+      index = quantifier.next;
+      if (registerAtom(current(), key, null, quantifier.present)) return true;
+      continue;
+    }
+
+    if (char === '(') {
+      // (?<name>...) の名前部分を読み飛ばす ((?= 等は呼び出し側で禁止済み)
+      let groupStart = index + 1;
+      if (pattern.startsWith('(?:', index)) {
+        groupStart = index + 3;
+      } else if (pattern.startsWith('(?<', index)) {
+        const nameEnd = pattern.indexOf('>', index + 3);
+        if (nameEnd === -1) return true;
+        groupStart = nameEnd + 1;
+      }
+      stack.push({ alternatives: [newAlternativeState()], startIndex: index });
+      index = groupStart;
+      continue;
+    }
+
+    if (char === ')') {
+      if (stack.length <= 1) return true;
+      const frame = stack.pop()!;
+      index += 1;
+      const quantifier = readQuantifier(pattern, index);
+      index = quantifier.next;
+      if (quantifier.present && isUnsafeQuantifiedGroup(frame)) return true;
+      const groupHasQuantifier = frame.alternatives.some((alt) => alt.hasQuantifier);
+      const parent = current();
+      if (groupHasQuantifier) parent.hasQuantifier = true;
+      const groupKey = pattern.slice(frame.startIndex, index);
+      if (registerAtom(parent, groupKey, null, quantifier.present)) return true;
+      continue;
+    }
+
+    if (char === '|') {
+      const frame = stack[stack.length - 1]!;
+      frame.alternatives.push(newAlternativeState());
+      index += 1;
+      continue;
+    }
+
+    if (char === '^' || char === '$') {
+      index += 1;
+      continue;
+    }
+
+    // それ以外の1文字がアトム (ドット含む)
+    index += 1;
+    const quantifier = readQuantifier(pattern, index);
+    index = quantifier.next;
+    if (registerAtom(current(), char, char === '.' ? null : char, quantifier.present)) {
+      return true;
+    }
+  }
+
+  return stack.length !== 1;
+}
+
+/**
+ * アトムを現在の選択肢へ登録し、同一アトムの量化が隣接して繰り返される
+ * (例: `.*.*`、`\d+\d+`、`a*a*`) 場合は unsafe として true を返す。
+ */
+function registerAtom(
+  state: RegexAlternativeState,
+  atomKey: string,
+  firstLiteral: string | null,
+  quantified: boolean,
+): boolean {
+  if (!state.hasFirstAtom) {
+    state.hasFirstAtom = true;
+    state.firstLiteral = firstLiteral;
+  }
+  if (!quantified) {
+    state.previousQuantifiedAtomKey = null;
+    return false;
+  }
+  state.hasQuantifier = true;
+  if (state.previousQuantifiedAtomKey === atomKey) return true;
+  state.previousQuantifiedAtomKey = atomKey;
+  return false;
+}
+
+/**
+ * 量化されたグループが壊滅的バックトラッキングを招くかを判定する。
+ * - 選択肢のいずれかが空 (例: `(a|)+`)
+ * - グループ内に量化子を含む (入れ子量化。例: `(a+)+`、`(\d+)*`)
+ * - 複数選択肢があり、先頭リテラルで重なりを排除できない
+ *   (例: `(a|aa)+`。`(foo|bar)+` のような先頭文字が相異なるものは可)
+ */
+function isUnsafeQuantifiedGroup(frame: RegexGroupFrame): boolean {
+  if (frame.alternatives.some((alt) => !alt.hasFirstAtom)) return true;
+  if (frame.alternatives.some((alt) => alt.hasQuantifier)) return true;
+  if (frame.alternatives.length > 1) {
+    const firstLiterals = frame.alternatives.map((alt) => alt.firstLiteral);
+    if (firstLiterals.some((literal) => literal === null)) return true;
+    if (new Set(firstLiterals).size !== firstLiterals.length) return true;
+  }
+  return false;
+}
+
+/** index 位置の量化子 (`+` / `*` / `?` / `{m}` / `{m,}` / `{m,n}`、遅延標識つき) を読む */
+function readQuantifier(pattern: string, index: number): { present: boolean; next: number } {
+  const char = pattern[index];
+  if (char === '+' || char === '*' || char === '?') {
+    return { present: true, next: pattern[index + 1] === '?' ? index + 2 : index + 1 };
+  }
+  if (char === '{') {
+    const match = /^\{\d+(?:,\d*)?\}/u.exec(pattern.slice(index));
+    if (match) {
+      const end = index + match[0].length;
+      return { present: true, next: pattern[end] === '?' ? end + 1 : end };
+    }
+  }
+  return { present: false, next: index };
+}
+
+/** 文字クラス `[...]` の終端 (閉じ括弧の次) を返す。見つからなければ -1 */
+function readCharacterClassEnd(pattern: string, start: number): number {
+  let index = start + 1;
+  if (pattern[index] === '^') index += 1;
+  if (pattern[index] === ']') index += 1;
+  while (index < pattern.length) {
+    if (pattern[index] === '\\') {
+      index += 2;
+      continue;
+    }
+    if (pattern[index] === ']') return index + 1;
+    index += 1;
+  }
+  return -1;
 }
 
 function normalizeAutomaticModerationMode(value: unknown): AutomaticModerationMode {
