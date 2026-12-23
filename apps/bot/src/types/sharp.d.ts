@@ -24,6 +24,7 @@ declare module 'sharp' {
 
   export interface Sharp {
     extract(region: { left: number; top: number; width: number; height: number }): Sharp;
+    rotate(angle?: number): Sharp;
     resize(
       width: number,
       height: number,
@@ -32,6 +33,7 @@ declare module 'sharp' {
         position?: string;
       },
     ): Sharp;
+    grayscale(): Sharp;
     composite(overlays: OverlayOptions[]): Sharp;
     png(options?: { compressionLevel?: number; adaptiveFiltering?: boolean }): Sharp;
     webp(options?: { quality?: number; delay?: number | number[]; loop?: number }): Sharp;
@@ -57,6 +59,7 @@ declare module 'sharp' {
 
   export interface SharpFactoryOptions {
     limitInputPixels?: number | boolean;
+    failOn?: 'none' | 'truncated' | 'error' | 'warning';
     animated?: boolean;
     page?: number;
     join?: { animated?: boolean };

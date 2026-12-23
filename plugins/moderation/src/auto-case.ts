@@ -2,7 +2,7 @@ import type { ModerationConfig } from './config.js';
 import type { AutomaticModerationFindingKind } from './detection.js';
 
 export const AUTOMATIC_CASE_RULE_SELECTOR_PATTERN =
-  '^(?:(?:word_exact|word_contains|word_regex):(?:0|[1-9]\\d*)|invite_link|url_malicious|mention_burst|message_burst|duplicate_message)$';
+  '^(?:(?:word_exact|word_contains|word_regex):(?:0|[1-9]\\d*)|invite_link|url_malicious|mention_burst|message_burst|duplicate_message|spam_image)$';
 
 const WORD_RULE_KINDS = new Set<AutomaticModerationFindingKind>([
   'word_exact',

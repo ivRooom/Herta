@@ -8,6 +8,9 @@ export {
   MAX_AUTOMATIC_PATTERN_LENGTH,
   MAX_AUTOMATIC_REGEX_PATTERNS,
   MAX_AUTOMATIC_WORD_PATTERNS,
+  MAX_SPAM_IMAGE_HASH_THRESHOLD,
+  MAX_SPAM_IMAGE_MAX_BYTES,
+  MIN_SPAM_IMAGE_MAX_BYTES,
   ModerationValidationError,
   isSafeAutomaticRegexPattern,
   normalizeAutomaticText,
@@ -40,6 +43,38 @@ export type {
   SafeBrowsingThreatMatch,
   SafeBrowsingThreatType,
 } from './safe-browsing.js';
+export {
+  SPAM_IMAGE_HASH_ALGORITHM,
+  computeDHashFromGrayscale,
+  computeSpamImageHash,
+  evaluateSpamImageFindings,
+  fetchSpamImageBytes,
+  findSpamImageMatch,
+  hammingDistanceHex,
+  isSpamImageCandidateAttachment,
+  normalizeSpamImageHash,
+} from './spam-image.js';
+export type {
+  SpamImageAttachmentInput,
+  SpamImageEvaluationDeps,
+  SpamImageHashAlgorithm,
+  SpamImageHashEntryLike,
+  SpamImageMatch,
+} from './spam-image.js';
+export {
+  MAX_ACTIVE_SPAM_IMAGE_HASHES_PER_GUILD,
+  MAX_SPAM_IMAGE_HASH_NOTE_LENGTH,
+  listActiveModerationSpamImageHashes,
+  listModerationSpamImageHashes,
+  normalizeSpamImageHashNote,
+  registerModerationSpamImageHash,
+  setModerationSpamImageHashActive,
+} from './spam-image-registry.js';
+export type {
+  ModerationSpamImageHashRecord,
+  ModerationSpamImageHashSource,
+  RegisterModerationSpamImageHashInput,
+} from './spam-image-registry.js';
 export type {
   AutomaticModerationFinding,
   AutomaticModerationFindingKind,

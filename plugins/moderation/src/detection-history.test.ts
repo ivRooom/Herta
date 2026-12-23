@@ -106,6 +106,25 @@ describe('Moderation detection history', () => {
     expect(JSON.stringify(values)).not.toContain('http');
   });
 
+  it('spam_image findingも本文なしの最小メタデータで記録できる', async () => {
+    const execute = vi.fn().mockResolvedValue(1);
+    const prisma = {
+      $executeRawUnsafe: execute,
+    } as unknown as ModerationPrismaClient;
+
+    await expect(
+      recordModerationDetection(prisma, {
+        ...baseInput,
+        finding: { kind: 'spam_image', messageLength: 0, observedCount: 3, threshold: 10 },
+      }),
+    ).resolves.toBe(true);
+
+    const [sql, ...values] = execute.mock.calls[0] as [string, ...unknown[]];
+    expect(sql).not.toMatch(/content|hash|url/i);
+    expect(values).toContain('spam_image');
+    expect(values).toContain('100:200:spam_image:none');
+  });
+
   it('同一イベントが既存の場合はfalseを返す', async () => {
     const prisma = {
       $executeRawUnsafe: vi.fn().mockResolvedValue(0),
