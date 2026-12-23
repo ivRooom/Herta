@@ -3,7 +3,7 @@ import type { PluginManifest } from '@herta/shared';
 export const xEmbedManifest: PluginManifest = {
   id: 'x-embed',
   name: 'X Embed',
-  version: '1.4.0',
+  version: '1.5.0',
   description:
     'X (Twitter) のステータスリンクと YouTube / Spotify / TikTok / GitHub / Steam / ニコニコ動画 / Booth のリンクを投稿内容のEmbedへ自動展開します',
   author: { name: 'Herta' },

@@ -5,6 +5,7 @@ import {
   buildFooterText,
   buildReminderChoiceRow,
   buildReminderCustomTimeModal,
+  buildSaveButtonRow,
   buildTweetEmbeds,
   buildVideoPlaybackContent,
   buildXEmbedButtonRow,
@@ -337,6 +338,29 @@ describe('後で通知ボタン (S7)', () => {
     expect(modal.custom_id).toBe('x-embed:remind-modal:token-1');
     expect(parseReminderModalCustomId('x-embed:remind-modal:token-1')).toBe('token-1');
     expect(parseReminderModalCustomId('x-embed:remind-at:1h:token-1')).toBeNull();
+  });
+});
+
+describe('あとで見るに保存ボタン (S3)', () => {
+  it('保存ボタンだけの行を組み立てる', () => {
+    const row = buildSaveButtonRow({ originalAuthorId: '333', sourceMessageId: '900' });
+    expect(row.components).toEqual([
+      { type: 2, style: 2, label: 'あとで見るに保存', custom_id: 'x-embed:save:333:900' },
+    ]);
+  });
+
+  it('保存ボタンの customId を解析できる', () => {
+    expect(parseXEmbedButtonCustomId('x-embed:save:333:900')).toEqual({
+      action: 'save',
+      originalAuthorId: '333',
+      screenName: null,
+      tweetId: null,
+      sourceMessageId: '900',
+    });
+    expect(parseXEmbedButtonCustomId('x-embed:save:333')).toBeNull();
+    expect(parseXEmbedButtonCustomId('x-embed:save:333:abc')).toBeNull();
+    expect(parseXEmbedButtonCustomId('x-embed:save:abc:900')).toBeNull();
+    expect(parseXEmbedButtonCustomId('x-embed:save:333:900:extra')).toBeNull();
   });
 });
 

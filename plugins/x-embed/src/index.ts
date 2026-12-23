@@ -83,6 +83,7 @@ export {
   REMINDER_CHOICE_CUSTOM_ID_PREFIX,
   REMINDER_CUSTOM_TIME_FIELD_ID,
   REMINDER_MODAL_CUSTOM_ID_PREFIX,
+  SAVE_BUTTON_CUSTOM_ID_PREFIX,
   TRANSLATE_BUTTON_CUSTOM_ID_PREFIX,
   X_EMBED_COLOR,
   buildDeleteButtonRow,
@@ -92,6 +93,8 @@ export {
   buildRemindButtonCustomId,
   buildReminderChoiceRow,
   buildReminderCustomTimeModal,
+  buildSaveButtonCustomId,
+  buildSaveButtonRow,
   buildTranslateButtonCustomId,
   buildTweetEmbeds,
   buildTweetFields,
@@ -149,6 +152,25 @@ export {
   parseTranslateResponse,
   translateText,
 } from './translate.js';
+export {
+  MEMBER_PORTAL_URL,
+  SAVED_LINKS_API_TIMEOUT_MS,
+  SAVED_LINKS_LIST_URL,
+  SAVED_LINKS_SAVE_PATH,
+  buildSavedLinksApiRequest,
+  formatSaveLinkMessage,
+  resolveSavedLinksApiConfig,
+  saveLinkViaBotApi,
+} from './saved-links.js';
+export type {
+  SaveLinkFetchLike,
+  SaveLinkFetchResponseLike,
+  SaveLinkInput,
+  SaveLinkResult,
+  SaveLinkStatus,
+  SavedLinksApiConfig,
+  SavedLinksApiRequest,
+} from './saved-links.js';
 export type { TranslateOptions, TranslateResult } from './translate.js';
 export {
   DEFAULT_DOWNLOAD_TIMEOUT_MS,

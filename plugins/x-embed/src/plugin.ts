@@ -7,6 +7,7 @@ import {
   buildDeleteButtonRow,
   buildReminderChoiceRow,
   buildReminderCustomTimeModal,
+  buildSaveButtonRow,
   buildTweetEmbeds,
   buildVideoPlaybackContent,
   buildXEmbedButtonRow,
@@ -46,6 +47,14 @@ import {
   type ApiRef,
   type LinkEmbedData,
 } from './providers.js';
+import {
+  formatSaveLinkMessage,
+  resolveSavedLinksApiConfig,
+  saveLinkViaBotApi,
+  type SaveLinkInput,
+  type SaveLinkResult,
+  type SavedLinksApiConfig,
+} from './saved-links.js';
 import { fetchTweet, type TweetData, type TweetMedia } from './service.js';
 import { isJapaneseLanguage, translateText, type TranslateResult } from './translate.js';
 
@@ -103,7 +112,12 @@ interface XEmbedComponentInteraction {
   user: { id: string };
   memberPermissions?: { has(permission: bigint): boolean } | null;
   member?: { permissions?: { has(permission: bigint): boolean } | null } | null;
-  message: { channelId?: string; delete(): Promise<unknown> };
+  message: {
+    channelId?: string;
+    /** 「あとで見るに保存」で保存対象 (URL / タイトル) を読むために使う */
+    embeds?: Array<{ url?: string | null; title?: string | null }>;
+    delete(): Promise<unknown>;
+  };
   isButton?(): boolean;
   isModalSubmit?(): boolean;
   /** discord.js の Interaction の応答状態 (defer 済みかどうかで後続の応答方法が変わる) */
@@ -141,6 +155,13 @@ export interface XEmbedDependencies {
   reminderStore?: XEmbedReminderStore;
   /** 後で通知の選択セレクション用トークン生成 (テスト用に差し替え可能) */
   createReminderToken?: () => string;
+  /**
+   * 「あとで見る」Bot API の設定 (未指定なら env から解決する)。
+   * null を渡すと機能オフを強制する (テスト用)
+   */
+  savedLinksApiConfig?: SavedLinksApiConfig | null;
+  /** 「あとで見る」保存の実行関数 (テスト用に差し替え可能) */
+  saveLink?: (config: SavedLinksApiConfig, input: SaveLinkInput) => Promise<SaveLinkResult>;
   now?: () => number;
 }
 
@@ -198,6 +219,13 @@ export async function handleXEmbedMessage(
   if (!config.enabled) return;
   if (!isChannelAllowed(config, message.channelId)) return;
 
+  // 「あとで見るに保存」ボタンは Bot API の env が揃っている場合だけ付ける。
+  // 未設定の間はボタン自体を出さない (inert) ため、既存の展開の見た目も変わらない
+  const savedLinksApiConfig = resolveSavedLinksConfig(dependencies);
+  const saveButtonRows: DiscordActionRowPayload[] = savedLinksApiConfig
+    ? [buildSaveButtonRow({ originalAuthorId: message.author.id, sourceMessageId: message.id })]
+    : [];
+
   const tweetRefs = extractTweetRefs(message.content);
   const oembedRefs = extractOEmbedRefs(message.content, config.providers);
   const apiRefs = extractApiRefs(message.content, config.providers);
@@ -247,6 +275,7 @@ export async function handleXEmbedMessage(
             sourceMessageId: message.id,
             enableReminders: config.enableReminders,
           }),
+          ...saveButtonRows,
         ],
         allowedMentions: { parse: [] },
       });
@@ -277,7 +306,7 @@ export async function handleXEmbedMessage(
       await message.reply({
         embeds: [buildOEmbedEmbed(data)],
         // oEmbed 展開のボタンは削除のみ (X 展開と同じ権限モデルで処理される)
-        components: [buildDeleteButtonRow(message.author.id)],
+        components: [buildDeleteButtonRow(message.author.id), ...saveButtonRows],
         allowedMentions: { parse: [] },
       });
       // 抑制は reply の成功後にだけ行う (X 側と同じ)
@@ -307,7 +336,7 @@ export async function handleXEmbedMessage(
       await message.reply({
         embeds: [buildApiEmbed(data)],
         // 公開 API 展開のボタンは削除のみ (X / oEmbed 展開と同じ権限モデルで処理される)
-        components: [buildDeleteButtonRow(message.author.id)],
+        components: [buildDeleteButtonRow(message.author.id), ...saveButtonRows],
         allowedMentions: { parse: [] },
       });
       // 抑制は reply の成功後にだけ行う (X / oEmbed 側と同じ)
@@ -379,6 +408,10 @@ export async function handleXEmbedComponent(
   }
   if (parsed.action === 'remind') {
     await handleRemindButton(context, interaction, parsed, config, dependencies);
+    return;
+  }
+  if (parsed.action === 'save') {
+    await handleSaveButton(context, interaction, parsed, dependencies);
     return;
   }
   await handleMediaButton(context, interaction, parsed, dependencies);
@@ -775,6 +808,74 @@ async function scheduleReminderAndConfirm(
     );
     await replyEphemeral(interaction, '後で通知を登録できませんでした。');
   }
+}
+
+/** 「あとで見る」Bot API の設定解決。依存注入があればそれを、無ければ env を使う */
+function resolveSavedLinksConfig(dependencies: XEmbedDependencies): SavedLinksApiConfig | null {
+  if (dependencies.savedLinksApiConfig !== undefined) return dependencies.savedLinksApiConfig;
+  return resolveSavedLinksApiConfig(process.env);
+}
+
+async function handleSaveButton(
+  context: XEmbedRuntimeContext,
+  interaction: XEmbedComponentInteraction,
+  parsed: ParsedXEmbedButtonCustomId,
+  dependencies: XEmbedDependencies,
+): Promise<void> {
+  // あとで見る保存は誰でも押せる (押した本人のライブラリに保存される)。
+  // 連打抑止のクールダウンだけ入れる (保存自体は API 側で冪等)
+  const apiConfig = resolveSavedLinksConfig(dependencies);
+  if (!apiConfig) {
+    // ボタン表示後に env が外れた場合などのフォールバック (通常はボタン自体が出ない)
+    await replyEphemeral(
+      interaction,
+      '「あとで見る」は現在利用できません（運営側の設定待ちです）。',
+    );
+    return;
+  }
+  if (!parsed.sourceMessageId) return;
+  if (!consumeButtonCooldown(`save:${context.guildId}:${interaction.user.id}`, dependencies)) {
+    await replyEphemeral(interaction, 'あとで見るボタンは少し時間を空けてから押してください。');
+    return;
+  }
+
+  // API 呼び出しは数秒かかり得るため、処理の前に ephemeral で応答を保留する
+  await deferInteraction(interaction, { flags: EPHEMERAL_FLAG });
+
+  // 保存対象は展開メッセージ自身の先頭 Embed から読む (URL は全プロバイダ共通で
+  // Embed の url、タイトルは oEmbed / 公開 API 展開にある場合だけ付く)
+  const embed = interaction.message.embeds?.[0];
+  const url = typeof embed?.url === 'string' ? embed.url : null;
+  if (!url || !/^https?:\/\//.test(url)) {
+    await replyEphemeral(interaction, '保存するリンクを取得できませんでした。');
+    return;
+  }
+  const title = typeof embed?.title === 'string' && embed.title.length > 0 ? embed.title : null;
+  const channelId = interaction.channelId ?? interaction.message.channelId ?? null;
+
+  const save =
+    dependencies.saveLink ??
+    ((config: SavedLinksApiConfig, input: SaveLinkInput) => saveLinkViaBotApi(config, input));
+  const result = await save(apiConfig, {
+    discordUserId: interaction.user.id,
+    guildId: context.guildId,
+    url,
+    title,
+    channelId,
+    messageId: parsed.sourceMessageId,
+  }).catch((): SaveLinkResult => ({ status: 'unavailable' }));
+
+  if (
+    result.status === 'unavailable' ||
+    result.status === 'failed' ||
+    result.status === 'auth_error'
+  ) {
+    context.logger.warn(
+      { guildId: context.guildId, userId: interaction.user.id, saveStatus: result.status },
+      'あとで見るへの保存に失敗しました',
+    );
+  }
+  await replyEphemeral(interaction, formatSaveLinkMessage(result));
 }
 
 function resolveReminderStore(
