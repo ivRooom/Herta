@@ -377,15 +377,11 @@ export const valorantManifest: PluginManifest = {
         },
         {
           name: 'store',
-          description: 'VALORANTストア連携（デイリー／ナイトマーケット）の入口を案内します',
+          description: '今日のデイリーストアを表示します（要ストア連携）',
         },
         {
           name: 'login',
           description: 'Riotモバイルの承認でVALORANTストア連携をします（スマホのみでも可）',
-        },
-        {
-          name: 'daily',
-          description: '今日のデイリーストアとフィーチャードバンドルを表示します（要ストア連携）',
         },
         {
           name: 'nightmarket',

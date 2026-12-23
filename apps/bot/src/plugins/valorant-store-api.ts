@@ -592,39 +592,6 @@ function storeHeaderLines(
   return lines;
 }
 
-function buildBundleEmbed(bundle: ValorantStoreBundleView): EmbedBuilder {
-  const bundleTitle = bundle.name ?? bundle.nameEn;
-  const embed = new EmbedBuilder()
-    .setColor(VALORANT_STORE_EMBED_COLOR)
-    .setTitle(bundleTitle ? escapeMarkdown(bundleTitle) : 'フィーチャードバンドル');
-  if (bundle.iconUrl) embed.setImage(bundle.iconUrl);
-  const lines: string[] = [];
-  if (bundle.totalDiscountedCostVp !== null) {
-    let price = `**${formatValorantVp(bundle.totalDiscountedCostVp)}**`;
-    if (
-      bundle.totalBaseCostVp !== null &&
-      bundle.totalBaseCostVp !== bundle.totalDiscountedCostVp
-    ) {
-      price += `（定価 ${formatValorantVp(bundle.totalBaseCostVp)}`;
-      if (bundle.discountPercent !== null) price += `・-${bundle.discountPercent}%`;
-      price += '）';
-    }
-    lines.push(price);
-  }
-  const remaining = formatValorantRemaining(bundle.durationRemainingSeconds);
-  if (remaining) lines.push(`終了まで: ${remaining}`);
-  if (bundle.items.length > 0) {
-    lines.push('', '**セット内容**');
-    for (const item of bundle.items) {
-      lines.push(
-        `・${displayName(item.name, item.nameEn)} — ${formatValorantVp(item.discountedCostVp)}`,
-      );
-    }
-  }
-  if (lines.length > 0) embed.setDescription(lines.join('\n'));
-  return embed;
-}
-
 function buildOfferEmbed(offer: ValorantStoreOfferView): EmbedBuilder {
   const embed = new EmbedBuilder().setTitle(displayName(offer.name, offer.nameEn));
   applyOfferCardStyle(embed, offer);
@@ -652,7 +619,11 @@ function walletHeaderLine(view: ValorantStoreTodayView): string | null {
   );
 }
 
-/** `/valorant daily`: ヘッダー＋バンドル＋デイリーオファー (最大6 Embed) */
+/**
+ * `/valorant store`: ヘッダー＋デイリーオファー。
+ * #1243 でバンドルの埋め込み表示は廃止した (バンドルはポータルで
+ * 確認できる)。Bot API の応答形 (view.featuredBundle) は不変。
+ */
 export function buildValorantStoreDailyEmbeds(view: ValorantStoreTodayView): EmbedBuilder[] {
   const headerLines = storeHeaderLines(view, view.daily.remainingSeconds, 'ストア更新まで');
   const walletLine = walletHeaderLine(view);
@@ -663,7 +634,6 @@ export function buildValorantStoreDailyEmbeds(view: ValorantStoreTodayView): Emb
     .setDescription(headerLines.join('\n') || '今日のオファー')
     .setFooter({ text: `取得: ${view.fetchedAt}` });
   const embeds = [header];
-  if (view.featuredBundle) embeds.push(buildBundleEmbed(view.featuredBundle));
   for (const offer of view.daily.offers) embeds.push(buildOfferEmbed(offer));
   return embeds;
 }
@@ -727,7 +697,7 @@ export function buildValorantWalletEmbed(view: ValorantStoreTodayView): EmbedBui
 }
 
 /* ------------------------------------------------------------------ */
-/* S10-19 (#1159): daily メッセージのボタンと、その先の表示            */
+/* S10-19 (#1159): store メッセージのボタンと、その先の表示            */
 /* ------------------------------------------------------------------ */
 
 /**
@@ -754,7 +724,7 @@ export function buildValorantStorePortalButton(): ButtonBuilder {
 }
 
 /**
- * ポータルボタンだけの行 (#1200)。daily 以外の表示
+ * ポータルボタンだけの行 (#1200)。store 以外の表示
  * (nightmarket / wallet) はこの行をそのまま足す。
  */
 export function buildValorantStorePortalComponents(): ActionRowBuilder<ButtonBuilder>[] {
@@ -762,8 +732,10 @@ export function buildValorantStorePortalComponents(): ActionRowBuilder<ButtonBui
 }
 
 /**
- * `/valorant daily` の下部ボタン。対象が無いボタンは出さないが、
- * ポータルへの導線 (#1200) は常時出す。
+ * `/valorant store` の下部ボタン。対象が無いボタンは出さないが、
+ * ポータルへの導線 (#1200) は常時出す。#1243 でバンドル一覧ボタンは
+ * 廃止した (parseValorantStoreButton の bundles は旧メッセージの
+ * ボタン互換のためだけに残す)。
  */
 export function buildValorantStoreDailyComponents(
   view: ValorantStoreTodayView,
@@ -775,14 +747,6 @@ export function buildValorantStoreDailyComponents(
       new ButtonBuilder()
         .setCustomId(`${VALORANT_STORE_BUTTON_PREFIX}accessory:${ownerId}`)
         .setLabel('アクセサリーストアを表示')
-        .setStyle(ButtonStyle.Secondary),
-    );
-  }
-  if (view.featuredBundle) {
-    buttons.push(
-      new ButtonBuilder()
-        .setCustomId(`${VALORANT_STORE_BUTTON_PREFIX}bundles:${ownerId}`)
-        .setLabel('バンドル一覧を表示')
         .setStyle(ButtonStyle.Secondary),
     );
   }

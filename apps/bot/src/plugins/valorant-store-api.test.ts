@@ -361,23 +361,19 @@ describe('formatting helpers', () => {
 });
 
 describe('embed builders', () => {
-  it('builds header + bundle + offer embeds for the daily store', () => {
+  it('builds header + offer embeds for the store, without a bundle embed (#1243)', () => {
     const embeds = buildValorantStoreDailyEmbeds(sampleView()).map((embed) => embed.data);
-    expect(embeds).toHaveLength(4);
+    expect(embeds).toHaveLength(3);
     expect(embeds[0]?.title).toBe('今日のストア');
     expect(embeds[0]?.description).toContain('Player#JP1');
     expect(embeds[0]?.description).toContain('あと5時間12分');
     expect(embeds[0]?.color).toBe(0xff4655);
-    expect(embeds[1]?.title).toBe('プライム バンドル');
-    expect(embeds[1]?.image?.url).toBe('https://img.example.test/prime-bundle.png');
-    expect(embeds[1]?.description).toContain('7,100 VP');
-    expect(embeds[1]?.description).toContain('12,625 VP');
-    expect(embeds[1]?.description).toContain('-44%');
-    expect(embeds[1]?.description).toContain('プライム ガーディアン');
-    expect(embeds[2]?.title).toBe('プライム ガーディアン');
-    expect(embeds[2]?.image?.url).toBe('https://img.example.test/prime-guardian.png');
-    expect(embeds[2]?.description).toContain('1,775 VP');
-    expect(embeds[3]?.title).toBe('名称未取得のアイテム');
+    // sampleView には featuredBundle があるが、バンドルの埋め込みは出さない
+    expect(embeds.map((embed) => embed.title)).not.toContain('プライム バンドル');
+    expect(embeds[1]?.title).toBe('プライム ガーディアン');
+    expect(embeds[1]?.image?.url).toBe('https://img.example.test/prime-guardian.png');
+    expect(embeds[1]?.description).toContain('1,775 VP');
+    expect(embeds[2]?.title).toBe('名称未取得のアイテム');
   });
 
   it('builds night market embeds with the discount up front', () => {
@@ -461,7 +457,7 @@ describe('S10-19 display enhancements', () => {
 
   it('adds video link fields to offers that carry videos', () => {
     const embeds = buildValorantStoreDailyEmbeds(sampleView()).map((embed) => embed.data);
-    const withVideos = embeds[2];
+    const withVideos = embeds[1];
     const fields = Object.fromEntries(
       (withVideos?.fields ?? []).map((field) => [field.name, field.value]),
     );
@@ -471,7 +467,7 @@ describe('S10-19 display enhancements', () => {
     expect(fields['各ヴァリアントの動画']).toBe(
       '[ブルー](https://cdn.example.test/chroma-blue.mp4)',
     );
-    const withoutVideos = embeds[3];
+    const withoutVideos = embeds[2];
     expect(withoutVideos?.fields ?? []).toHaveLength(0);
   });
 
@@ -483,8 +479,8 @@ describe('S10-19 display enhancements', () => {
       highlightColor: 'f59552ff',
     };
     const embeds = buildValorantStoreDailyEmbeds(view).map((embed) => embed.data);
-    expect(embeds[2]?.color).toBe(0xf59552);
-    expect(embeds[2]?.thumbnail?.url).toBe('https://img.example.test/tier.png');
+    expect(embeds[1]?.color).toBe(0xf59552);
+    expect(embeds[1]?.thumbnail?.url).toBe('https://img.example.test/tier.png');
   });
 
   it('builds the accessory store embeds behind the button', () => {
@@ -524,28 +520,26 @@ describe('S10-19 display enhancements', () => {
     expect(embeds[0]?.description).toContain('フィーチャードバンドルはありません');
   });
 
-  it('builds both buttons only when their targets exist, plus the portal link', () => {
+  it('builds the accessory button only when its target exists, plus the portal link (#1243)', () => {
     const rows = buildValorantStoreDailyComponents(sampleView(), 'owner-1');
     expect(rows).toHaveLength(1);
     const buttons = rows[0]!.components.map(
       (button) => button.toJSON() as { custom_id?: string; label?: string; url?: string },
     );
+    // sampleView には featuredBundle もあるが、バンドル一覧ボタンは出さない
     expect(buttons.map((button) => button.custom_id)).toEqual([
       `${VALORANT_STORE_BUTTON_PREFIX}accessory:owner-1`,
-      `${VALORANT_STORE_BUTTON_PREFIX}bundles:owner-1`,
       undefined,
     ]);
     expect(buttons.map((button) => button.label)).toEqual([
       'アクセサリーストアを表示',
-      'バンドル一覧を表示',
       'メンバーポータルで確認する',
     ]);
-    expect(buttons[2]?.url).toBe(VALORANT_STORE_PORTAL_URL);
+    expect(buttons[1]?.url).toBe(VALORANT_STORE_PORTAL_URL);
     expect(VALORANT_STORE_PORTAL_URL).toBe('https://member.ivrm.jp/games/valorant#store');
 
     const view = sampleView();
     view.accessory = null;
-    view.featuredBundle = null;
     const portalOnly = buildValorantStoreDailyComponents(view, 'owner-1');
     expect(portalOnly).toHaveLength(1);
     const portalButtons = portalOnly[0]!.components.map(
@@ -604,7 +598,7 @@ describe('S10-19 display enhancements', () => {
     };
     const embeds = buildValorantStoreDailyEmbeds(view).map((embed) => embed.data);
     const fields = Object.fromEntries(
-      (embeds[2]?.fields ?? []).map((field) => [field.name, field.value]),
+      (embeds[1]?.fields ?? []).map((field) => [field.name, field.value]),
     );
     expect(fields['各ヴァリアントの動画']).toBe(
       '[レッド](https://cdn.example.test/chroma-red.mp4) [ヴァリアント2](https://cdn.example.test/chroma-none.mp4)',
