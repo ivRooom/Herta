@@ -3,6 +3,11 @@ import { normalizeModerationConfig, type ModerationConfig } from './config.js';
 import { recordModerationDetection } from './detection-history.js';
 import { AutomaticModerationDetector, type AutomaticModerationFinding } from './detection.js';
 import {
+  createSafeBrowsingClientFromEnv,
+  evaluateSafeBrowsingFindings,
+  type SafeBrowsingClient,
+} from './safe-browsing.js';
+import {
   isSeverityAtLeast,
   normalizeModerationEnforcementConfig,
   resolveAutomaticEnforcementPolicy,
@@ -157,6 +162,14 @@ export function isAutomaticActionBlockedForGuildOwner(action: AutomaticEnforceme
 }
 
 const detectors = new Map<string, AutomaticModerationDetector>();
+let safeBrowsingClient: SafeBrowsingClient | null | undefined;
+
+function getSafeBrowsingClient(): SafeBrowsingClient | null {
+  if (safeBrowsingClient === undefined) {
+    safeBrowsingClient = createSafeBrowsingClientFromEnv();
+  }
+  return safeBrowsingClient;
+}
 // 現在の本番はBot単一プロセス構成。将来shard/複数process化する場合はRedis共有へ移行する。
 const alertCooldowns = new Map<string, number>();
 
@@ -222,21 +235,33 @@ async function observeAutomaticModeration(
   const roleIds = config.autoExemptRoleIds.filter((roleId) =>
     message.member?.roles.cache.has(roleId),
   );
-  const findings = detector.evaluate(
-    {
-      guildId: context.guildId,
-      channelId: message.channelId,
-      userId: message.author.id,
-      roleIds,
-      content: message.content,
-      mentionCount:
-        message.mentions.users.size +
-        message.mentions.roles.size +
-        (message.mentions.everyone ? 1 : 0),
-      createdAtMs: message.createdTimestamp,
-    },
-    config,
-  );
+  const snapshot = {
+    guildId: context.guildId,
+    channelId: message.channelId,
+    userId: message.author.id,
+    roleIds,
+    content: message.content,
+    mentionCount:
+      message.mentions.users.size +
+      message.mentions.roles.size +
+      (message.mentions.everyone ? 1 : 0),
+    createdAtMs: message.createdTimestamp,
+  };
+  const findings = detector.evaluate(snapshot, config);
+  if (config.autoSafeBrowsingEnabled) {
+    const safeBrowsingFindings = await evaluateSafeBrowsingFindings({
+      message: snapshot,
+      config,
+      client: getSafeBrowsingClient(),
+      onError: (error) => {
+        context.logger.warn(
+          { err: error, guildId: context.guildId, messageId: message.id },
+          'Safe Browsing照合に失敗したためURL検知をスキップしました',
+        );
+      },
+    });
+    findings.push(...safeBrowsingFindings);
+  }
   if (findings.length === 0) return;
 
   const insertedFindings: InsertedFinding[] = [];
