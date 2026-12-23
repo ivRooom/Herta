@@ -83,6 +83,24 @@ describe('Moderation enforcement config', () => {
     ).toMatchObject({ selector: 'word_regex:2', action: 'ban', severity: 'critical' });
   });
 
+  it('url_maliciousはselectorでポリシーを解決でき、未設定時はobserveになる', () => {
+    const config = normalizeModerationEnforcementConfig({
+      autoEnforcementPolicies: [{ selector: 'url_malicious', action: 'delete', severity: 'high' }],
+    });
+
+    expect(config.autoEnforcementPolicies).toHaveLength(1);
+    expect(
+      resolveAutomaticEnforcementPolicy(config.autoEnforcementPolicies, {
+        kind: 'url_malicious',
+      }),
+    ).toMatchObject({ selector: 'url_malicious', action: 'delete', severity: 'high' });
+    expect(resolveAutomaticEnforcementPolicy([], { kind: 'url_malicious' })).toMatchObject({
+      selector: 'url_malicious',
+      action: 'observe',
+      severity: 'low',
+    });
+  });
+
   it('未設定findingはlow/observeへフォールバックする', () => {
     const policy = resolveAutomaticEnforcementPolicy([], {
       kind: 'mention_burst',

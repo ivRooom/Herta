@@ -1,6 +1,6 @@
 {
   "name": "@herta/plugin-moderation",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
@@ -32,6 +32,10 @@
     "./detection": {
       "types": "./src/detection.ts",
       "default": "./dist/detection.js"
+    },
+    "./safe-browsing": {
+      "types": "./src/safe-browsing.ts",
+      "default": "./dist/safe-browsing.js"
     },
     "./detection-history": {
       "types": "./src/detection-history.ts",

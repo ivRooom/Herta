@@ -19,6 +19,7 @@ export interface ModerationConfig {
   autoRegexPatterns: string[];
   autoInviteFilterEnabled: boolean;
   autoInviteAllowlist: string[];
+  autoSafeBrowsingEnabled: boolean;
   autoMentionLimit: number;
   autoBurstMessageLimit: number;
   autoBurstWindowSeconds: number;
@@ -49,6 +50,7 @@ export const DEFAULT_MODERATION_CONFIG: ModerationConfig = {
   autoRegexPatterns: [],
   autoInviteFilterEnabled: false,
   autoInviteAllowlist: [],
+  autoSafeBrowsingEnabled: false,
   autoMentionLimit: 0,
   autoBurstMessageLimit: 0,
   autoBurstWindowSeconds: 10,
@@ -116,6 +118,10 @@ export function normalizeModerationConfig(value: unknown): ModerationConfig {
       DEFAULT_MODERATION_CONFIG.autoInviteFilterEnabled,
     ),
     autoInviteAllowlist: normalizeInviteCodes(config.autoInviteAllowlist),
+    autoSafeBrowsingEnabled: booleanValue(
+      config.autoSafeBrowsingEnabled,
+      DEFAULT_MODERATION_CONFIG.autoSafeBrowsingEnabled,
+    ),
     autoMentionLimit: clampInteger(
       config.autoMentionLimit,
       DEFAULT_MODERATION_CONFIG.autoMentionLimit,
