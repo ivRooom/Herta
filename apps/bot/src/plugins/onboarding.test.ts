@@ -1,9 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import type { PluginRuntimeContext } from '@herta/plugin-sdk';
+import sharp from 'sharp';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   normalizeOnboardingConfig,
   onboardingPlugin,
   renderOnboardingMessage,
+  type OnboardingConfig,
 } from './onboarding.js';
+
+const AVATAR_URL = 'https://cdn.discordapp.com/avatars/223456789012345678/abcdef.png?size=256';
 
 describe('Onboarding v1', () => {
   it('Welcome commandと参加・退出eventを定義する', () => {
@@ -26,7 +31,48 @@ describe('Onboarding v1', () => {
       autoRoleEnabled: false,
       autoRoleIds: [],
       mentionNewMember: true,
+      welcomeCardEnabled: false,
+      welcomeCardBackgroundPreset: 'sky',
+      welcomeCardBackgroundUrl: null,
     });
+  });
+
+  it('ウェルカムカード設定を正規化する', () => {
+    const config = normalizeOnboardingConfig({
+      welcomeCardEnabled: true,
+      welcomeCardBackgroundPreset: 'night',
+      welcomeCardBackgroundUrl: ' https://example.com/bg.png ',
+    });
+    expect(config.welcomeCardEnabled).toBe(true);
+    expect(config.welcomeCardBackgroundPreset).toBe('night');
+    expect(config.welcomeCardBackgroundUrl).toBe('https://example.com/bg.png');
+  });
+
+  it('不正な背景プリセットとURLを安全な値へ戻す', () => {
+    const config = normalizeOnboardingConfig({
+      welcomeCardBackgroundPreset: 'rainbow',
+      welcomeCardBackgroundUrl: 'http://example.com/bg.png',
+    });
+    expect(config.welcomeCardBackgroundPreset).toBe('sky');
+    expect(config.welcomeCardBackgroundUrl).toBeNull();
+    expect(
+      normalizeOnboardingConfig({ welcomeCardBackgroundUrl: 'not a url' }).welcomeCardBackgroundUrl,
+    ).toBeNull();
+    expect(
+      normalizeOnboardingConfig({ welcomeCardBackgroundUrl: 42 }).welcomeCardBackgroundUrl,
+    ).toBeNull();
+  });
+
+  it('Studio向けmanifestにカード設定と本文の説明がある', () => {
+    const properties = onboardingPlugin.manifest.configSchema.properties as Record<
+      string,
+      { description?: string }
+    >;
+    expect(properties.welcomeCardEnabled).toBeDefined();
+    expect(properties.welcomeCardBackgroundPreset).toBeDefined();
+    expect(properties.welcomeCardBackgroundUrl).toBeDefined();
+    expect(properties.welcomeMessage?.description).toContain('{username}');
+    expect(properties.welcomeMessage?.description).toContain('<#チャンネルID>');
   });
 
   it('不正IDと重複Roleを除去し最大10件へ制限する', () => {
@@ -77,5 +123,144 @@ describe('Onboarding v1', () => {
       memberCount: 1,
     });
     expect(rendered).toHaveLength(1_500);
+  });
+});
+
+describe('ウェルカムカード添付 (#511 S2)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function fakeContext(config: Record<string, unknown>): PluginRuntimeContext<OnboardingConfig> {
+    return {
+      config,
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+    } as unknown as PluginRuntimeContext<OnboardingConfig>;
+  }
+
+  type SendCallOptions = {
+    content: string;
+    files?: Array<{ attachment: Buffer; name: string }>;
+  };
+
+  function createSend() {
+    return vi.fn<(options: SendCallOptions) => Promise<void>>(async () => undefined);
+  }
+
+  function fakeGuild(send: ReturnType<typeof createSend>) {
+    const channel = { isTextBased: () => true, send };
+    return {
+      id: '123456789012345678',
+      name: 'ivRooom',
+      memberCount: 65,
+      members: { me: null },
+      roles: { fetch: async () => null },
+      channels: { fetch: async () => channel },
+    };
+  }
+
+  function fakeMember(send: ReturnType<typeof createSend>) {
+    return {
+      id: '223456789012345678',
+      user: { id: '223456789012345678', username: 'kouki0394', bot: false },
+      displayAvatarURL: () => AVATAR_URL,
+      guild: fakeGuild(send),
+      roles: { add: async () => undefined },
+    };
+  }
+
+  async function runMemberAdd(
+    config: Record<string, unknown>,
+    send: ReturnType<typeof createSend>,
+  ): Promise<void> {
+    const events = onboardingPlugin.provideEvents?.(fakeContext(config)) ?? [];
+    const addHandler = events.find((item) => item.event === 'guildMemberAdd');
+    await addHandler?.handler(fakeContext(config), fakeMember(send));
+  }
+
+  async function stubAvatarFetch(): Promise<void> {
+    const png = await sharp({
+      create: {
+        width: 96,
+        height: 96,
+        channels: 4,
+        background: { r: 214, g: 48, b: 84, alpha: 1 },
+      },
+    })
+      .png()
+      .toBuffer();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        arrayBuffer: async () => new Uint8Array(png).buffer as ArrayBuffer,
+      })),
+    );
+  }
+
+  it('カード有効時は参加メッセージへPNGを添付する', async () => {
+    await stubAvatarFetch();
+    const send = createSend();
+    await runMemberAdd(
+      { welcomeEnabled: true, welcomeChannelId: '111222333', welcomeCardEnabled: true },
+      send,
+    );
+    expect(send).toHaveBeenCalledTimes(1);
+    const options = send.mock.calls[0]![0];
+    expect(options.content).toContain('<@223456789012345678>');
+    expect(options.files).toHaveLength(1);
+    expect(options.files?.[0]?.name).toBe('welcome-card.png');
+    expect(Buffer.isBuffer(options.files?.[0]?.attachment)).toBe(true);
+    // PNG signature
+    expect(options.files?.[0]?.attachment.subarray(0, 2).toString('hex')).toBe('8950');
+  });
+
+  it('カード無効時は従来どおりテキストのみ投稿する', async () => {
+    const send = createSend();
+    await runMemberAdd({ welcomeEnabled: true, welcomeChannelId: '111222333' }, send);
+    expect(send).toHaveBeenCalledTimes(1);
+    const options = send.mock.calls[0]![0];
+    expect(options.files).toBeUndefined();
+  });
+
+  it('アバター取得に失敗してもカード添付を継続する', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error('network down');
+      }),
+    );
+    const send = createSend();
+    await runMemberAdd(
+      { welcomeEnabled: true, welcomeChannelId: '111222333', welcomeCardEnabled: true },
+      send,
+    );
+    const options = send.mock.calls[0]![0];
+    expect(options.files).toHaveLength(1);
+  });
+
+  it('/welcome test でもカード付きでテスト投稿する', async () => {
+    await stubAvatarFetch();
+    const send = createSend();
+    const config = { welcomeCardEnabled: true };
+    const [command] = onboardingPlugin.provideCommands?.(fakeContext(config)) ?? [];
+    const interaction = {
+      guildId: '123456789012345678',
+      guild: fakeGuild(send),
+      channel: { isTextBased: () => true, send },
+      memberPermissions: { has: () => true },
+      user: {
+        id: '999999999999999999',
+        username: 'admin-user',
+        displayAvatarURL: () => AVATAR_URL,
+      },
+      options: { getSubcommand: () => 'test' },
+      reply: vi.fn(async () => undefined),
+    };
+    await command?.execute(interaction as never);
+    expect(send).toHaveBeenCalledTimes(1);
+    const options = send.mock.calls[0]![0];
+    expect(options.content).toContain('現在のメンバー数は65人です');
+    expect(options.files).toHaveLength(1);
   });
 });

@@ -3,8 +3,8 @@ import type { PluginManifest } from '@herta/shared';
 export const onboardingManifest: PluginManifest = {
   id: 'onboarding',
   name: 'Onboarding',
-  version: '1.0.0',
-  description: '参加・退出メッセージと新規メンバーへのAuto Roleを提供します',
+  version: '1.1.0',
+  description: '参加・退出メッセージ、ウェルカムカードと新規メンバーへのAuto Roleを提供します',
   author: { name: 'Herta' },
   category: 'utility',
   permissions: [
@@ -34,7 +34,8 @@ export const onboardingManifest: PluginManifest = {
       welcomeMessage: {
         type: 'string',
         title: '参加メッセージ',
-        description: '{user} / {server} / {memberCount} を利用できます',
+        description:
+          '{user} / {username} / {server} / {memberCount} を利用できます。チャンネルへの誘導は <#チャンネルID> 形式で書けます',
         minLength: 1,
         maxLength: 1500,
         default: '👋 {user}、{server}へようこそ！現在のメンバー数は{memberCount}人です。',
@@ -83,6 +84,29 @@ export const onboardingManifest: PluginManifest = {
         title: '参加メッセージで新規メンバーをメンションする',
         default: true,
       },
+      welcomeCardEnabled: {
+        type: 'boolean',
+        title: '参加メッセージにウェルカムカード画像を添付する',
+        description:
+          '「<名前>がサーバーに参加しました／N人目のメンバー」のカード画像（1200×630）を参加メッセージへ添付します。生成に失敗した場合はテキストのみで投稿します。',
+        default: false,
+      },
+      welcomeCardBackgroundPreset: {
+        type: 'string',
+        title: 'ウェルカムカードの背景プリセット',
+        description:
+          'カスタム背景画像URLが未設定の場合に使う組み込み背景です（sky=あおぞら／sunset=ゆうやけ／night=よる）。',
+        enum: ['sky', 'sunset', 'night'],
+        default: 'sky',
+      },
+      welcomeCardBackgroundUrl: {
+        type: ['string', 'null'],
+        title: 'ウェルカムカードの背景画像URL',
+        description:
+          'https の画像URLを指定するとプリセットより優先されます。取得・検証に失敗した場合はプリセットへ自動で切り替わります。',
+        maxLength: 2048,
+        default: null,
+      },
     },
     required: [
       'enabled',
@@ -95,6 +119,9 @@ export const onboardingManifest: PluginManifest = {
       'autoRoleEnabled',
       'autoRoleIds',
       'mentionNewMember',
+      'welcomeCardEnabled',
+      'welcomeCardBackgroundPreset',
+      'welcomeCardBackgroundUrl',
     ],
   },
   events: ['guildMemberAdd', 'guildMemberRemove'],
