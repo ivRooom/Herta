@@ -46,7 +46,11 @@ export function resolveSavedLinksApiConfig(
   try {
     const url = new URL(rawUrl);
     if (url.protocol !== 'https:' && url.hostname !== 'localhost') return null;
-    return { apiBaseUrl: rawUrl.replace(/\/+$/, ''), secret };
+    // 末尾スラッシュの除去は正規表現を使わず線形走査で行う
+    // (CodeQL: polynomial regular expression on uncontrolled data の回避)
+    let end = rawUrl.length;
+    while (end > 0 && rawUrl[end - 1] === '/') end -= 1;
+    return { apiBaseUrl: rawUrl.slice(0, end), secret };
   } catch {
     return null;
   }

@@ -35,6 +35,16 @@ describe('resolveSavedLinksApiConfig', () => {
     ).toEqual({ apiBaseUrl: 'https://api.ivrm.jp', secret: 'secret' });
   });
 
+  it('末尾スラッシュが大量にある URL でも線形時間で処理できる', () => {
+    const hostile = `https://api.ivrm.jp${'/'.repeat(100_000)}`;
+    expect(
+      resolveSavedLinksApiConfig({
+        IVRM_WEB_API_BASE_URL: hostile,
+        HERTA_SAVED_LINKS_BOT_SECRET: 'secret',
+      }),
+    ).toEqual({ apiBaseUrl: 'https://api.ivrm.jp', secret: 'secret' });
+  });
+
   it('どちらか欠ければ null (機能は不活性)', () => {
     expect(resolveSavedLinksApiConfig({})).toBeNull();
     expect(resolveSavedLinksApiConfig({ IVRM_WEB_API_BASE_URL: 'https://api.ivrm.jp' })).toBeNull();
