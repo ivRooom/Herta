@@ -191,6 +191,98 @@ export const moderationManifest: PluginManifest = {
         maximum: 3600,
         default: 60,
       },
+      violationScoreEnabled: {
+        type: 'boolean',
+        title: '違反点数制を有効化する',
+        description:
+          'OFFでは点数台帳に何も記録しません。配点・減衰・閾値は暫定既定値のため、有効化前に内容を確認してください',
+        default: false,
+      },
+      violationScoreDecayDays: {
+        type: 'integer',
+        title: '違反点数の有効期間（日）',
+        description: 'この期間を過ぎた点数は現在値から外れます（永久累積にはしません）',
+        minimum: 1,
+        maximum: 365,
+        default: 30,
+      },
+      violationScorePoints: {
+        type: 'array',
+        title: '検知種別ごとの違反点数',
+        description: '種別ごとに加算する点数です。0にするとその種別は加算されません',
+        maxItems: 9,
+        default: [
+          { kind: 'word_exact', points: 1 },
+          { kind: 'word_contains', points: 1 },
+          { kind: 'word_regex', points: 1 },
+          { kind: 'invite_link', points: 1 },
+          { kind: 'mention_burst', points: 1 },
+          { kind: 'message_burst', points: 1 },
+          { kind: 'duplicate_message', points: 1 },
+          { kind: 'url_malicious', points: 5 },
+          { kind: 'spam_image', points: 5 },
+        ],
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            kind: {
+              type: 'string',
+              enum: [
+                'word_exact',
+                'word_contains',
+                'word_regex',
+                'invite_link',
+                'mention_burst',
+                'message_burst',
+                'duplicate_message',
+                'url_malicious',
+                'spam_image',
+              ],
+            },
+            points: {
+              type: 'integer',
+              minimum: 0,
+              maximum: 100,
+            },
+          },
+          required: ['kind', 'points'],
+        },
+      },
+      violationScoreThresholds: {
+        type: 'array',
+        title: '違反点数の閾値処置',
+        description: '累積点数が閾値を新たに跨いだ時だけ、最も高い到達閾値の処置を1回実行します',
+        maxItems: 20,
+        default: [
+          { points: 5, action: 'warn', timeoutMinutes: 10 },
+          { points: 10, action: 'timeout', timeoutMinutes: 10 },
+          { points: 20, action: 'kick', timeoutMinutes: 10 },
+          { points: 30, action: 'ban', timeoutMinutes: 10 },
+        ],
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            points: {
+              type: 'integer',
+              minimum: 1,
+              maximum: 1000,
+            },
+            action: {
+              type: 'string',
+              enum: ['warn', 'timeout', 'kick', 'ban', 'blacklist'],
+            },
+            timeoutMinutes: {
+              type: 'integer',
+              minimum: 1,
+              maximum: 40320,
+              default: 10,
+            },
+          },
+          required: ['points', 'action', 'timeoutMinutes'],
+        },
+      },
       autoCaseOnConfirmedEnabled: {
         type: 'boolean',
         title: '正検知確定時にCaseを自動作成する',

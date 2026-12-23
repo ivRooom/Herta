@@ -40,6 +40,8 @@ model Guild {
   guildPlugins            GuildPlugin[]
   rules                   Rule[]
   moderationDetections    ModerationDetectionEvent[]
+  moderationViolationScores ModerationViolationScoreEvent[]
+  moderationViolationThresholdActions ModerationViolationThresholdAction[]
   vcRecapSessions         VcRecapSession[]
   valorantRoster          ValorantRoster?
   valorantPickSessions    ValorantPickSession[]
@@ -949,6 +951,40 @@ model ModerationBlacklistEntry {
   @@index([guildId, active, createdAt(sort: Desc)])
   @@index([userId])
   @@map("moderation_blacklist_entries")
+}
+
+model ModerationViolationScoreEvent {
+  id             String   @id @default(uuid())
+  guildId        String   @map("guild_id")
+  userId         String   @map("user_id")
+  detectionId    String?  @map("detection_id") @db.Uuid
+  detectionKind  String   @map("detection_kind")
+  points         Int
+  idempotencyKey String   @unique @map("idempotency_key")
+  occurredAt     DateTime @map("occurred_at") @db.Timestamptz(3)
+  expiresAt      DateTime @map("expires_at") @db.Timestamptz(3)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  guild          Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@index([guildId, userId, expiresAt])
+  @@index([guildId, userId, occurredAt(sort: Desc)])
+  @@map("moderation_violation_score_events")
+}
+
+model ModerationViolationThresholdAction {
+  id              String   @id @default(uuid())
+  guildId         String   @map("guild_id")
+  userId          String   @map("user_id")
+  thresholdPoints Int      @map("threshold_points")
+  action          String
+  scoreEventId    String   @map("score_event_id") @db.Uuid
+  scoreAfter      Int      @map("score_after")
+  idempotencyKey  String   @unique @map("idempotency_key")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  guild           Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@index([guildId, userId, createdAt(sort: Desc)])
+  @@map("moderation_violation_threshold_actions")
 }
 
 // ============================================================
