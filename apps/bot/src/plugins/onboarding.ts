@@ -5,6 +5,11 @@ import {
   type PluginEventHandler,
   type PluginRuntimeContext,
 } from '@herta/plugin-sdk';
+import {
+  renderWelcomeCard,
+  WELCOME_CARD_BACKGROUND_PRESETS,
+  type WelcomeCardBackgroundPreset,
+} from './welcome-card.js';
 
 const EPHEMERAL_FLAG = 64;
 const MANAGE_GUILD_PERMISSION = 32n;
@@ -24,6 +29,9 @@ export interface OnboardingConfig {
   autoRoleEnabled: boolean;
   autoRoleIds: string[];
   mentionNewMember: boolean;
+  welcomeCardEnabled: boolean;
+  welcomeCardBackgroundPreset: WelcomeCardBackgroundPreset;
+  welcomeCardBackgroundUrl: string | null;
 }
 
 export interface OnboardingTemplateContext {
@@ -43,11 +51,17 @@ interface OnboardingRole {
   editable: boolean;
 }
 
+interface OnboardingMessageFile {
+  attachment: Buffer;
+  name: string;
+}
+
 interface OnboardingChannel {
   isTextBased(): boolean;
   send(options: {
     content: string;
     allowedMentions: { parse: []; users?: string[] };
+    files?: OnboardingMessageFile[];
   }): Promise<unknown>;
 }
 
@@ -73,6 +87,7 @@ interface OnboardingMember {
   roles: {
     add(roleIds: string[]): Promise<unknown>;
   };
+  displayAvatarURL?(options?: { extension?: 'png'; size?: number }): string;
 }
 
 interface OnboardingCommandOptions {
@@ -84,7 +99,11 @@ interface OnboardingCommandInteraction {
   guild: OnboardingGuild | null;
   channel: OnboardingChannel | null;
   memberPermissions: OnboardingPermissions | null;
-  user: { id: string; username: string };
+  user: {
+    id: string;
+    username: string;
+    displayAvatarURL?(options?: { extension?: 'png'; size?: number }): string;
+  };
   options: OnboardingCommandOptions;
   reply(options: {
     content: string;
@@ -154,6 +173,9 @@ export function normalizeOnboardingConfig(value: unknown): OnboardingConfig {
     autoRoleIds,
     mentionNewMember:
       source.mentionNewMember === undefined ? true : source.mentionNewMember === true,
+    welcomeCardEnabled: source.welcomeCardEnabled === true,
+    welcomeCardBackgroundPreset: normalizedBackgroundPreset(source.welcomeCardBackgroundPreset),
+    welcomeCardBackgroundUrl: normalizedBackgroundUrl(source.welcomeCardBackgroundUrl),
   };
 }
 
@@ -282,16 +304,85 @@ async function sendConfiguredMessage(
       serverName: member.guild.name,
       memberCount: member.guild.memberCount,
     });
-    const mention = isWelcome && normalizeOnboardingConfig(context.config).mentionNewMember;
+    const config = normalizeOnboardingConfig(context.config);
+    const mention = isWelcome && config.mentionNewMember;
+    const files = isWelcome
+      ? await buildWelcomeCardFiles(context, member.guild.id, config, {
+          username: member.user.username,
+          memberCount: member.guild.memberCount,
+          avatarUrl: resolveMemberAvatarUrl(member),
+        })
+      : undefined;
     await channel.send({
       content,
       allowedMentions: mention ? { parse: [], users: [member.user.id] } : { parse: [] },
+      ...(files ? { files } : {}),
     });
   } catch (error) {
     context.logger.error(
       { err: error, guildId: member.guild.id, channelId },
       'Onboardingメッセージの投稿に失敗しました',
     );
+  }
+}
+
+const MAX_CONCURRENT_WELCOME_CARD_RENDERS = 2;
+let activeWelcomeCardRenders = 0;
+
+/**
+ * Builds the welcome card attachment for a join/test message.
+ * Returns undefined whenever the card is disabled, the concurrent
+ * render cap is reached, or generation fails — the caller then
+ * posts the text message alone (the card never replaces the text).
+ */
+async function buildWelcomeCardFiles(
+  context: OnboardingRuntimeContext,
+  guildId: string,
+  config: OnboardingConfig,
+  input: { username: string; memberCount: number; avatarUrl: string | null },
+): Promise<OnboardingMessageFile[] | undefined> {
+  if (!config.welcomeCardEnabled) return undefined;
+  if (activeWelcomeCardRenders >= MAX_CONCURRENT_WELCOME_CARD_RENDERS) {
+    context.logger.warn(
+      { guildId },
+      'Welcomeカードの同時生成上限に達したためテキストのみで投稿します',
+    );
+    return undefined;
+  }
+  activeWelcomeCardRenders += 1;
+  try {
+    const card = await renderWelcomeCard({
+      username: input.username,
+      memberCount: input.memberCount,
+      avatarUrl: input.avatarUrl,
+      backgroundPreset: config.welcomeCardBackgroundPreset,
+      backgroundUrl: config.welcomeCardBackgroundUrl,
+    });
+    return [{ attachment: card, name: 'welcome-card.png' }];
+  } catch (error) {
+    context.logger.warn(
+      { err: error, guildId },
+      'Welcomeカードの生成に失敗したためテキストのみで投稿します',
+    );
+    return undefined;
+  } finally {
+    activeWelcomeCardRenders -= 1;
+  }
+}
+
+function resolveMemberAvatarUrl(member: OnboardingMember): string | null {
+  try {
+    return member.displayAvatarURL?.({ extension: 'png', size: 256 }) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveUserAvatarUrl(user: OnboardingCommandInteraction['user']): string | null {
+  try {
+    return user.displayAvatarURL?.({ extension: 'png', size: 256 }) ?? null;
+  } catch {
+    return null;
   }
 }
 
@@ -344,7 +435,16 @@ async function executeWelcomeCommand(
       });
       return;
     }
-    await interaction.channel.send({ content: welcome, allowedMentions: { parse: [] } });
+    const files = await buildWelcomeCardFiles(context, interaction.guild.id, config, {
+      username: interaction.user.username,
+      memberCount: interaction.guild.memberCount,
+      avatarUrl: resolveUserAvatarUrl(interaction.user),
+    });
+    await interaction.channel.send({
+      content: welcome,
+      allowedMentions: { parse: [] },
+      ...(files ? { files } : {}),
+    });
     await interaction.reply({
       content: 'Welcomeメッセージをこのチャンネルへテスト投稿しました。',
       flags: EPHEMERAL_FLAG,
@@ -358,6 +458,26 @@ async function executeWelcomeCommand(
     flags: EPHEMERAL_FLAG,
     allowedMentions: { parse: [] },
   });
+}
+
+function normalizedBackgroundPreset(value: unknown): WelcomeCardBackgroundPreset {
+  return typeof value === 'string' &&
+    (WELCOME_CARD_BACKGROUND_PRESETS as readonly string[]).includes(value)
+    ? (value as WelcomeCardBackgroundPreset)
+    : 'sky';
+}
+
+const MAX_BACKGROUND_URL_LENGTH = 2048;
+
+function normalizedBackgroundUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_BACKGROUND_URL_LENGTH) return null;
+  try {
+    return new URL(trimmed).protocol === 'https:' ? trimmed : null;
+  } catch {
+    return null;
+  }
 }
 
 function normalizedMessage(value: unknown, fallback: string): string {
