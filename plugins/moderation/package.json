@@ -37,6 +37,14 @@
       "types": "./src/safe-browsing.ts",
       "default": "./dist/safe-browsing.js"
     },
+    "./spam-image": {
+      "types": "./src/spam-image.ts",
+      "default": "./dist/spam-image.js"
+    },
+    "./spam-image-registry": {
+      "types": "./src/spam-image-registry.ts",
+      "default": "./dist/spam-image-registry.js"
+    },
     "./detection-history": {
       "types": "./src/detection-history.ts",
       "default": "./dist/detection-history.js"
@@ -65,7 +73,8 @@
   "dependencies": {
     "@herta/discord-ui": "workspace:*",
     "@herta/plugin-sdk": "workspace:*",
-    "@herta/shared": "workspace:*"
+    "@herta/shared": "workspace:*",
+    "sharp": "0.35.5"
   },
   "devDependencies": {
     "typescript": "^5.7.2",

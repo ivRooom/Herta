@@ -402,6 +402,7 @@ const DETECTION_KINDS: ModerationDetectionKind[] = [
   'mention_burst',
   'message_burst',
   'duplicate_message',
+  'spam_image',
 ];
 const PAGE_LINK =
   'inline-flex items-center gap-1 rounded-xl border border-border px-3 py-2 text-sm hover:bg-surface';
@@ -423,6 +424,7 @@ const EMPTY_STATS = {
     mention_burst: 0,
     message_burst: 0,
     duplicate_message: 0,
+    spam_image: 0,
   },
 };
 
@@ -671,6 +673,7 @@ function kindLabel(kind: ModerationDetectionKind) {
     mention_burst: '大量メンション',
     message_burst: '連投',
     duplicate_message: '重複投稿',
+    spam_image: 'スパム画像',
   }[kind];
 }
 
@@ -684,6 +687,7 @@ function builtInEvidenceLabel(kind: ModerationDetectionKind) {
     mention_burst: '1メッセージ内の大量メンション',
     message_burst: '指定時間内の連続投稿',
     duplicate_message: '指定時間内の同一内容の繰り返し投稿',
+    spam_image: '登録簿にある既知スパム画像と類似した添付画像',
   }[kind];
 }
 
