@@ -233,6 +233,13 @@ export const moderationManifest: PluginManifest = {
         title: 'Discord招待リンクを検知する',
         default: false,
       },
+      autoSafeBrowsingEnabled: {
+        type: 'boolean',
+        title: '悪性URLをSafe Browsingで検知する',
+        description:
+          'Google Safe Browsing APIキー（env SAFE_BROWSING_API_KEY）が未設定の場合はURL検知だけ無効のまま動作します',
+        default: false,
+      },
       autoInviteAllowlist: {
         type: 'array',
         title: '許可するDiscord招待コード',
