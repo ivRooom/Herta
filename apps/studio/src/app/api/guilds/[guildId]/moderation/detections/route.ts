@@ -55,6 +55,7 @@ const DETECTION_KINDS: ModerationDetectionKind[] = [
   'mention_burst',
   'message_burst',
   'duplicate_message',
+  'spam_image',
 ];
 
 function parsePositiveInteger(value: string | null): number | undefined {
