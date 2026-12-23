@@ -3,8 +3,9 @@
 -- moderation_detection_events の CHECK 制約へ追加する。
 -- 保存するのはハッシュ値と登録メタデータのみで、画像そのものは保存しない。
 -- ※ S1 (PR #1239) の migration 20261223190000 も同じ CHECK 制約を
---    url_malicious 追加のために差し替える。後にマージする側は、両方の
---    kind (url_malicious / spam_image) を含む形へ制約を調整すること。
+--    url_malicious 追加のために差し替えている。本 migration は S1 の
+--    マージ後に適用される前提で、両方の kind (url_malicious / spam_image)
+--    を含む最終形へ制約を調整済み。
 CREATE TABLE "moderation_spam_image_hashes" (
     "id" UUID NOT NULL DEFAULT gen_random_uuid(),
     "guild_id" TEXT NOT NULL,
@@ -47,6 +48,7 @@ ALTER TABLE "moderation_detection_events"
     'word_contains',
     'word_regex',
     'invite_link',
+    'url_malicious',
     'mention_burst',
     'message_burst',
     'duplicate_message',

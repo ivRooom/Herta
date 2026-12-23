@@ -26,6 +26,24 @@ export type {
 } from './config.js';
 export { AutomaticModerationDetector, extractInviteCodes, isExempt } from './detection.js';
 export {
+  SAFE_BROWSING_API_KEY_ENV,
+  SAFE_BROWSING_THREAT_TYPES,
+  SafeBrowsingError,
+  createSafeBrowsingClient,
+  createSafeBrowsingClientFromEnv,
+  evaluateSafeBrowsingFindings,
+  extractUrls,
+  hashSafeBrowsingUrl,
+  resolveSafeBrowsingApiKey,
+  safeBrowsingUrlDomain,
+} from './safe-browsing.js';
+export type {
+  SafeBrowsingClient,
+  SafeBrowsingFetch,
+  SafeBrowsingThreatMatch,
+  SafeBrowsingThreatType,
+} from './safe-browsing.js';
+export {
   SPAM_IMAGE_HASH_ALGORITHM,
   computeDHashFromGrayscale,
   computeSpamImageHash,

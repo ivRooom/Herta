@@ -7,6 +7,7 @@ describe('Moderation granular manifest', () => {
 
     expect(moderationManifest.version).toBe('2.6.0');
     expect(properties).toHaveProperty('autoMentionLimit');
+    expect(properties).toHaveProperty('autoSafeBrowsingEnabled');
     expect(properties).toHaveProperty('autoBurstScope');
     expect(properties).toHaveProperty('autoDuplicateScope');
     expect(properties).toHaveProperty('autoDuplicateMinimumLength');

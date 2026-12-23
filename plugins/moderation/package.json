@@ -33,6 +33,10 @@
       "types": "./src/detection.ts",
       "default": "./dist/detection.js"
     },
+    "./safe-browsing": {
+      "types": "./src/safe-browsing.ts",
+      "default": "./dist/safe-browsing.js"
+    },
     "./spam-image": {
       "types": "./src/spam-image.ts",
       "default": "./dist/spam-image.js"

@@ -24,6 +24,9 @@ describe('Moderation automatic case selector', () => {
     expect(createAutomaticCaseRuleSelector({ detectionKind: 'spam_image', ruleIndex: null })).toBe(
       'spam_image',
     );
+    expect(
+      createAutomaticCaseRuleSelector({ detectionKind: 'url_malicious', ruleIndex: null }),
+    ).toBe('url_malicious');
   });
 
   it('機能がOFFならルール一致でも自動Case化しない', () => {

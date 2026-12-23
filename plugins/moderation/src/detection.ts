@@ -5,6 +5,7 @@ export type AutomaticModerationFindingKind =
   | 'word_contains'
   | 'word_regex'
   | 'invite_link'
+  | 'url_malicious'
   | 'mention_burst'
   | 'message_burst'
   | 'duplicate_message'

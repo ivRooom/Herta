@@ -63,6 +63,17 @@ describe('Moderation config', () => {
     });
   });
 
+  it('Safe Browsing検知は既定OFFで、boolean以外は既定値へ倒す', () => {
+    expect(DEFAULT_MODERATION_CONFIG.autoSafeBrowsingEnabled).toBe(false);
+    expect(normalizeModerationConfig({}).autoSafeBrowsingEnabled).toBe(false);
+    expect(
+      normalizeModerationConfig({ autoSafeBrowsingEnabled: true }).autoSafeBrowsingEnabled,
+    ).toBe(true);
+    expect(
+      normalizeModerationConfig({ autoSafeBrowsingEnabled: 'true' }).autoSafeBrowsingEnabled,
+    ).toBe(false);
+  });
+
   it('正検知自動ケース化を既定OFFにし、有効なルールセレクタだけを残す', () => {
     expect(DEFAULT_MODERATION_CONFIG.autoCaseOnConfirmedEnabled).toBe(false);
     expect(DEFAULT_MODERATION_CONFIG.autoCaseOnConfirmedRules).toEqual([]);
@@ -75,6 +86,7 @@ describe('Moderation config', () => {
           'word_contains:0',
           'word_regex:12',
           'invite_link',
+          'url_malicious',
           'word_exact:-1',
           'word_contains',
           'unknown_rule',
@@ -83,7 +95,12 @@ describe('Moderation config', () => {
       }),
     ).toMatchObject({
       autoCaseOnConfirmedEnabled: true,
-      autoCaseOnConfirmedRules: ['word_contains:0', 'word_regex:12', 'invite_link'],
+      autoCaseOnConfirmedRules: [
+        'word_contains:0',
+        'word_regex:12',
+        'invite_link',
+        'url_malicious',
+      ],
     });
   });
 
