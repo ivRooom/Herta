@@ -68,6 +68,28 @@ describe('Safe Browsing URL抽出', () => {
     expect(extractUrls('')).toEqual([]);
   });
 
+  it('長い敵対的入力でも線形スキャンで破綻せず抽出できる', () => {
+    // スキーム未完成の繰り返し＋終端しない長いURL＋末尾句読点の長い連続。
+    // 正規表現のバックトラックでは多項式時間になり得る形を、線形時間で処理できることを示す。
+    const adversarial =
+      'http:/'.repeat(20_000) +
+      ` https://example.com/${'a'.repeat(100_000)}` +
+      '.'.repeat(50_000) +
+      ` ${SAFE_URL}`;
+    const startedAt = Date.now();
+    const urls = extractUrls(adversarial);
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+    expect(urls).toEqual([`https://example.com/${'a'.repeat(100_000)}`, SAFE_URL]);
+
+    // スキームだけが大量に並ぶ入力でも URL は抽出されない
+    expect(extractUrls('https://'.repeat(20_000))).toEqual([]);
+    // 大文字スキームも従来どおり（正規表現の i フラグ相当）抽出する
+    expect(extractUrls(`HTTPS://EXAMPLE.COM/Path ${SAFE_URL}`)).toEqual([
+      'HTTPS://EXAMPLE.COM/Path',
+      SAFE_URL,
+    ]);
+  });
+
   it('ドメインとハッシュの記録用ヘルパーはURL全文を含まない形で安定する', () => {
     expect(safeBrowsingUrlDomain(MALICIOUS_URL)).toBe('evil.example.com');
     expect(safeBrowsingUrlDomain('not a url')).toBeNull();

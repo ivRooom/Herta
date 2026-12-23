@@ -69,8 +69,9 @@ export const DEFAULT_SAFE_BROWSING_CACHE_TTL_MS = 5 * 60 * 1000;
 export const MAX_SAFE_BROWSING_URLS_PER_MESSAGE = 10;
 export const MAX_SAFE_BROWSING_CACHE_ENTRIES = 1_000;
 
-const URL_PATTERN = /https?:\/\/[^\s<>"'`()\[\]{}|]+/giu;
-const TRAILING_PUNCTUATION_PATTERN = /[.,;:!?、。）」』】]+$/u;
+const URL_SCHEMES = ['https://', 'http://'] as const;
+const URL_TERMINATOR_CHARS = '<>"\'`()[]{}|';
+const TRAILING_PUNCTUATION_CHARS = '.,;:!?、。）」』】';
 
 interface CacheEntry {
   matches: SafeBrowsingThreatMatch[];
@@ -84,10 +85,52 @@ export class SafeBrowsingError extends Error {
   }
 }
 
+function isUrlTerminator(char: string): boolean {
+  // 空白（ASCII 制御・半角・全角）と、URL を囲む/区切る記号で URL を終端する。
+  return (
+    char <= ' ' || char === '\u00a0' || char === '\u3000' || URL_TERMINATOR_CHARS.includes(char)
+  );
+}
+
+function stripTrailingPunctuation(candidate: string): string {
+  let end = candidate.length;
+  while (end > 0 && TRAILING_PUNCTUATION_CHARS.includes(candidate[end - 1] as string)) {
+    end -= 1;
+  }
+  return candidate.slice(0, end);
+}
+
+/**
+ * URL 抽出は正規表現を使わず線形スキャンで行う。
+ * 制御不能な本文に対する多項式時間の正規表現マッチ（CodeQL:
+ * Polynomial regular expression used on uncontrolled data）を避けるため、
+ * スキームの前方検索と終端文字までの走査はいずれも入力長に対して線形に収まる。
+ */
 export function extractUrls(content: string): string[] {
   const urls: string[] = [];
-  for (const match of content.matchAll(URL_PATTERN)) {
-    const candidate = match[0].replace(TRAILING_PUNCTUATION_PATTERN, '');
+  const seen = new Set<string>();
+  let searchFrom = 0;
+  while (searchFrom < content.length) {
+    let schemeIndex = -1;
+    let schemeLength = 0;
+    for (let index = searchFrom; index < content.length; index += 1) {
+      const head = content.slice(index, index + 8).toLowerCase();
+      const matched = URL_SCHEMES.find((scheme) => head.startsWith(scheme));
+      if (matched) {
+        schemeIndex = index;
+        schemeLength = matched.length;
+        break;
+      }
+    }
+    if (schemeIndex === -1) break;
+
+    let end = schemeIndex + schemeLength;
+    while (end < content.length && !isUrlTerminator(content[end] as string)) {
+      end += 1;
+    }
+    searchFrom = Math.max(end, schemeIndex + schemeLength);
+
+    const candidate = stripTrailingPunctuation(content.slice(schemeIndex, end));
     if (!candidate) continue;
     try {
       const parsed = new URL(candidate);
@@ -96,7 +139,10 @@ export function extractUrls(content: string): string[] {
     } catch {
       continue;
     }
-    if (!urls.includes(candidate)) urls.push(candidate);
+    if (!seen.has(candidate)) {
+      seen.add(candidate);
+      urls.push(candidate);
+    }
     if (urls.length >= MAX_SAFE_BROWSING_URLS_PER_MESSAGE) break;
   }
   return urls;
