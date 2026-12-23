@@ -280,6 +280,28 @@ export const moderationManifest: PluginManifest = {
         maximum: 600,
         default: 30,
       },
+      autoSpamImageEnabled: {
+        type: 'boolean',
+        title: 'スパム画像の知覚ハッシュ検知を有効化する',
+        description:
+          '登録簿にある既知スパム画像と類似した添付画像を検知します。登録簿が空のGuildでは何も検知しません',
+        default: false,
+      },
+      autoSpamImageHashThreshold: {
+        type: 'integer',
+        title: 'スパム画像ハッシュの一致閾値（ハミング距離）',
+        description: 'dHash 64bit同士の距離がこの値以下なら同一画像のバリエーションとみなします',
+        minimum: 0,
+        maximum: 64,
+        default: 10,
+      },
+      autoSpamImageMaxBytes: {
+        type: 'integer',
+        title: '検知対象画像の最大サイズ（バイト）',
+        minimum: 1024,
+        maximum: 20971520,
+        default: 5242880,
+      },
       autoMaxMessageLength: {
         type: 'integer',
         title: '自動検知する本文の最大文字数',
@@ -453,6 +475,23 @@ export const moderationManifest: PluginManifest = {
             {
               name: 'reason',
               description: 'Case理由も同時に更新する場合に入力',
+              type: 'string',
+            },
+          ],
+        },
+        {
+          name: 'spam-image-add',
+          description: '画像をスパム画像ハッシュ登録簿へ登録します（画像自体は保存しません）',
+          options: [
+            {
+              name: 'image',
+              description: '登録する静止画（GIF・動画は登録できません）',
+              type: 'attachment',
+              required: true,
+            },
+            {
+              name: 'note',
+              description: '登録メモ（任意、200文字以内）',
               type: 'string',
             },
           ],

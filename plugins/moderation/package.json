@@ -1,6 +1,6 @@
 {
   "name": "@herta/plugin-moderation",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
@@ -33,6 +33,14 @@
       "types": "./src/detection.ts",
       "default": "./dist/detection.js"
     },
+    "./spam-image": {
+      "types": "./src/spam-image.ts",
+      "default": "./dist/spam-image.js"
+    },
+    "./spam-image-registry": {
+      "types": "./src/spam-image-registry.ts",
+      "default": "./dist/spam-image-registry.js"
+    },
     "./detection-history": {
       "types": "./src/detection-history.ts",
       "default": "./dist/detection-history.js"
@@ -61,7 +69,8 @@
   "dependencies": {
     "@herta/discord-ui": "workspace:*",
     "@herta/plugin-sdk": "workspace:*",
-    "@herta/shared": "workspace:*"
+    "@herta/shared": "workspace:*",
+    "sharp": "0.35.4"
   },
   "devDependencies": {
     "typescript": "^5.7.2",

@@ -7,7 +7,8 @@ export type AutomaticModerationFindingKind =
   | 'invite_link'
   | 'mention_burst'
   | 'message_burst'
-  | 'duplicate_message';
+  | 'duplicate_message'
+  | 'spam_image';
 
 export interface AutomaticModerationFinding {
   kind: AutomaticModerationFindingKind;

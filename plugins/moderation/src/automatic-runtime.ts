@@ -22,6 +22,8 @@ import {
   type ModerationCaseAction,
   type ModerationPrismaClient,
 } from './service.js';
+import { evaluateSpamImageFindings, type SpamImageAttachmentInput } from './spam-image.js';
+import { listActiveModerationSpamImageHashes } from './spam-image-registry.js';
 import { waitForModerationTargetOperation } from './target-operation-lock.js';
 import {
   buildAutomaticAlertEmbed,
@@ -97,12 +99,21 @@ interface ModerationAutomaticGuild {
   channels: { cache: { get(channelId: string): ModerationTextChannel | undefined } };
 }
 
+interface ModerationMessageAttachment {
+  contentType: string | null;
+  size: number;
+  url: string;
+}
+
 interface ModerationMessage {
   id: string;
   guildId: string | null;
   guild: ModerationAutomaticGuild | null;
   channelId: string;
   content: string;
+  attachments?: {
+    values(): IterableIterator<ModerationMessageAttachment>;
+  };
   createdTimestamp: number;
   webhookId: string | null;
   system: boolean;
@@ -202,6 +213,7 @@ async function observeAutomaticModeration(
   context: ModerationAutomaticRuntimeContext,
   message: ModerationMessage,
 ): Promise<void> {
+  const attachments = extractMessageAttachments(message);
   if (
     !message.guildId ||
     !message.guild ||
@@ -209,7 +221,7 @@ async function observeAutomaticModeration(
     message.author.bot ||
     message.webhookId ||
     message.system ||
-    !message.content
+    (!message.content && attachments.length === 0)
   ) {
     return;
   }
@@ -237,6 +249,34 @@ async function observeAutomaticModeration(
     },
     config,
   );
+
+  // スパム画像検知（S2）は本文の有無に依存しないため、本文検知とは別に
+  // 評価して finding を合流させる。失敗しても本文検知の結果は活かす。
+  if (config.autoSpamImageEnabled && attachments.length > 0) {
+    try {
+      const imageFindings = await evaluateSpamImageFindings(
+        {
+          guildId: context.guildId,
+          channelId: message.channelId,
+          userId: message.author.id,
+          roleIds,
+          messageLength: message.content.length,
+          attachments,
+        },
+        config,
+        {
+          loadActiveHashes: (guildId) =>
+            listActiveModerationSpamImageHashes(context.prisma, guildId),
+        },
+      );
+      findings.push(...imageFindings);
+    } catch (error) {
+      context.logger.warn(
+        { err: error, guildId: context.guildId, messageId: message.id },
+        'Moderationスパム画像検知に失敗しました',
+      );
+    }
+  }
   if (findings.length === 0) return;
 
   const insertedFindings: InsertedFinding[] = [];
@@ -814,6 +854,19 @@ function shouldSendAlert(
     }
   }
   return true;
+}
+
+function extractMessageAttachments(message: ModerationMessage): SpamImageAttachmentInput[] {
+  if (!message.attachments) return [];
+  try {
+    return [...message.attachments.values()].map((attachment) => ({
+      contentType: attachment.contentType ?? null,
+      size: attachment.size,
+      url: attachment.url,
+    }));
+  } catch {
+    return [];
+  }
 }
 
 function getDetector(guildId: string): AutomaticModerationDetector {

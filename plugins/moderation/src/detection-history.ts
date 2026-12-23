@@ -107,6 +107,7 @@ const DETECTION_KINDS: AutomaticModerationFindingKind[] = [
   'mention_burst',
   'message_burst',
   'duplicate_message',
+  'spam_image',
 ];
 const REVIEW_STATUSES: ModerationDetectionReviewStatus[] = [
   'unreviewed',

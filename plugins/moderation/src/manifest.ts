@@ -7,7 +7,7 @@ const baseProperties = isRecord(baseModerationManifest.configSchema.properties)
 
 export const moderationManifest: PluginManifest = {
   ...baseModerationManifest,
-  version: '2.5.0',
+  version: '2.6.0',
   configSchema: {
     ...baseModerationManifest.configSchema,
     properties: {

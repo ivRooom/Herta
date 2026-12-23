@@ -86,6 +86,32 @@ describe('Moderation config', () => {
       autoCaseOnConfirmedRules: ['word_contains:0', 'word_regex:12', 'invite_link'],
     });
   });
+
+  it('スパム画像検知は既定OFFで、閾値と最大サイズを安全な範囲へ丸める', () => {
+    expect(DEFAULT_MODERATION_CONFIG.autoSpamImageEnabled).toBe(false);
+    expect(DEFAULT_MODERATION_CONFIG.autoSpamImageHashThreshold).toBe(10);
+    expect(DEFAULT_MODERATION_CONFIG.autoSpamImageMaxBytes).toBe(5 * 1024 * 1024);
+    expect(
+      normalizeModerationConfig({
+        autoSpamImageEnabled: true,
+        autoSpamImageHashThreshold: 999,
+        autoSpamImageMaxBytes: 1,
+      }),
+    ).toMatchObject({
+      autoSpamImageEnabled: true,
+      autoSpamImageHashThreshold: 64,
+      autoSpamImageMaxBytes: 1024,
+    });
+    expect(
+      normalizeModerationConfig({
+        autoSpamImageHashThreshold: -5,
+        autoSpamImageMaxBytes: 100 * 1024 * 1024,
+      }),
+    ).toMatchObject({
+      autoSpamImageHashThreshold: 0,
+      autoSpamImageMaxBytes: 20 * 1024 * 1024,
+    });
+  });
 });
 
 describe('Moderation input validation', () => {
