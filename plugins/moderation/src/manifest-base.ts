@@ -191,6 +191,98 @@ export const moderationManifest: PluginManifest = {
         maximum: 3600,
         default: 60,
       },
+      violationScoreEnabled: {
+        type: 'boolean',
+        title: '違反点数制を有効化する',
+        description:
+          'OFFでは点数台帳に何も記録しません。配点・減衰・閾値は暫定既定値のため、有効化前に内容を確認してください',
+        default: false,
+      },
+      violationScoreDecayDays: {
+        type: 'integer',
+        title: '違反点数の有効期間（日）',
+        description: 'この期間を過ぎた点数は現在値から外れます（永久累積にはしません）',
+        minimum: 1,
+        maximum: 365,
+        default: 30,
+      },
+      violationScorePoints: {
+        type: 'array',
+        title: '検知種別ごとの違反点数',
+        description: '種別ごとに加算する点数です。0にするとその種別は加算されません',
+        maxItems: 9,
+        default: [
+          { kind: 'word_exact', points: 1 },
+          { kind: 'word_contains', points: 1 },
+          { kind: 'word_regex', points: 1 },
+          { kind: 'invite_link', points: 1 },
+          { kind: 'mention_burst', points: 1 },
+          { kind: 'message_burst', points: 1 },
+          { kind: 'duplicate_message', points: 1 },
+          { kind: 'url_malicious', points: 5 },
+          { kind: 'spam_image', points: 5 },
+        ],
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            kind: {
+              type: 'string',
+              enum: [
+                'word_exact',
+                'word_contains',
+                'word_regex',
+                'invite_link',
+                'mention_burst',
+                'message_burst',
+                'duplicate_message',
+                'url_malicious',
+                'spam_image',
+              ],
+            },
+            points: {
+              type: 'integer',
+              minimum: 0,
+              maximum: 100,
+            },
+          },
+          required: ['kind', 'points'],
+        },
+      },
+      violationScoreThresholds: {
+        type: 'array',
+        title: '違反点数の閾値処置',
+        description: '累積点数が閾値を新たに跨いだ時だけ、最も高い到達閾値の処置を1回実行します',
+        maxItems: 20,
+        default: [
+          { points: 5, action: 'warn', timeoutMinutes: 10 },
+          { points: 10, action: 'timeout', timeoutMinutes: 10 },
+          { points: 20, action: 'kick', timeoutMinutes: 10 },
+          { points: 30, action: 'ban', timeoutMinutes: 10 },
+        ],
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            points: {
+              type: 'integer',
+              minimum: 1,
+              maximum: 1000,
+            },
+            action: {
+              type: 'string',
+              enum: ['warn', 'timeout', 'kick', 'ban', 'blacklist'],
+            },
+            timeoutMinutes: {
+              type: 'integer',
+              minimum: 1,
+              maximum: 40320,
+              default: 10,
+            },
+          },
+          required: ['points', 'action', 'timeoutMinutes'],
+        },
+      },
       autoCaseOnConfirmedEnabled: {
         type: 'boolean',
         title: '正検知確定時にCaseを自動作成する',
@@ -286,6 +378,28 @@ export const moderationManifest: PluginManifest = {
         minimum: 1,
         maximum: 600,
         default: 30,
+      },
+      autoSpamImageEnabled: {
+        type: 'boolean',
+        title: 'スパム画像の知覚ハッシュ検知を有効化する',
+        description:
+          '登録簿にある既知スパム画像と類似した添付画像を検知します。登録簿が空のGuildでは何も検知しません',
+        default: false,
+      },
+      autoSpamImageHashThreshold: {
+        type: 'integer',
+        title: 'スパム画像ハッシュの一致閾値（ハミング距離）',
+        description: 'dHash 64bit同士の距離がこの値以下なら同一画像のバリエーションとみなします',
+        minimum: 0,
+        maximum: 64,
+        default: 10,
+      },
+      autoSpamImageMaxBytes: {
+        type: 'integer',
+        title: '検知対象画像の最大サイズ（バイト）',
+        minimum: 1024,
+        maximum: 20971520,
+        default: 5242880,
       },
       autoMaxMessageLength: {
         type: 'integer',
@@ -460,6 +574,23 @@ export const moderationManifest: PluginManifest = {
             {
               name: 'reason',
               description: 'Case理由も同時に更新する場合に入力',
+              type: 'string',
+            },
+          ],
+        },
+        {
+          name: 'spam-image-add',
+          description: '画像をスパム画像ハッシュ登録簿へ登録します（画像自体は保存しません）',
+          options: [
+            {
+              name: 'image',
+              description: '登録する静止画（GIF・動画は登録できません）',
+              type: 'attachment',
+              required: true,
+            },
+            {
+              name: 'note',
+              description: '登録メモ（任意、200文字以内）',
               type: 'string',
             },
           ],

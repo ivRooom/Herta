@@ -423,6 +423,9 @@ importers:
       '@herta/plugin-quote':
         specifier: workspace:*
         version: link:../../plugins/quote
+      '@herta/plugin-senryu-detection':
+        specifier: workspace:*
+        version: link:../../plugins/senryu-detection
       '@herta/plugin-team-split':
         specifier: workspace:*
         version: link:../../plugins/team-split
@@ -563,6 +566,9 @@ importers:
       '@herta/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      sharp:
+        specifier: 0.35.5
+        version: 0.35.5(@types/node@26.1.1)
     devDependencies:
       typescript:
         specifier: ^5.7.2
@@ -589,6 +595,12 @@ importers:
 
   plugins/senryu-detection:
     dependencies:
+      '@herta/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+      '@herta/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
       kuromoji:
         specifier: ^0.1.2
         version: 0.1.2

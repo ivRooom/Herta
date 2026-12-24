@@ -21,6 +21,9 @@ describe('Moderation automatic case selector', () => {
     expect(createAutomaticCaseRuleSelector({ detectionKind: 'invite_link', ruleIndex: null })).toBe(
       'invite_link',
     );
+    expect(createAutomaticCaseRuleSelector({ detectionKind: 'spam_image', ruleIndex: null })).toBe(
+      'spam_image',
+    );
     expect(
       createAutomaticCaseRuleSelector({ detectionKind: 'url_malicious', ruleIndex: null }),
     ).toBe('url_malicious');
