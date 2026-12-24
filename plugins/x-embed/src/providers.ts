@@ -3,7 +3,7 @@ import type { DiscordEmbedField, DiscordEmbedPayload } from './embed.js';
 import { extractCandidateUrls } from './extract.js';
 
 /**
- * 公開 API で展開できるプロバイダ (S4: GitHub / Steam / ニコニコ動画、S5a: Booth)。
+ * 公開 API で展開できるプロバイダ (S4: GitHub / Steam / ニコニコ動画、S5a: Booth、S5b: Pixiv)。
  * いずれも認証不要 (Secret 不要) で、取得失敗時は null を返して元リンクを残す (fail-soft)。
  * - GitHub: 公式 oEmbed が無いため公開 REST API (api.github.com) を使う。
  *   未認証は IP 単位 60 req/h のレート制限があるため、成功結果を短時間キャッシュする。
@@ -14,8 +14,16 @@ import { extractCandidateUrls } from './extract.js';
  * - Booth: 非公式 JSON (booth.pm/ja/items/<id>.json) を主系に使う (2026-12-21 実測で
  *   商品名・価格・ショップ名・画像一覧まで構造化取得できることを確認)。
  *   JSON が失敗した場合は商品ページの OGP へフォールバックする。
+ * - Pixiv: 非公式 ajax API (www.pixiv.net/ajax/illust/<id>) を主系に使う (2026-12-24 に
+ *   本番 bot コンテナの egress から実測し、タイトル・作者・タグ・各種カウントまで
+ *   構造化取得できることを確認。クラウド egress からは Cloudflare チャレンジで遮断
+ *   されるため、本番 egress での疎通が前提)。公式 oEmbed (embed.pixiv.net) は本番
+ *   egress からも 400 / 404 で利用できないため採用しない。ajax が失敗した場合は
+ *   作品ページの OGP へフォールバックする。サムネイルは Referer 不要で取得できる
+ *   公式の埋め込み用画像 (embed.pixiv.net/artwork.php) を使う (i.pximg.net の画像は
+ *   Referer が無いと 403 になるため直接は使わない)。
  */
-export type ApiProviderId = 'github' | 'steam' | 'nicovideo' | 'booth';
+export type ApiProviderId = 'github' | 'steam' | 'nicovideo' | 'booth' | 'pixiv';
 
 /** メッセージ本文から抽出した公開 API 対象リンク */
 export type ApiRef =
@@ -47,6 +55,12 @@ export type ApiRef =
       url: string;
       canonicalUrl: string;
       itemId: number;
+    }
+  | {
+      provider: 'pixiv';
+      url: string;
+      canonicalUrl: string;
+      illustId: number;
     };
 
 /** 公開 API の応答を正規化した共通表現。DBには保存しない。 */
@@ -69,6 +83,7 @@ export const API_PROVIDER_COLORS: Record<ApiProviderId, number> = {
   steam: 0x1b2838,
   nicovideo: 0x252525,
   booth: 0xfc4d50,
+  pixiv: 0x0096fa,
 };
 
 const API_PROVIDER_NAMES: Record<ApiProviderId, string> = {
@@ -76,6 +91,7 @@ const API_PROVIDER_NAMES: Record<ApiProviderId, string> = {
   steam: 'Steam',
   nicovideo: 'ニコニコ動画',
   booth: 'BOOTH',
+  pixiv: 'pixiv',
 };
 
 export const API_TIMEOUT_MS = 8000;
@@ -142,6 +158,9 @@ const NICOVIDEO_ID_PATTERN = /^(?:sm|nm|so)?\d{1,12}$/;
 const BOOTH_ITEM_ID_PATTERN = /^\d{1,10}$/;
 // booth.pm のロケールセグメント (ja / en 等の2文字)
 const BOOTH_LOCALE_PATTERN = /^[a-z]{2}$/;
+const PIXIV_ILLUST_ID_PATTERN = /^\d{1,12}$/;
+// pixiv の言語セグメント (en / zh-tw 等)
+const PIXIV_LANGUAGE_PATTERN = /^[a-z]{2}(?:-[a-z]{2})?$/;
 
 /**
  * 本文から公開 API 対象リンクを抽出する。
@@ -175,7 +194,8 @@ export function parseApiUrl(rawUrl: string): ApiRef | null {
     parseGitHubUrl(parsed, host, candidate) ??
     parseSteamUrl(parsed, host, candidate) ??
     parseNicovideoUrl(parsed, host, candidate) ??
-    parseBoothUrl(parsed, host, candidate)
+    parseBoothUrl(parsed, host, candidate) ??
+    parsePixivUrl(parsed, host, candidate)
   );
 }
 
@@ -286,6 +306,31 @@ function parseBoothUrl(parsed: URL, host: string, originalUrl: string): ApiRef |
   };
 }
 
+function parsePixivUrl(parsed: URL, host: string, originalUrl: string): ApiRef | null {
+  if (host !== 'www.pixiv.net' && host !== 'pixiv.net') return null;
+  const segments = parsed.pathname.split('/').filter((segment) => segment.length > 0);
+  let illustIdSegment: string | undefined;
+  if (segments.length === 2 && segments[0] === 'artworks') {
+    // pixiv.net/artworks/<id> 形式
+    illustIdSegment = segments[1];
+  } else if (
+    segments.length === 3 &&
+    PIXIV_LANGUAGE_PATTERN.test(segments[0]!) &&
+    segments[1] === 'artworks'
+  ) {
+    // pixiv.net/<言語>/artworks/<id> 形式 (言語セグメントは正規化で落とす)
+    illustIdSegment = segments[2];
+  }
+  if (!illustIdSegment || !PIXIV_ILLUST_ID_PATTERN.test(illustIdSegment)) return null;
+  const illustId = Number(illustIdSegment);
+  return {
+    provider: 'pixiv',
+    url: originalUrl,
+    canonicalUrl: `https://www.pixiv.net/artworks/${illustId}`,
+    illustId,
+  };
+}
+
 export interface FetchApiOptions {
   fetchFn?: ApiFetchLike;
   timeoutMs?: number;
@@ -339,6 +384,9 @@ export async function fetchApiData(
   }
   if (ref.provider === 'booth') {
     return fetchBooth(ref, fetchFn, timeoutMs);
+  }
+  if (ref.provider === 'pixiv') {
+    return fetchPixiv(ref, fetchFn, timeoutMs);
   }
   return fetchNicovideo(ref, fetchFn, timeoutMs);
 }
@@ -425,6 +473,33 @@ async function fetchBooth(
   return html ? normalizeBoothOpenGraph(html, ref) : null;
 }
 
+// pixiv はブラウザ相当の User-Agent と作品ページの Referer が無いと
+// Cloudflare に遮断されやすいため、取得リクエストには必ず付ける
+const PIXIV_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+function pixivRequestHeaders(ref: Extract<ApiRef, { provider: 'pixiv' }>): Record<string, string> {
+  return {
+    'User-Agent': PIXIV_USER_AGENT,
+    Referer: ref.canonicalUrl,
+  };
+}
+
+async function fetchPixiv(
+  ref: Extract<ApiRef, { provider: 'pixiv' }>,
+  fetchFn: ApiFetchLike,
+  timeoutMs: number,
+): Promise<LinkEmbedData | null> {
+  // 主系: 非公式 ajax API (タイトル・作者・タグ・各種カウントまで構造化されている)
+  const apiUrl = `https://www.pixiv.net/ajax/illust/${ref.illustId}`;
+  const payload = await fetchJson(fetchFn, apiUrl, timeoutMs, pixivRequestHeaders(ref));
+  const fromAjax = payload ? normalizePixivIllust(payload, ref) : null;
+  if (fromAjax) return fromAjax;
+  // フォールバック: 作品ページの OGP (カウント類は取れないため表示は最小限になる)
+  const html = await fetchText(fetchFn, ref.canonicalUrl, timeoutMs, pixivRequestHeaders(ref));
+  return html ? normalizePixivOpenGraph(html, ref) : null;
+}
+
 async function fetchJson(
   fetchFn: ApiFetchLike,
   url: string,
@@ -438,8 +513,9 @@ async function fetchText(
   fetchFn: ApiFetchLike,
   url: string,
   timeoutMs: number,
+  headers?: Record<string, string>,
 ): Promise<string | null> {
-  return fetchWithTimeout(fetchFn, url, timeoutMs, undefined, (response) => response.text());
+  return fetchWithTimeout(fetchFn, url, timeoutMs, headers, (response) => response.text());
 }
 
 /**
@@ -746,6 +822,93 @@ export function normalizeBoothOpenGraph(html: string, ref: BoothRef): LinkEmbedD
     thumbnailUrl,
     fields: [],
     providerName: API_PROVIDER_NAMES.booth,
+    timestamp: null,
+  };
+}
+
+type PixivRef = Extract<ApiRef, { provider: 'pixiv' }>;
+
+/**
+ * Pixiv ajax API の応答を正規化する (2026-12-24 実測形式)。
+ * サムネイルは i.pximg.net の画像 URL ではなく、作品ページの og:image にも使われる
+ * 公式の埋め込み用画像 (embed.pixiv.net/artwork.php) を使う。pximg の画像は
+ * Referer が無いと 403 になり、Discord 側の取得でも表示できないため。
+ * 年齢制限作品など未ログインで取得できない作品は error=true や本文欠落になり、
+ * その場合は null を返して OGP フォールバック (または fail-soft) に委ねる。
+ */
+export function normalizePixivIllust(payload: unknown, ref: PixivRef): LinkEmbedData | null {
+  if (!isRecord(payload) || payload.error === true) return null;
+  const body = isRecord(payload.body) ? payload.body : null;
+  if (!body) return null;
+  const title = toText(body.illustTitle) ?? toText(body.title);
+  if (!title) return null;
+
+  const fields: DiscordEmbedField[] = [];
+  const bookmarks = toCount(body.bookmarkCount);
+  if (bookmarks !== null) {
+    fields.push({ name: '♥ ブックマーク', value: formatNumber(bookmarks), inline: true });
+  }
+  const views = toCount(body.viewCount);
+  if (views !== null) {
+    fields.push({ name: '👁 閲覧数', value: formatNumber(views), inline: true });
+  }
+  const pageCount = toCount(body.pageCount);
+  if (pageCount !== null && pageCount > 1) {
+    fields.push({ name: 'ページ数', value: `${pageCount}ページ`, inline: true });
+  }
+  const tags = extractPixivTagNames(body.tags).slice(0, 6);
+  if (tags.length > 0) fields.push({ name: 'タグ', value: tags.join(' / '), inline: false });
+
+  const userId = toText(body.userId);
+  return {
+    provider: 'pixiv',
+    url: ref.url,
+    title,
+    description:
+      excerptBody(stripHtml(toText(body.illustComment) ?? toText(body.description) ?? '')) || null,
+    authorName: toText(body.userName),
+    authorUrl: userId ? `https://www.pixiv.net/users/${userId}` : null,
+    authorIconUrl: null,
+    thumbnailUrl: `https://embed.pixiv.net/artwork.php?illust_id=${ref.illustId}`,
+    fields,
+    providerName: API_PROVIDER_NAMES.pixiv,
+    timestamp: toText(body.createDate),
+  };
+}
+
+/** ajax 応答の tags は { tags: [{ tag: '...' }, ...] } の入れ子形式 */
+function extractPixivTagNames(tags: unknown): string[] {
+  if (!isRecord(tags) || !Array.isArray(tags.tags)) return [];
+  const names: string[] = [];
+  for (const entry of tags.tags) {
+    const name = isRecord(entry) ? toText(entry.tag) : null;
+    if (name) names.push(name);
+  }
+  return names;
+}
+
+/**
+ * Pixiv 作品ページの OGP から最小限の表示を作る (ajax フォールバック用)。
+ * og:title は「#タグ タイトル - 作者のイラスト - pixiv」の形のため、
+ * 末尾の " - pixiv" だけを取り除く (タイトル部分の切り分けはしない)。
+ */
+export function normalizePixivOpenGraph(html: string, ref: PixivRef): LinkEmbedData | null {
+  const og = parseOpenGraphTags(html);
+  const rawTitle = og.get('og:title') ?? null;
+  const title = rawTitle ? rawTitle.replace(/\s+-\s+pixiv$/, '') || rawTitle : null;
+  const thumbnailUrl = og.get('og:image') ?? null;
+  if (!title && !thumbnailUrl) return null;
+  return {
+    provider: 'pixiv',
+    url: ref.url,
+    title,
+    description: excerptBody(og.get('og:description')),
+    authorName: null,
+    authorUrl: null,
+    authorIconUrl: null,
+    thumbnailUrl,
+    fields: [],
+    providerName: API_PROVIDER_NAMES.pixiv,
     timestamp: null,
   };
 }
