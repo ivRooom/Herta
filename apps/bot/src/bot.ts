@@ -46,6 +46,13 @@ import {
   type XpRewardRoleReconciliationResult,
 } from './plugins/xp-reward-roles.js';
 import { normalizeMbtiConfig } from './plugins/mbti.js';
+import { normalizeOnboardingConfig } from './plugins/onboarding.js';
+import {
+  listOnboardingWelcomeChannels,
+  sendOnboardingWelcomeTestMessage,
+  type OnboardingWelcomeChannelItem,
+  type OnboardingWelcomeTestSendResult,
+} from './health/onboarding-welcome.js';
 import {
   CONSENT_CUSTOM_ID_PREFIX,
   handleConsentButton,
@@ -1864,6 +1871,37 @@ export class HertaBot {
     input: ManualBirthdayDeliveryInput,
   ): Promise<ManualBirthdayDeliveryResult> {
     return runManualBirthdayDeliveryForGuild(guildId, input);
+  }
+
+  /**
+   * Onboarding ウェルカム設定の内部 API (Herta #1250) 用:
+   * Admin のチャンネル picker へ、Bot が閲覧・投稿できる
+   * テキストチャンネル一覧を返す。
+   */
+  async getOnboardingWelcomeChannels(
+    guildId: string,
+  ): Promise<OnboardingWelcomeChannelItem[] | null> {
+    return listOnboardingWelcomeChannels(this.client, guildId);
+  }
+
+  /**
+   * Onboarding ウェルカム設定の内部 API (Herta #1250) 用:
+   * 現在保存されている設定でテスト送信する。プラグインが有効化
+   * されていない Guild (config が引けない) では理由コード
+   * plugin_not_enabled を結果として返す (誕生日手動配信と同じ流儀)。
+   */
+  async runOnboardingWelcomeTestSend(
+    guildId: string,
+    input: { channelId: string },
+  ): Promise<OnboardingWelcomeTestSendResult> {
+    const rawConfig = await this.pluginLoader.getGuildPluginConfig(guildId, 'onboarding');
+    if (!rawConfig) return { status: 'plugin_not_enabled' };
+    const config = normalizeOnboardingConfig(rawConfig);
+    if (!config.enabled) return { status: 'plugin_not_enabled' };
+    return sendOnboardingWelcomeTestMessage(this.client, guildId, {
+      channelId: input.channelId,
+      config,
+    });
   }
 
   async reconcileGuildXpRewardRoles(event: XpRoleSweepEvent): Promise<void> {

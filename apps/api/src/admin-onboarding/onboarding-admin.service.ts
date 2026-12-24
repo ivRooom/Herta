@@ -1,0 +1,277 @@
+import { Injectable } from '@nestjs/common';
+import type { OnboardingBotGateway } from './onboarding-bot-gateway';
+import { guildNotFoundError, validationError } from './onboarding-admin.errors';
+import {
+  isDiscordId,
+  isRecord,
+  isValidWelcomeBackgroundUrl,
+  MAX_WELCOME_MESSAGE_LENGTH,
+  normalizeOnboardingWelcomeConfig,
+  WELCOME_CARD_BACKGROUND_PRESETS,
+  type OnboardingWelcomeConfig,
+} from './onboarding-config';
+
+/**
+ * moderation プラグインの ModerationAdminPrismaClient と同じ構造的
+ * インターフェース。実体は @herta/db の PrismaClient を module 側で
+ * 注入する。
+ */
+export interface OnboardingAdminPrismaClient {
+  $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
+  $executeRawUnsafe(query: string, ...values: unknown[]): Promise<number>;
+  $transaction<T>(callback: (tx: OnboardingAdminTransactionClient) => Promise<T>): Promise<T>;
+  auditLog: {
+    create(args: Record<string, unknown>): Promise<unknown>;
+  };
+}
+
+export interface OnboardingAdminTransactionClient {
+  $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
+  $executeRawUnsafe(query: string, ...values: unknown[]): Promise<number>;
+  auditLog: {
+    create(args: Record<string, unknown>): Promise<unknown>;
+  };
+}
+
+export const ONBOARDING_ADMIN_PRISMA = 'ONBOARDING_ADMIN_PRISMA';
+export const ONBOARDING_BOT_GATEWAY = 'ONBOARDING_BOT_GATEWAY';
+
+const ONBOARDING_PLUGIN_ID = 'onboarding';
+
+export interface UpdateWelcomeConfigInput {
+  actorId?: unknown;
+  welcomeEnabled?: unknown;
+  welcomeChannelId?: unknown;
+  welcomeMessage?: unknown;
+  welcomeCardEnabled?: unknown;
+  welcomeCardBackgroundPreset?: unknown;
+  welcomeCardBackgroundUrl?: unknown;
+}
+
+export interface TestSendInput {
+  actorId?: unknown;
+  channelId?: unknown;
+}
+
+@Injectable()
+export class OnboardingAdminService {
+  constructor(
+    private readonly prisma: OnboardingAdminPrismaClient,
+    private readonly botGateway: OnboardingBotGateway,
+  ) {}
+
+  /** guildId 形式 (400) と Guild 存在 (404) の境界検証。全エンドポイント共通 */
+  async assertGuildExists(guildId: string): Promise<void> {
+    assertGuildIdFormat(guildId);
+    const rows = await this.prisma.$queryRawUnsafe<Array<{ id: string }>>(
+      'SELECT id FROM guilds WHERE id = $1',
+      guildId,
+    );
+    if (!rows[0]) throw guildNotFoundError();
+  }
+
+  async getConfig(guildId: string) {
+    await this.assertGuildExists(guildId);
+    const plugin = await this.getPluginConfig(guildId);
+    return { guildId, enabled: plugin.enabled, config: plugin.config };
+  }
+
+  async updateConfig(guildId: string, input: UpdateWelcomeConfigInput) {
+    await this.assertGuildExists(guildId);
+    const actorId = requireActorId(input.actorId);
+    const updates = validateConfigUpdates(input);
+    if (Object.keys(updates).length === 0) {
+      throw validationError('更新するウェルカム設定フィールドがありません');
+    }
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRawUnsafe<Array<{ enabled: boolean; config: unknown }>>(
+        'SELECT enabled, config FROM guild_plugins WHERE guild_id = $1 AND plugin_id = $2 FOR UPDATE',
+        guildId,
+        ONBOARDING_PLUGIN_ID,
+      );
+      const current = rows[0];
+      const enabled = current?.enabled ?? false;
+      const rawConfig = isRecord(current?.config) ? current.config : {};
+      const before = normalizeOnboardingWelcomeConfig(rawConfig);
+      // 対象キーだけを差し替え、Auto Role・退出メッセージ等の
+      // 対象外キーと未知のキーはそのまま保持する
+      const mergedRaw: Record<string, unknown> = { ...rawConfig, ...updates };
+      const after = normalizeOnboardingWelcomeConfig(mergedRaw);
+
+      await tx.$executeRawUnsafe(
+        `INSERT INTO guild_plugins (guild_id, plugin_id, enabled, config, config_version, installed_at, updated_at)
+         VALUES ($1, $2, $3, $4::jsonb, 1, NOW(), NOW())
+         ON CONFLICT (guild_id, plugin_id) DO UPDATE
+           SET config = EXCLUDED.config,
+               config_version = guild_plugins.config_version + 1,
+               updated_at = NOW()`,
+        guildId,
+        ONBOARDING_PLUGIN_ID,
+        enabled,
+        JSON.stringify(mergedRaw),
+      );
+
+      await tx.auditLog.create({
+        data: {
+          guildId,
+          actorId,
+          event: 'onboarding.config.update',
+          targetType: 'guild_plugin_config',
+          targetId: guildId,
+          changes: { before, after },
+          metadata: { source: 'dashboard', pluginId: ONBOARDING_PLUGIN_ID },
+          severity: 'info',
+        },
+      });
+
+      return { guildId, enabled, config: after };
+    });
+    return result;
+  }
+
+  async listChannels(guildId: string) {
+    await this.assertGuildExists(guildId);
+    const items = await this.botGateway.listChannels(guildId);
+    return { items };
+  }
+
+  async testSend(guildId: string, input: TestSendInput) {
+    await this.assertGuildExists(guildId);
+    const actorId = requireActorId(input.actorId);
+    const plugin = await this.getPluginConfig(guildId);
+    if (!plugin.enabled) {
+      throw validationError('Onboarding プラグインが有効化されていません');
+    }
+
+    let channelId: string;
+    if (input.channelId !== undefined && input.channelId !== null) {
+      if (!isDiscordId(input.channelId)) {
+        throw validationError('channelId は数字文字列で指定してください');
+      }
+      channelId = input.channelId;
+    } else if (plugin.config.welcomeChannelId) {
+      channelId = plugin.config.welcomeChannelId;
+    } else {
+      throw validationError('投稿先チャンネルが未設定です');
+    }
+
+    const result = await this.botGateway.testSend(guildId, channelId);
+
+    await this.prisma.auditLog.create({
+      data: {
+        guildId,
+        actorId,
+        event: 'onboarding.welcome.test_send',
+        targetType: 'guild_plugin_config',
+        targetId: guildId,
+        changes: {},
+        metadata: {
+          source: 'dashboard',
+          pluginId: ONBOARDING_PLUGIN_ID,
+          channelId: result.channelId,
+          messageId: result.messageId,
+          cardAttached: result.cardAttached,
+        },
+        severity: 'info',
+      },
+    });
+
+    return {
+      status: 'sent' as const,
+      channelId: result.channelId,
+      messageId: result.messageId,
+      cardAttached: result.cardAttached,
+    };
+  }
+
+  private async getPluginConfig(
+    guildId: string,
+  ): Promise<{ enabled: boolean; config: OnboardingWelcomeConfig }> {
+    const rows = await this.prisma.$queryRawUnsafe<Array<{ enabled: boolean; config: unknown }>>(
+      'SELECT enabled, config FROM guild_plugins WHERE guild_id = $1 AND plugin_id = $2',
+      guildId,
+      ONBOARDING_PLUGIN_ID,
+    );
+    const row = rows[0];
+    return {
+      enabled: row?.enabled ?? false,
+      config: normalizeOnboardingWelcomeConfig(row?.config),
+    };
+  }
+}
+
+export function assertGuildIdFormat(guildId: string): void {
+  if (!/^\d+$/.test(guildId)) {
+    throw validationError('guildId は数字文字列で指定してください');
+  }
+}
+
+function requireActorId(value: unknown): string {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw validationError('actorId が必要です');
+  }
+  return value.trim();
+}
+
+function validateConfigUpdates(input: UpdateWelcomeConfigInput): Partial<OnboardingWelcomeConfig> {
+  const updates: Partial<OnboardingWelcomeConfig> = {};
+
+  if (input.welcomeEnabled !== undefined) {
+    if (typeof input.welcomeEnabled !== 'boolean') {
+      throw validationError('welcomeEnabled は真偽値で指定してください');
+    }
+    updates.welcomeEnabled = input.welcomeEnabled;
+  }
+  if (input.welcomeChannelId !== undefined) {
+    if (input.welcomeChannelId !== null && !isDiscordId(input.welcomeChannelId)) {
+      throw validationError('welcomeChannelId は数字文字列または null で指定してください');
+    }
+    updates.welcomeChannelId = input.welcomeChannelId as string | null;
+  }
+  if (input.welcomeMessage !== undefined) {
+    if (typeof input.welcomeMessage !== 'string') {
+      throw validationError('welcomeMessage は文字列で指定してください');
+    }
+    const trimmed = input.welcomeMessage.trim();
+    if (trimmed.length < 1 || trimmed.length > MAX_WELCOME_MESSAGE_LENGTH) {
+      throw validationError(
+        `welcomeMessage は1以上${MAX_WELCOME_MESSAGE_LENGTH}文字以内で指定してください`,
+      );
+    }
+    updates.welcomeMessage = trimmed;
+  }
+  if (input.welcomeCardEnabled !== undefined) {
+    if (typeof input.welcomeCardEnabled !== 'boolean') {
+      throw validationError('welcomeCardEnabled は真偽値で指定してください');
+    }
+    updates.welcomeCardEnabled = input.welcomeCardEnabled;
+  }
+  if (input.welcomeCardBackgroundPreset !== undefined) {
+    if (
+      typeof input.welcomeCardBackgroundPreset !== 'string' ||
+      !(WELCOME_CARD_BACKGROUND_PRESETS as readonly string[]).includes(
+        input.welcomeCardBackgroundPreset,
+      )
+    ) {
+      throw validationError('welcomeCardBackgroundPreset が不正です');
+    }
+    updates.welcomeCardBackgroundPreset =
+      input.welcomeCardBackgroundPreset as OnboardingWelcomeConfig['welcomeCardBackgroundPreset'];
+  }
+  if (input.welcomeCardBackgroundUrl !== undefined) {
+    if (input.welcomeCardBackgroundUrl !== null) {
+      if (
+        typeof input.welcomeCardBackgroundUrl !== 'string' ||
+        !isValidWelcomeBackgroundUrl(input.welcomeCardBackgroundUrl)
+      ) {
+        throw validationError('welcomeCardBackgroundUrl は https の URL で指定してください');
+      }
+      updates.welcomeCardBackgroundUrl = input.welcomeCardBackgroundUrl.trim();
+    } else {
+      updates.welcomeCardBackgroundUrl = null;
+    }
+  }
+
+  return updates;
+}

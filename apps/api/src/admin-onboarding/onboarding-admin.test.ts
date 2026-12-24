@@ -1,0 +1,411 @@
+import { HttpException } from '@nestjs/common';
+import { describe, expect, it } from 'vitest';
+import { buildWelcomeAdminSignature, verifyWelcomeAdminRequest } from './onboarding-admin-auth';
+import type {
+  OnboardingBotGateway,
+  OnboardingChannelItem,
+  OnboardingTestSendResult,
+} from './onboarding-bot-gateway';
+import { OnboardingAdminController } from './onboarding-admin.controller';
+import { OnboardingAdminGuard } from './onboarding-admin.guard';
+import {
+  OnboardingAdminService,
+  type OnboardingAdminPrismaClient,
+} from './onboarding-admin.service';
+
+const GUILD_ID = '111111111111111111';
+const OTHER_GUILD_ID = '222222222222222222';
+const CHANNEL_ID = '333333333333333333';
+const SECRET = 'test-secret-value-with-32-plus-chars!!';
+const NOW = new Date('2026-12-24T12:00:00.000Z');
+
+interface AuditEntry {
+  data: Record<string, unknown>;
+}
+
+class FakePrisma implements OnboardingAdminPrismaClient {
+  pluginConfig: Record<string, unknown> = {
+    welcomeEnabled: true,
+    welcomeChannelId: CHANNEL_ID,
+    welcomeMessage: 'ようこそ {username} さん',
+    welcomeCardEnabled: true,
+    welcomeCardBackgroundPreset: 'sunset',
+    welcomeCardBackgroundUrl: null,
+    // 対象外キー (更新で保持されること)
+    autoRoleEnabled: true,
+    autoRoleIds: ['444444444444444444'],
+    goodbyeMessage: 'さようなら',
+    mentionNewMember: false,
+    customFutureKey: 'keep-me',
+  };
+  pluginEnabled = true;
+  pluginRowExists = true;
+  auditEntries: AuditEntry[] = [];
+  upserts: string[] = [];
+
+  auditLog = {
+    create: async (args: Record<string, unknown>): Promise<unknown> => {
+      this.auditEntries.push(args as unknown as AuditEntry);
+      return {};
+    },
+  };
+
+  async $transaction<T>(callback: (tx: OnboardingAdminPrismaClient) => Promise<T>): Promise<T> {
+    return callback(this);
+  }
+
+  async $executeRawUnsafe(query: string, ...values: unknown[]): Promise<number> {
+    if (query.includes('INSERT INTO guild_plugins')) {
+      this.upserts.push(String(values[3]));
+      this.pluginConfig = JSON.parse(String(values[3])) as Record<string, unknown>;
+      return 1;
+    }
+    return 0;
+  }
+
+  async $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T> {
+    if (query.includes('SELECT id FROM guilds')) {
+      return (values[0] === GUILD_ID ? [{ id: GUILD_ID }] : []) as T;
+    }
+    if (query.includes('FROM guild_plugins')) {
+      if (!this.pluginRowExists) return [] as T;
+      return [{ enabled: this.pluginEnabled, config: this.pluginConfig }] as T;
+    }
+    throw new Error(`unexpected query: ${query}`);
+  }
+}
+
+class FakeGateway implements OnboardingBotGateway {
+  channels: OnboardingChannelItem[] = [{ id: CHANNEL_ID, name: 'welcome' }];
+  testSendResult: OnboardingTestSendResult = {
+    messageId: '999999999999999999',
+    channelId: CHANNEL_ID,
+    cardAttached: true,
+  };
+  testSendError: Error | null = null;
+  lastTestSendChannelId: string | null = null;
+
+  async listChannels(): Promise<OnboardingChannelItem[]> {
+    return this.channels;
+  }
+
+  async testSend(_guildId: string, channelId: string): Promise<OnboardingTestSendResult> {
+    this.lastTestSendChannelId = channelId;
+    if (this.testSendError) throw this.testSendError;
+    return { ...this.testSendResult, channelId };
+  }
+}
+
+function makeService(prisma = new FakePrisma(), gateway = new FakeGateway()) {
+  return { service: new OnboardingAdminService(prisma, gateway), prisma, gateway };
+}
+
+async function expectErrorCode(promise: Promise<unknown>, status: number, code: string) {
+  try {
+    await promise;
+  } catch (error) {
+    expect(error).toBeInstanceOf(HttpException);
+    const httpError = error as HttpException;
+    expect(httpError.getStatus()).toBe(status);
+    expect(httpError.getResponse()).toMatchObject({ status: 'error', code });
+    return;
+  }
+  throw new Error('expected the promise to reject');
+}
+
+describe('verifyWelcomeAdminRequest', () => {
+  const path = `/api/v1/admin/onboarding/guilds/${GUILD_ID}/config`;
+
+  it('正しい署名を受け付ける', () => {
+    const timestamp = NOW.toISOString();
+    const signature = buildWelcomeAdminSignature(SECRET, {
+      method: 'GET',
+      path,
+      timestamp,
+      body: '',
+    });
+    expect(
+      verifyWelcomeAdminRequest({
+        secret: SECRET,
+        method: 'GET',
+        path,
+        timestamp,
+        signature,
+        body: '',
+        now: NOW,
+      }),
+    ).toBe('ok');
+  });
+
+  it('シークレット未設定・短すぎる場合は unavailable (fail-closed)', () => {
+    for (const secret of [undefined, '', 'short']) {
+      expect(
+        verifyWelcomeAdminRequest({
+          secret,
+          method: 'GET',
+          path,
+          timestamp: NOW.toISOString(),
+          signature: 'x'.repeat(64),
+          body: '',
+          now: NOW,
+        }),
+      ).toBe('unavailable');
+    }
+  });
+
+  it('署名不一致・期限切れ・ヘッダ欠落は unauthorized', () => {
+    const timestamp = NOW.toISOString();
+    const base = { secret: SECRET, method: 'GET', path, body: '', now: NOW };
+    expect(verifyWelcomeAdminRequest({ ...base, timestamp, signature: '0'.repeat(64) })).toBe(
+      'unauthorized',
+    );
+    expect(verifyWelcomeAdminRequest({ ...base, timestamp, signature: undefined })).toBe(
+      'unauthorized',
+    );
+    const stale = new Date(NOW.getTime() - 10 * 60 * 1000).toISOString();
+    const staleSignature = buildWelcomeAdminSignature(SECRET, {
+      method: 'GET',
+      path,
+      timestamp: stale,
+      body: '',
+    });
+    expect(
+      verifyWelcomeAdminRequest({ ...base, timestamp: stale, signature: staleSignature }),
+    ).toBe('unauthorized');
+  });
+});
+
+describe('OnboardingAdminGuard', () => {
+  function makeGuard(secret: string | undefined): OnboardingAdminGuard {
+    const configService = { get: (_key: string) => secret } as never;
+    return new OnboardingAdminGuard(configService);
+  }
+
+  function makeContext(request: Record<string, unknown>) {
+    return { switchToHttp: () => ({ getRequest: () => request }) } as never;
+  }
+
+  it('シークレット未設定なら 503 welcome_admin_unavailable', () => {
+    const guard = makeGuard(undefined);
+    expect(() =>
+      guard.canActivate(
+        makeContext({
+          method: 'GET',
+          url: '/api/v1/admin/onboarding/guilds/1/config',
+          headers: {},
+        }),
+      ),
+    ).toThrowError(
+      expect.objectContaining({
+        response: expect.objectContaining({ code: 'welcome_admin_unavailable' }),
+      }),
+    );
+  });
+
+  it('署名が正しければ通す', () => {
+    const guard = makeGuard(SECRET);
+    const path = `/api/v1/admin/onboarding/guilds/${GUILD_ID}/config`;
+    const timestamp = new Date().toISOString();
+    const signature = buildWelcomeAdminSignature(SECRET, {
+      method: 'GET',
+      path,
+      timestamp,
+      body: '',
+    });
+    expect(
+      guard.canActivate(
+        makeContext({
+          method: 'GET',
+          url: path,
+          headers: { 'x-ivrm-timestamp': timestamp, 'x-ivrm-signature': signature },
+        }),
+      ),
+    ).toBe(true);
+  });
+});
+
+describe('OnboardingAdminService.getConfig', () => {
+  it('対象キーだけを正規化して返し、プラグイン有効状態も含める', async () => {
+    const { service } = makeService();
+    const result = await service.getConfig(GUILD_ID);
+    expect(result).toEqual({
+      guildId: GUILD_ID,
+      enabled: true,
+      config: {
+        welcomeEnabled: true,
+        welcomeChannelId: CHANNEL_ID,
+        welcomeMessage: 'ようこそ {username} さん',
+        welcomeCardEnabled: true,
+        welcomeCardBackgroundPreset: 'sunset',
+        welcomeCardBackgroundUrl: null,
+      },
+    });
+  });
+
+  it('プラグイン行が無ければ enabled=false と既定値を返す', async () => {
+    const prisma = new FakePrisma();
+    prisma.pluginRowExists = false;
+    const { service } = makeService(prisma);
+    const result = await service.getConfig(GUILD_ID);
+    expect(result.enabled).toBe(false);
+    expect(result.config.welcomeEnabled).toBe(true);
+    expect(result.config.welcomeChannelId).toBeNull();
+    expect(result.config.welcomeCardBackgroundPreset).toBe('sky');
+  });
+
+  it('存在しない Guild は 404、形式不正は 400', async () => {
+    const { service } = makeService();
+    await expectErrorCode(service.getConfig(OTHER_GUILD_ID), 404, 'guild_not_found');
+    await expectErrorCode(service.getConfig('abc'), 400, 'validation_failed');
+  });
+});
+
+describe('OnboardingAdminService.updateConfig', () => {
+  it('対象キーだけ更新し、対象外キーと未知キーを保持して監査を残す', async () => {
+    const { service, prisma } = makeService();
+    const result = await service.updateConfig(GUILD_ID, {
+      actorId: 'admin-1',
+      welcomeMessage: '  新しい文面 {user}  ',
+      welcomeCardBackgroundPreset: 'night',
+    });
+    expect(result.config.welcomeMessage).toBe('新しい文面 {user}');
+    expect(result.config.welcomeCardBackgroundPreset).toBe('night');
+    expect(prisma.pluginConfig.autoRoleEnabled).toBe(true);
+    expect(prisma.pluginConfig.autoRoleIds).toEqual(['444444444444444444']);
+    expect(prisma.pluginConfig.goodbyeMessage).toBe('さようなら');
+    expect(prisma.pluginConfig.mentionNewMember).toBe(false);
+    expect(prisma.pluginConfig.customFutureKey).toBe('keep-me');
+    expect(prisma.auditEntries).toHaveLength(1);
+    expect(prisma.auditEntries[0]?.data).toMatchObject({
+      guildId: GUILD_ID,
+      actorId: 'admin-1',
+      event: 'onboarding.config.update',
+      targetType: 'guild_plugin_config',
+    });
+  });
+
+  it('welcomeChannelId と背景 URL は null で解除できる', async () => {
+    const { service, prisma } = makeService();
+    const result = await service.updateConfig(GUILD_ID, {
+      actorId: 'admin-1',
+      welcomeChannelId: null,
+      welcomeCardBackgroundUrl: null,
+    });
+    expect(result.config.welcomeChannelId).toBeNull();
+    expect(prisma.pluginConfig.welcomeChannelId).toBeNull();
+  });
+
+  it('検証エラー: actorId 欠落、空更新、不正な値', async () => {
+    const { service } = makeService();
+    await expectErrorCode(
+      service.updateConfig(GUILD_ID, { welcomeEnabled: false }),
+      400,
+      'validation_failed',
+    );
+    await expectErrorCode(
+      service.updateConfig(GUILD_ID, { actorId: 'admin-1' }),
+      400,
+      'validation_failed',
+    );
+    await expectErrorCode(
+      service.updateConfig(GUILD_ID, { actorId: 'admin-1', welcomeMessage: '   ' }),
+      400,
+      'validation_failed',
+    );
+    await expectErrorCode(
+      service.updateConfig(GUILD_ID, {
+        actorId: 'admin-1',
+        welcomeMessage: 'x'.repeat(1501),
+      }),
+      400,
+      'validation_failed',
+    );
+    await expectErrorCode(
+      service.updateConfig(GUILD_ID, { actorId: 'admin-1', welcomeChannelId: 'abc' }),
+      400,
+      'validation_failed',
+    );
+    await expectErrorCode(
+      service.updateConfig(GUILD_ID, {
+        actorId: 'admin-1',
+        welcomeCardBackgroundPreset: 'rainbow',
+      }),
+      400,
+      'validation_failed',
+    );
+    await expectErrorCode(
+      service.updateConfig(GUILD_ID, {
+        actorId: 'admin-1',
+        welcomeCardBackgroundUrl: 'http://example.com/bg.png',
+      }),
+      400,
+      'validation_failed',
+    );
+  });
+});
+
+describe('OnboardingAdminService.listChannels / testSend', () => {
+  it('channels は Bot 内部 API の一覧をそのまま返す', async () => {
+    const { service } = makeService();
+    await expect(service.listChannels(GUILD_ID)).resolves.toEqual({
+      items: [{ id: CHANNEL_ID, name: 'welcome' }],
+    });
+  });
+
+  it('testSend は config の welcomeChannelId を既定の投稿先にし、監査を残す', async () => {
+    const { service, prisma, gateway } = makeService();
+    const result = await service.testSend(GUILD_ID, { actorId: 'admin-1' });
+    expect(result).toEqual({
+      status: 'sent',
+      channelId: CHANNEL_ID,
+      messageId: '999999999999999999',
+      cardAttached: true,
+    });
+    expect(gateway.lastTestSendChannelId).toBe(CHANNEL_ID);
+    expect(prisma.auditEntries).toHaveLength(1);
+    expect(prisma.auditEntries[0]?.data).toMatchObject({
+      event: 'onboarding.welcome.test_send',
+      actorId: 'admin-1',
+    });
+  });
+
+  it('testSend は明示 channelId を優先する', async () => {
+    const { service, gateway } = makeService();
+    await service.testSend(GUILD_ID, { actorId: 'admin-1', channelId: '555555555555555555' });
+    expect(gateway.lastTestSendChannelId).toBe('555555555555555555');
+  });
+
+  it('投稿先が未設定なら 400、プラグイン無効なら 400', async () => {
+    const prisma = new FakePrisma();
+    prisma.pluginConfig = { ...prisma.pluginConfig, welcomeChannelId: null };
+    const { service } = makeService(prisma);
+    await expectErrorCode(
+      service.testSend(GUILD_ID, { actorId: 'admin-1' }),
+      400,
+      'validation_failed',
+    );
+
+    const disabled = new FakePrisma();
+    disabled.pluginEnabled = false;
+    const { service: disabledService } = makeService(disabled);
+    await expectErrorCode(
+      disabledService.testSend(GUILD_ID, { actorId: 'admin-1' }),
+      400,
+      'validation_failed',
+    );
+  });
+});
+
+describe('OnboardingAdminController', () => {
+  it('各ルートが service の対応メソッドへ委譲する', async () => {
+    const { service } = makeService();
+    const controller = new OnboardingAdminController(service);
+    await expect(controller.config(GUILD_ID)).resolves.toMatchObject({ guildId: GUILD_ID });
+    await expect(controller.channels(GUILD_ID)).resolves.toEqual({
+      items: [{ id: CHANNEL_ID, name: 'welcome' }],
+    });
+    await expect(controller.testSend(GUILD_ID, { actorId: 'admin-1' })).resolves.toMatchObject({
+      status: 'sent',
+    });
+  });
+});
