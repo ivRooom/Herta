@@ -60,6 +60,14 @@
     "./enforcement-service": {
       "types": "./src/enforcement-service.ts",
       "default": "./dist/enforcement-service.js"
+    },
+    "./violation-score-config": {
+      "types": "./src/violation-score-config.ts",
+      "default": "./dist/violation-score-config.js"
+    },
+    "./violation-score-service": {
+      "types": "./src/violation-score-service.ts",
+      "default": "./dist/violation-score-service.js"
     }
   },
   "scripts": {
