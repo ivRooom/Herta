@@ -38,6 +38,24 @@ export const ONBOARDING_BOT_GATEWAY = 'ONBOARDING_BOT_GATEWAY';
 
 const ONBOARDING_PLUGIN_ID = 'onboarding';
 
+/**
+ * plugins カタログ行の最小値。guild_plugins.plugin_id は plugins.id への
+ * FK のため、カタログ行が無い DB では guild_plugins への INSERT が
+ * 失敗する。Studio は保存時にカタログ行を upsert するが、この API が
+ * 最初の書き込みになる環境でも通るよう、更新トランザクション内で
+ * 行の存在を保証する。値の正本は @herta/plugin-catalog の onboarding
+ * manifest で、ここに入れるのは mbti 分離 migration
+ * (20260925110000_mbti_plugin_split) と同じ最小限の妥当な値
+ * (Studio が保存すれば正しい値へ上書きされる)。
+ */
+const ONBOARDING_CATALOG_ROW = {
+  name: 'Onboarding',
+  description: '参加・退出メッセージ、ウェルカムカードと新規メンバーへのAuto Roleを提供します',
+  version: '1.1.0',
+  author: 'Herta',
+  category: 'utility',
+} as const;
+
 export interface UpdateWelcomeConfigInput {
   actorId?: unknown;
   welcomeEnabled?: unknown;
@@ -85,6 +103,31 @@ export class OnboardingAdminService {
     }
 
     const result = await this.prisma.$transaction(async (tx) => {
+      // guild_plugins.plugin_id の FK 先である plugins カタログ行を
+      // 先に保証する (無い DB では後続の INSERT が FK エラーになる)。
+      await tx.$executeRawUnsafe(
+        `INSERT INTO plugins (id, name, description, version, author, category, is_official, manifest, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, true, '{}'::jsonb, NOW())
+         ON CONFLICT (id) DO NOTHING`,
+        ONBOARDING_PLUGIN_ID,
+        ONBOARDING_CATALOG_ROW.name,
+        ONBOARDING_CATALOG_ROW.description,
+        ONBOARDING_CATALOG_ROW.version,
+        ONBOARDING_CATALOG_ROW.author,
+        ONBOARDING_CATALOG_ROW.category,
+      );
+
+      // 行が無い場合は空行を先に作ってからロック付きで読み直す。
+      // 行が無い状態での upsert 競合は後勝ちで先行パッチを消し得るため、
+      // 行の存在を保証してから FOR UPDATE で直列化する。
+      await tx.$executeRawUnsafe(
+        `INSERT INTO guild_plugins (guild_id, plugin_id, enabled, config, config_version, installed_at, updated_at)
+         VALUES ($1, $2, false, '{}'::jsonb, 1, NOW(), NOW())
+         ON CONFLICT (guild_id, plugin_id) DO NOTHING`,
+        guildId,
+        ONBOARDING_PLUGIN_ID,
+      );
+
       const rows = await tx.$queryRawUnsafe<Array<{ enabled: boolean; config: unknown }>>(
         'SELECT enabled, config FROM guild_plugins WHERE guild_id = $1 AND plugin_id = $2 FOR UPDATE',
         guildId,
@@ -100,15 +143,13 @@ export class OnboardingAdminService {
       const after = normalizeOnboardingWelcomeConfig(mergedRaw);
 
       await tx.$executeRawUnsafe(
-        `INSERT INTO guild_plugins (guild_id, plugin_id, enabled, config, config_version, installed_at, updated_at)
-         VALUES ($1, $2, $3, $4::jsonb, 1, NOW(), NOW())
-         ON CONFLICT (guild_id, plugin_id) DO UPDATE
-           SET config = EXCLUDED.config,
-               config_version = guild_plugins.config_version + 1,
-               updated_at = NOW()`,
+        `UPDATE guild_plugins
+           SET config = $3::jsonb,
+               config_version = config_version + 1,
+               updated_at = NOW()
+         WHERE guild_id = $1 AND plugin_id = $2`,
         guildId,
         ONBOARDING_PLUGIN_ID,
-        enabled,
         JSON.stringify(mergedRaw),
       );
 
@@ -156,6 +197,28 @@ export class OnboardingAdminService {
       throw validationError('投稿先チャンネルが未設定です');
     }
 
+    // 監査は Bot へ依頼する前に attempt として記録する。ここで失敗
+    // したら送信自体を行わない。結果 (messageId 等) は送信後の
+    // follow-up 行に残し、そちらが失敗しても attempt 行は残るため、
+    // 「投稿されたのに監査が無い」状態にはならない。
+    await this.prisma.auditLog.create({
+      data: {
+        guildId,
+        actorId,
+        event: 'onboarding.welcome.test_send',
+        targetType: 'guild_plugin_config',
+        targetId: guildId,
+        changes: {},
+        metadata: {
+          source: 'dashboard',
+          pluginId: ONBOARDING_PLUGIN_ID,
+          channelId,
+          outcome: 'attempted',
+        },
+        severity: 'info',
+      },
+    });
+
     const result = await this.botGateway.testSend(guildId, channelId);
 
     await this.prisma.auditLog.create({
@@ -172,6 +235,7 @@ export class OnboardingAdminService {
           channelId: result.channelId,
           messageId: result.messageId,
           cardAttached: result.cardAttached,
+          outcome: 'sent',
         },
         severity: 'info',
       },

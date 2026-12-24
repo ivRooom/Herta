@@ -29,13 +29,21 @@ export interface OnboardingWelcomeChannelItem {
 
 export interface OnboardingWelcomeTestSendInput {
   channelId: string;
+  /**
+   * 呼び出し側 (health route) が付けた送信期限 (epoch ms)。
+   * チャンネル取得やカード生成が長引いて期限を過ぎたら、呼び出し側は
+   * 既に応答を諦めているため投稿せず deadline_exceeded を返す
+   * (監査の無い投稿と、リトライによる二重投稿を防ぐ)。
+   */
+  deadlineAt?: number;
 }
 
 export type OnboardingWelcomeTestSendResult =
   | { status: 'sent'; messageId: string; channelId: string; cardAttached: boolean }
   | { status: 'guild_not_found' }
   | { status: 'channel_not_sendable' }
-  | { status: 'plugin_not_enabled' };
+  | { status: 'plugin_not_enabled' }
+  | { status: 'deadline_exceeded' };
 
 const DISCORD_ID_PATTERN = /^\d+$/;
 
@@ -139,7 +147,7 @@ export async function listOnboardingWelcomeChannels(
 export async function sendOnboardingWelcomeTestMessage(
   client: Client,
   guildId: string,
-  input: { channelId: string; config: OnboardingConfig },
+  input: { channelId: string; config: OnboardingConfig; deadlineAt?: number },
 ): Promise<OnboardingWelcomeTestSendResult> {
   const config = normalizeOnboardingConfig(input.config);
   if (!config.enabled) return { status: 'plugin_not_enabled' };
@@ -168,7 +176,10 @@ export async function sendOnboardingWelcomeTestMessage(
 
   let files: { attachment: Buffer; name: string }[] | undefined;
   let cardAttached = false;
-  if (config.welcomeCardEnabled) {
+  // ファイル添付には AttachFiles 権限が要る。無いチャンネルでは
+  // 送信自体が失敗して 503 になるため、生成失敗時と同じく
+  // テキストのみ (cardAttached: false) へフォールバックする。
+  if (config.welcomeCardEnabled && permissions.has(PermissionFlagsBits.AttachFiles)) {
     try {
       const card = await renderWelcomeCard({
         username: WELCOME_TEST_DUMMY_USERNAME,
@@ -182,6 +193,12 @@ export async function sendOnboardingWelcomeTestMessage(
     } catch {
       files = undefined;
     }
+  }
+
+  // 送信直前に期限を確認する。期限切れ後に投稿すると、呼び出し側は
+  // タイムアウト済みで結果を記録できず、リトライで二重投稿になる。
+  if (input.deadlineAt !== undefined && Date.now() > input.deadlineAt) {
+    return { status: 'deadline_exceeded' };
   }
 
   const message = await channel.send({

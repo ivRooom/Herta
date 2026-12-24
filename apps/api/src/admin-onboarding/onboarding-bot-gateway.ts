@@ -92,13 +92,28 @@ export class FetchOnboardingBotGateway implements OnboardingBotGateway {
     route: 'channels' | 'test-send',
     init: { method: 'GET' | 'POST'; body?: string },
   ): Promise<Record<string, unknown>> {
-    const baseUrl = this.config.baseUrl?.trim().replace(/\/+$/, '');
+    const baseUrl = this.config.baseUrl?.trim();
     const secret = this.config.secret?.trim();
     if (!baseUrl || !secret) throw unavailableError();
 
+    // BOT_HEALTH_URL は http://bot:3000/healthz のようにパスを含む
+    // ため、文字列連結ではなく URL として解釈し pathname を内部
+    // ルートへ差し替える (Studio の bot-guild-options /
+    // birthday-manual-delivery と同じ方式)。origin のみの URL でも
+    // そのまま動く。
+    let url: URL;
+    try {
+      url = new URL(baseUrl);
+    } catch {
+      throw unavailableError();
+    }
+    url.pathname = `/internal/guilds/${guildId}/onboarding/${route}`;
+    url.search = '';
+    url.hash = '';
+
     let response: Response;
     try {
-      response = await this.fetchFn(`${baseUrl}/internal/guilds/${guildId}/onboarding/${route}`, {
+      response = await this.fetchFn(url, {
         method: init.method,
         headers: {
           Authorization: `Bearer ${secret}`,

@@ -1,10 +1,11 @@
 import { HttpException } from '@nestjs/common';
 import { describe, expect, it } from 'vitest';
 import { buildWelcomeAdminSignature, verifyWelcomeAdminRequest } from './onboarding-admin-auth';
-import type {
-  OnboardingBotGateway,
-  OnboardingChannelItem,
-  OnboardingTestSendResult,
+import {
+  FetchOnboardingBotGateway,
+  type OnboardingBotGateway,
+  type OnboardingChannelItem,
+  type OnboardingTestSendResult,
 } from './onboarding-bot-gateway';
 import { OnboardingAdminController } from './onboarding-admin.controller';
 import { OnboardingAdminGuard } from './onboarding-admin.guard';
@@ -41,10 +42,11 @@ class FakePrisma implements OnboardingAdminPrismaClient {
   pluginEnabled = true;
   pluginRowExists = true;
   auditEntries: AuditEntry[] = [];
-  upserts: string[] = [];
+  auditCreateError: Error | null = null;
 
   auditLog = {
     create: async (args: Record<string, unknown>): Promise<unknown> => {
+      if (this.auditCreateError) throw this.auditCreateError;
       this.auditEntries.push(args as unknown as AuditEntry);
       return {};
     },
@@ -56,10 +58,20 @@ class FakePrisma implements OnboardingAdminPrismaClient {
 
   async $executeRawUnsafe(query: string, ...values: unknown[]): Promise<number> {
     if (query.includes('INSERT INTO guild_plugins')) {
-      this.upserts.push(String(values[3]));
-      this.pluginConfig = JSON.parse(String(values[3])) as Record<string, unknown>;
+      // 行保証 (ON CONFLICT DO NOTHING): 行が無い場合だけ
+      // 無効・空 config の行を作る
+      if (!this.pluginRowExists) {
+        this.pluginRowExists = true;
+        this.pluginEnabled = false;
+        this.pluginConfig = {};
+      }
       return 1;
     }
+    if (query.includes('UPDATE guild_plugins')) {
+      this.pluginConfig = JSON.parse(String(values[2])) as Record<string, unknown>;
+      return 1;
+    }
+    // plugins カタログ行の保証 (INSERT INTO plugins) は fake では no-op
     return 0;
   }
 
@@ -284,6 +296,22 @@ describe('OnboardingAdminService.updateConfig', () => {
     });
   });
 
+  it('プラグイン行が無い Guild でも行を作成して更新できる', async () => {
+    const prisma = new FakePrisma();
+    prisma.pluginRowExists = false;
+    prisma.pluginConfig = {};
+    const { service } = makeService(prisma);
+    const result = await service.updateConfig(GUILD_ID, {
+      actorId: 'admin-1',
+      welcomeMessage: 'はじめまして {username} さん',
+    });
+    expect(result.enabled).toBe(false);
+    expect(result.config.welcomeMessage).toBe('はじめまして {username} さん');
+    expect(prisma.pluginRowExists).toBe(true);
+    expect(prisma.pluginConfig.welcomeMessage).toBe('はじめまして {username} さん');
+    expect(prisma.auditEntries).toHaveLength(1);
+  });
+
   it('welcomeChannelId と背景 URL は null で解除できる', async () => {
     const { service, prisma } = makeService();
     const result = await service.updateConfig(GUILD_ID, {
@@ -354,6 +382,12 @@ describe('OnboardingAdminService.listChannels / testSend', () => {
 
   it('testSend は config の welcomeChannelId を既定の投稿先にし、監査を残す', async () => {
     const { service, prisma, gateway } = makeService();
+    let auditCountAtSend = -1;
+    const originalTestSend = gateway.testSend.bind(gateway);
+    gateway.testSend = async (guildId: string, channelId: string) => {
+      auditCountAtSend = prisma.auditEntries.length;
+      return originalTestSend(guildId, channelId);
+    };
     const result = await service.testSend(GUILD_ID, { actorId: 'admin-1' });
     expect(result).toEqual({
       status: 'sent',
@@ -362,11 +396,33 @@ describe('OnboardingAdminService.listChannels / testSend', () => {
       cardAttached: true,
     });
     expect(gateway.lastTestSendChannelId).toBe(CHANNEL_ID);
-    expect(prisma.auditEntries).toHaveLength(1);
+    // attempt 監査は Bot へ依頼する前に書かれ、結果は follow-up 行に残る
+    expect(auditCountAtSend).toBe(1);
+    expect(prisma.auditEntries).toHaveLength(2);
     expect(prisma.auditEntries[0]?.data).toMatchObject({
       event: 'onboarding.welcome.test_send',
       actorId: 'admin-1',
+      metadata: { channelId: CHANNEL_ID, outcome: 'attempted' },
     });
+    expect(prisma.auditEntries[1]?.data).toMatchObject({
+      event: 'onboarding.welcome.test_send',
+      actorId: 'admin-1',
+      metadata: {
+        channelId: CHANNEL_ID,
+        messageId: '999999999999999999',
+        cardAttached: true,
+        outcome: 'sent',
+      },
+    });
+  });
+
+  it('testSend は監査の attempt 記録が失敗したら Bot へ依頼しない', async () => {
+    const prisma = new FakePrisma();
+    prisma.auditCreateError = new Error('db down');
+    const gateway = new FakeGateway();
+    const { service } = makeService(prisma, gateway);
+    await expect(service.testSend(GUILD_ID, { actorId: 'admin-1' })).rejects.toThrow('db down');
+    expect(gateway.lastTestSendChannelId).toBeNull();
   });
 
   it('testSend は明示 channelId を優先する', async () => {
@@ -393,6 +449,38 @@ describe('OnboardingAdminService.listChannels / testSend', () => {
       400,
       'validation_failed',
     );
+  });
+});
+
+describe('FetchOnboardingBotGateway', () => {
+  function makeGateway(baseUrl: string, captured: { url?: string }) {
+    const fetchFn = async (input: unknown) => {
+      captured.url = String(input);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ items: [] }),
+      } as unknown as Response;
+    };
+    return new FetchOnboardingBotGateway({
+      baseUrl,
+      secret: SECRET,
+      fetchFn: fetchFn as typeof fetch,
+    });
+  }
+
+  it('BOT_HEALTH_URL のパス (/healthz) を内部ルートへ差し替える', async () => {
+    const captured: { url?: string } = {};
+    const gateway = makeGateway('http://bot:3000/healthz', captured);
+    await expect(gateway.listChannels(GUILD_ID)).resolves.toEqual([]);
+    expect(captured.url).toBe(`http://bot:3000/internal/guilds/${GUILD_ID}/onboarding/channels`);
+  });
+
+  it('origin のみの URL や末尾スラッシュでも内部ルートになる', async () => {
+    const captured: { url?: string } = {};
+    const gateway = makeGateway('http://bot:3000/', captured);
+    await gateway.listChannels(GUILD_ID);
+    expect(captured.url).toBe(`http://bot:3000/internal/guilds/${GUILD_ID}/onboarding/channels`);
   });
 });
 

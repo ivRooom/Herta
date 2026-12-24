@@ -1892,8 +1892,12 @@ export class HertaBot {
    */
   async runOnboardingWelcomeTestSend(
     guildId: string,
-    input: { channelId: string },
+    input: { channelId: string; deadlineAt?: number },
   ): Promise<OnboardingWelcomeTestSendResult> {
+    // テスト送信は「いま保存した設定」で送るのが前提なので、Plugin
+    // 設定キャッシュ (TTL 60秒) を無効化して DB から読み直す。
+    // 無効化しないと保存直後のテストで旧設定が投稿され得る。
+    this.pluginCache.invalidate(guildId);
     const rawConfig = await this.pluginLoader.getGuildPluginConfig(guildId, 'onboarding');
     if (!rawConfig) return { status: 'plugin_not_enabled' };
     const config = normalizeOnboardingConfig(rawConfig);
@@ -1901,6 +1905,7 @@ export class HertaBot {
     return sendOnboardingWelcomeTestMessage(this.client, guildId, {
       channelId: input.channelId,
       config,
+      ...(input.deadlineAt !== undefined ? { deadlineAt: input.deadlineAt } : {}),
     });
   }
 

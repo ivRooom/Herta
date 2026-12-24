@@ -72,7 +72,7 @@ export interface HealthHttpServerOptions {
   ) => Promise<OnboardingWelcomeChannelItem[] | null>;
   runOnboardingWelcomeTestSend?: (
     guildId: string,
-    input: { channelId: string },
+    input: { channelId: string; deadlineAt?: number },
   ) => Promise<OnboardingWelcomeTestSendResult>;
   internalApiSecret?: string;
   releaseNotifyEnabled?: boolean;
@@ -90,6 +90,9 @@ const HTTP_STATUS_BY_HEALTH: Record<PublicServiceStatus, number> = {
 };
 
 const MAX_INTERNAL_JSON_BODY_BYTES = 1_500_000;
+
+/** Onboarding テスト送信の Bot 側期限。呼び出し側 gateway の打ち切り (30秒) より短く置く */
+const ONBOARDING_WELCOME_TEST_SEND_DEADLINE_MS = 25_000;
 const MAX_MESSAGE_STUDIO_INTERNAL_BODY_BYTES = 30_000_000;
 const MAX_GUILD_ROLE_MUTATION_BODY_BYTES = 8 * 1024;
 
@@ -1030,7 +1033,17 @@ export class HealthHttpServer {
     try {
       // 投稿可否・プラグイン有効状態などの拒否は結果内の status で
       // 返り、呼び出し側 (apps/api) が契約のエラーコードへ写像する。
-      const result = await this.options.runOnboardingWelcomeTestSend(guildId, input);
+      // 呼び出し側 (apps/api) の gateway は 30 秒で打ち切るため、
+      // それより前に Bot 側の送信期限を置き、期限切れの投稿
+      // (結果を記録できない投稿) を防ぐ。
+      const result = await this.options.runOnboardingWelcomeTestSend(guildId, {
+        ...input,
+        deadlineAt: Date.now() + ONBOARDING_WELCOME_TEST_SEND_DEADLINE_MS,
+      });
+      if (result.status === 'deadline_exceeded') {
+        this.sendJson(response, 503, { status: 'unavailable' });
+        return;
+      }
       if (result.status === 'sent') {
         this.sendJson(response, 201, {
           result: {
