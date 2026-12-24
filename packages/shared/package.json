@@ -17,6 +17,10 @@
       "types": "./src/activity-rules.ts",
       "default": "./dist/activity-rules.js"
     },
+    "./jst-day-chunks": {
+      "types": "./src/jst-day-chunks.ts",
+      "default": "./dist/jst-day-chunks.js"
+    },
     "./plugin-runtime-events": {
       "types": "./src/plugin-runtime-events.ts",
       "default": "./dist/plugin-runtime-events.js"
