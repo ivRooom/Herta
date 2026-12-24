@@ -7,7 +7,7 @@ import type { HertaHealthResponse } from './types.js';
 
 const logger = createLogger({ name: 'health-http-onboarding-test-send-test', level: 'silent' });
 const servers: HealthHttpServer[] = [];
-const INTERNAL_SECRET = 'test-internal-secret';
+const INTERNAL_SECRET = '0123456789abcdef0123456789abcdef';
 const GUILD_ID = '111111111111111111';
 const CHANNEL_ID = '333333333333333333';
 
