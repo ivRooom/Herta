@@ -113,14 +113,57 @@ function fakeClient(options: { channel: unknown | null; guildless?: boolean }): 
   } as unknown as Client;
 }
 
-function fakeTextChannel(send: (options: FakeSendOptions) => Promise<{ id: string }>) {
+function fakeTextChannel(
+  send: (options: FakeSendOptions) => Promise<{ id: string; attachments?: { size: number } }>,
+) {
   return {
     id: CHANNEL_ID,
     name: 'welcome',
     isTextBased: () => true,
     permissionsFor: () => ({ has: () => true }),
-    send,
+    // Discord の Message と同様、返却メッセージの添付は実際に
+    // 投稿された内容を反映する (テストが明示しない場合は files から導く)
+    send: async (options: FakeSendOptions) => {
+      const message = await send(options);
+      return {
+        id: message.id,
+        attachments: message.attachments ?? { size: options.files?.length ?? 0 },
+      };
+    },
   };
+}
+
+/**
+ * Discord の nonce 冪等化と応答喪失を模すチャンネル。最初の投稿は
+ * メッセージを記録したうえで応答喪失として例外にし、同じ nonce の
+ * 再送では新規投稿せず記録済みのメッセージを返す。
+ */
+function fakeNonceReplayChannel() {
+  const postedByNonce = new Map<string, { id: string; attachments: { size: number } }>();
+  const calls: FakeSendOptions[] = [];
+  let loseNextResponse = true;
+  const channel = {
+    id: CHANNEL_ID,
+    name: 'welcome',
+    isTextBased: () => true,
+    permissionsFor: () => ({ has: () => true }),
+    send: async (options: FakeSendOptions) => {
+      calls.push(options);
+      const existing = options.nonce ? postedByNonce.get(options.nonce) : undefined;
+      if (existing) return existing;
+      const message = {
+        id: `message-original-${postedByNonce.size + 1}`,
+        attachments: { size: options.files?.length ?? 0 },
+      };
+      if (options.nonce) postedByNonce.set(options.nonce, message);
+      if (loseNextResponse) {
+        loseNextResponse = false;
+        throw new Error('socket hang up');
+      }
+      return message;
+    },
+  };
+  return { channel, calls };
 }
 
 describe('sendOnboardingWelcomeTestMessage', () => {
@@ -217,7 +260,7 @@ describe('sendOnboardingWelcomeTestMessage', () => {
       }),
       send: async (options: FakeSendOptions) => {
         sent.push(options);
-        return { id: 'message-3' };
+        return { id: 'message-3', attachments: { size: 0 } };
       },
     };
     const config = normalizeOnboardingConfig({
@@ -415,6 +458,131 @@ describe('sendOnboardingWelcomeTestMessage', () => {
     // 同じ nonce で再送されるため、Discord 側で既存メッセージに寄せられる
     expect(sent[1]?.nonce).toBe(sent[0]?.nonce);
     expect(sent[1]?.enforceNonce).toBe(true);
+  });
+
+  it('投稿開始後の例外で結果不明になったら、別チャンネルへのリトライは channel_conflict にする', async () => {
+    const sent: FakeSendOptions[] = [];
+    const channel = fakeTextChannel(async (options) => {
+      sent.push(options);
+      throw new Error('socket hang up');
+    });
+    const config = normalizeOnboardingConfig({ welcomeCardEnabled: false });
+    await expect(
+      sendOnboardingWelcomeTestMessage(fakeClient({ channel }), GUILD_ID, {
+        channelId: CHANNEL_ID,
+        config,
+        requestId: 'dedupe-key-uncertain-1',
+      }),
+    ).rejects.toThrow('socket hang up');
+    // 結果不明の間は別チャンネルへ付け替えられない (保持結果が無くても束縛が効く)
+    await expect(
+      sendOnboardingWelcomeTestMessage(fakeClient({ channel }), GUILD_ID, {
+        channelId: '444444444444444444',
+        config,
+        requestId: 'dedupe-key-uncertain-1',
+      }),
+    ).resolves.toEqual({ status: 'channel_conflict' });
+    await expect(
+      findOnboardingWelcomeTestSendReplay(GUILD_ID, 'dedupe-key-uncertain-1', '444444444444444444'),
+    ).resolves.toEqual({ status: 'channel_conflict' });
+    // 同チャンネルのリプレイ確認は null (新規送信として nonce に委ねる)
+    await expect(
+      findOnboardingWelcomeTestSendReplay(GUILD_ID, 'dedupe-key-uncertain-1', CHANNEL_ID),
+    ).resolves.toBeNull();
+    expect(sent).toHaveLength(1);
+  });
+
+  it('投稿前の例外は束縛を作らず、別チャンネルでも再試行できる', async () => {
+    const sent: FakeSendOptions[] = [];
+    let failPermissions = true;
+    const channel = {
+      id: CHANNEL_ID,
+      name: 'welcome',
+      isTextBased: () => true,
+      permissionsFor: () => {
+        if (failPermissions) throw new Error('permission lookup failed');
+        return { has: () => true };
+      },
+      send: async (options: FakeSendOptions) => {
+        sent.push(options);
+        return { id: 'message-after-prepost-failure', attachments: { size: 0 } };
+      },
+    };
+    const config = normalizeOnboardingConfig({ welcomeCardEnabled: false });
+    await expect(
+      sendOnboardingWelcomeTestMessage(fakeClient({ channel }), GUILD_ID, {
+        channelId: CHANNEL_ID,
+        config,
+        requestId: 'dedupe-key-prepost-1',
+      }),
+    ).rejects.toThrow('permission lookup failed');
+    failPermissions = false;
+    const retried = await sendOnboardingWelcomeTestMessage(fakeClient({ channel }), GUILD_ID, {
+      channelId: '444444444444444444',
+      config,
+      requestId: 'dedupe-key-prepost-1',
+    });
+    expect(retried).toMatchObject({ status: 'sent', messageId: 'message-after-prepost-failure' });
+    expect(sent).toHaveLength(1);
+  });
+
+  it('nonce リプレイでテキストのみの元メッセージが返ったら、カードを生成しても cardAttached は false', async () => {
+    const { channel, calls } = fakeNonceReplayChannel();
+    const textOnly = normalizeOnboardingConfig({ welcomeCardEnabled: false });
+    await expect(
+      sendOnboardingWelcomeTestMessage(fakeClient({ channel }), GUILD_ID, {
+        channelId: CHANNEL_ID,
+        config: textOnly,
+        requestId: 'dedupe-key-replay-card-1',
+      }),
+    ).rejects.toThrow('socket hang up');
+    const withCard = normalizeOnboardingConfig({
+      welcomeCardEnabled: true,
+      welcomeCardBackgroundPreset: 'sky',
+      welcomeCardBackgroundUrl: null,
+    });
+    const retried = await sendOnboardingWelcomeTestMessage(fakeClient({ channel }), GUILD_ID, {
+      channelId: CHANNEL_ID,
+      config: withCard,
+      requestId: 'dedupe-key-replay-card-1',
+    });
+    // リトライはカードを用意したが、Discord が返したのは元のテキストのみのメッセージ
+    expect(calls[1]?.files).toHaveLength(1);
+    expect(retried).toEqual({
+      status: 'sent',
+      messageId: 'message-original-1',
+      channelId: CHANNEL_ID,
+      cardAttached: false,
+    });
+  });
+
+  it('nonce リプレイでカード付きの元メッセージが返ったら、カード無しでも cardAttached は true', async () => {
+    const { channel, calls } = fakeNonceReplayChannel();
+    const withCard = normalizeOnboardingConfig({
+      welcomeCardEnabled: true,
+      welcomeCardBackgroundPreset: 'sky',
+      welcomeCardBackgroundUrl: null,
+    });
+    await expect(
+      sendOnboardingWelcomeTestMessage(fakeClient({ channel }), GUILD_ID, {
+        channelId: CHANNEL_ID,
+        config: withCard,
+        requestId: 'dedupe-key-replay-card-2',
+      }),
+    ).rejects.toThrow('socket hang up');
+    const textOnly = normalizeOnboardingConfig({ welcomeCardEnabled: false });
+    const retried = await sendOnboardingWelcomeTestMessage(fakeClient({ channel }), GUILD_ID, {
+      channelId: CHANNEL_ID,
+      config: textOnly,
+      requestId: 'dedupe-key-replay-card-2',
+    });
+    expect(calls[1]?.files).toBeUndefined();
+    expect(retried).toEqual({
+      status: 'sent',
+      messageId: 'message-original-1',
+      channelId: CHANNEL_ID,
+      cardAttached: true,
+    });
   });
 
   it('requestId が無い場合は nonce を付けない', async () => {

@@ -243,6 +243,11 @@ function isPublicIpv6Groups(groups: number[]): boolean {
   if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
     return isPublicIpv4Octets([g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff]);
   }
+  // IPv4-translated (::ffff:0:0:0/96) も埋め込み IPv4 の規則で判定する
+  // (IPv4-mapped とは 0xffff の位置が異なるため、上の分岐では拾えない)
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) {
+    return isPublicIpv4Octets([g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff]);
+  }
   // IPv4-compatible (::/96, 16進表記) も埋め込み IPv4 の規則で判定する
   // (:: と ::1 は上のチェックで既に拒否済み)
   if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
@@ -254,6 +259,8 @@ function isPublicIpv6Groups(groups: number[]): boolean {
     return isPublicIpv4Octets([g1 >> 8, g1 & 0xff, g2 >> 8, g2 & 0xff]);
   }
   if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return false; // 100::/64 discard-only
+  if (g0 === 0x2001 && g1 === 0x0002 && g2 === 0) return false; // 2001:2::/48 benchmarking
+  if (g0 === 0x3fff && (g1 & 0xf000) === 0) return false; // 3fff::/20 documentation
   if (g0 === 0x2001 && g1 === 0x0db8) return false; // 2001:db8::/32 documentation
   if (g0 === 0x2001 && g1 === 0) return false; // 2001::/32 Teredo (IPv4 を埋め込む)
   if ((g0 & 0xfe00) === 0xfc00) return false; // fc00::/7 unique local

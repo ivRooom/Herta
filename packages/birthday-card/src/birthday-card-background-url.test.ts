@@ -282,7 +282,8 @@ describe('fetchBirthdayCardBackgroundImage', () => {
       );
 
       await expect(fetchBirthdayCardBackgroundImage(BACKGROUND_URL, publicDns)).resolves.toBeNull();
-      expect(fetchMock.mock.calls.length).toBeGreaterThan(1);
+      // hop 0..MAX (inclusive) = MAX + 1 requests before the cap returns null
+      expect(fetchMock).toHaveBeenCalledTimes(4);
     });
   });
 });
@@ -299,6 +300,11 @@ describe('isPublicIpAddress', () => {
     expect(isPublicIpAddress('::808:808')).toBe(true);
     // NAT64 well-known (64:ff9b::/96) も埋め込み IPv4 が公開なら受け付ける
     expect(isPublicIpAddress('64:ff9b::808:808')).toBe(true);
+    // IPv4-translated (::ffff:0:0:0/96) も埋め込み IPv4 が公開なら受け付ける
+    expect(isPublicIpAddress('::ffff:0:808:808')).toBe(true);
+    // 特殊用途プレフィックスの境界の外側は受け付ける
+    expect(isPublicIpAddress('2001:2:1::1')).toBe(true); // 2001:2::/48 の外
+    expect(isPublicIpAddress('3fff:1000::1')).toBe(true); // 3fff::/20 の外
   });
 
   it('非公開・特殊用途アドレスを拒否する', () => {
@@ -331,6 +337,12 @@ describe('isPublicIpAddress', () => {
       '::a00:5',
       '::7f00:1',
       '100::1',
+      '2001:2::1',
+      '2001:2:0:ffff::1',
+      '3fff::1',
+      '3fff:fff::1',
+      '::ffff:0:a00:5',
+      '::ffff:0:7f00:1',
       '2001:db8::1',
       '2001::1',
       'fc00::1',

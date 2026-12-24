@@ -179,6 +179,16 @@ const inFlightTestSends = new Map<
   string,
   { channelId: string; promise: Promise<OnboardingWelcomeTestSendResult> }
 >();
+/**
+ * 投稿開始後に応答が失われるなどして結果が不明になった送信の
+ * チャンネル束縛。結果が保持されないため、この束縛だけが
+ * 「同じキーで別のチャンネル」へのリトライを channel_conflict
+ * として拒否する根拠になる。同チャンネルへのリトライは束縛では
+ * 止めず、新規送信として nonce の冪等化に委ねる (Discord が
+ * 既存メッセージを返す)。投稿前の失敗は束縛を作らないため、
+ * どのチャンネルへも再試行できる。
+ */
+const uncertainTestSendBindings = new Map<string, { channelId: string; expiresAt: number }>();
 
 type TestSendLookup =
   | { kind: 'result'; result: OnboardingWelcomeTestSendResult }
@@ -201,6 +211,15 @@ function lookupTestSend(key: string, channelId: string): TestSendLookup {
     return inFlight.channelId === channelId
       ? { kind: 'pending', promise: inFlight.promise }
       : { kind: 'conflict' };
+  }
+  const uncertain = uncertainTestSendBindings.get(key);
+  if (uncertain) {
+    if (uncertain.expiresAt > Date.now()) {
+      // 結果不明の送信がある間は別チャンネルへの付け替えを拒否する。
+      // 同チャンネルは miss として通し、nonce で既存メッセージへ寄せる。
+      return uncertain.channelId === channelId ? { kind: 'miss' } : { kind: 'conflict' };
+    }
+    uncertainTestSendBindings.delete(key);
   }
   return { kind: 'miss' };
 }
@@ -255,11 +274,18 @@ export async function sendOnboardingWelcomeTestMessage(
   if (lookup.kind === 'pending') return lookup.promise;
   if (lookup.kind === 'conflict') return { status: 'channel_conflict' };
 
-  const promise = executeOnboardingWelcomeTestSend(client, guildId, input);
+  let postingStarted = false;
+  const promise = executeOnboardingWelcomeTestSend(client, guildId, {
+    ...input,
+    onPostingStarted: () => {
+      postingStarted = true;
+    },
+  });
   inFlightTestSends.set(key, { channelId: input.channelId, promise });
   try {
     const result = await promise;
     if (result.status === 'sent') {
+      uncertainTestSendBindings.delete(key);
       pruneRetainedTestSendResults();
       retainedTestSendResults.set(key, {
         channelId: input.channelId,
@@ -268,6 +294,19 @@ export async function sendOnboardingWelcomeTestMessage(
       });
     }
     return result;
+  } catch (error) {
+    // 投稿開始後の例外は「Discord に届いたが応答を失った」可能性を
+    // 否定できない。結果は保持できないため、期限付きのチャンネル
+    // 束縛だけを残し、別チャンネルへのリトライを conflict として
+    // 拒否できるようにする。投稿前の例外では束縛を作らない。
+    if (postingStarted) {
+      pruneRetainedTestSendResults();
+      uncertainTestSendBindings.set(key, {
+        channelId: input.channelId,
+        expiresAt: Date.now() + TEST_SEND_RESULT_RETENTION_MS,
+      });
+    }
+    throw error;
   } finally {
     inFlightTestSends.delete(key);
   }
@@ -277,6 +316,9 @@ function pruneRetainedTestSendResults(): void {
   const now = Date.now();
   for (const [key, entry] of retainedTestSendResults) {
     if (entry.expiresAt <= now) retainedTestSendResults.delete(key);
+  }
+  for (const [key, entry] of uncertainTestSendBindings) {
+    if (entry.expiresAt <= now) uncertainTestSendBindings.delete(key);
   }
 }
 
@@ -295,6 +337,12 @@ async function executeOnboardingWelcomeTestSend(
     config: OnboardingConfig;
     deadlineAt?: number;
     requestId?: string;
+    /**
+     * channel.send を呼び出す直前に通知する。呼び出し側はこれを
+     * 「投稿が始まった」印として使い、以降の例外を結果不明として
+     * 扱う (それ以前の例外は投稿されていないことが確実)。
+     */
+    onPostingStarted?: () => void;
   },
 ): Promise<OnboardingWelcomeTestSendResult> {
   const config = normalizeOnboardingConfig(input.config);
@@ -323,10 +371,9 @@ async function executeOnboardingWelcomeTestSend(
   });
 
   let files: { attachment: Buffer; name: string }[] | undefined;
-  let cardAttached = false;
   // ファイル添付には AttachFiles 権限が要る。無いチャンネルでは
   // 送信自体が失敗して 503 になるため、生成失敗時と同じく
-  // テキストのみ (cardAttached: false) へフォールバックする。
+  // テキストのみへフォールバックする。
   if (config.welcomeCardEnabled && permissions.has(PermissionFlagsBits.AttachFiles)) {
     try {
       const card = await renderWelcomeCard({
@@ -337,7 +384,6 @@ async function executeOnboardingWelcomeTestSend(
         backgroundUrl: config.welcomeCardBackgroundUrl,
       });
       files = [{ attachment: card, name: 'welcome-card.png' }];
-      cardAttached = true;
     } catch {
       files = undefined;
     }
@@ -349,6 +395,7 @@ async function executeOnboardingWelcomeTestSend(
     return { status: 'deadline_exceeded' };
   }
 
+  input.onPostingStarted?.();
   const message = await channel.send({
     content,
     allowedMentions: { parse: [] },
@@ -362,7 +409,16 @@ async function executeOnboardingWelcomeTestSend(
       ? { nonce: deriveTestSendNonce(guildId, input.requestId), enforceNonce: true }
       : {}),
   });
-  return { status: 'sent', messageId: message.id, channelId: channel.id, cardAttached };
+  // cardAttached は今回の試行が用意したファイルではなく、Discord が
+  // 返したメッセージ自体の添付で判定する。nonce リプレイでは元の
+  // メッセージが返るため、リトライ側の生成可否と実際の添付が
+  // 食い違うことがある (カード無効→有効、またはその逆の変更後)。
+  return {
+    status: 'sent',
+    messageId: message.id,
+    channelId: channel.id,
+    cardAttached: message.attachments.size > 0,
+  };
 }
 
 /** Discord の nonce は25文字以内のため、冪等キーから決定的に導く */
