@@ -173,6 +173,28 @@ describe('handleSenryuMessage の返信', () => {
     expect(context.logger.warn).toHaveBeenCalled();
   });
 
+  it('解析失敗 (analyzer-error) は返信せず logger.warn に理由を残す', async () => {
+    const context = createContext();
+    const message = createMessage();
+    const analyzerError: SenryuDetectionDependencies['detect'] = async () => ({
+      matched: false,
+      reason: 'analyzer-error',
+    });
+    await expect(
+      handleSenryuMessage(context, message, { detect: analyzerError }),
+    ).resolves.toBeUndefined();
+    expect(message.reply).not.toHaveBeenCalled();
+    expect(context.logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('通常の不成立 (mora-mismatch 等) では logger.warn を出さない', async () => {
+    const context = createContext();
+    const message = createMessage();
+    await handleSenryuMessage(context, message, { detect: noMatchDetect });
+    expect(message.reply).not.toHaveBeenCalled();
+    expect(context.logger.warn).not.toHaveBeenCalled();
+  });
+
   it('実検出コア: 肯定例に返信し、否定例 (5-7-6) には無反応', async () => {
     const positive = createMessage({ id: 'msg-real-positive' });
     await handleSenryuMessage(createContext(), positive, {
@@ -180,9 +202,13 @@ describe('handleSenryuMessage の返信', () => {
     });
     expect(positive.reply).toHaveBeenCalledTimes(1);
 
+    // 否定例は肯定例と Guild×ユーザーを分ける。同一ユーザーだと肯定例で
+    // 記録されたクールダウンが否定例の誤検出を隠してしまい、否定例の
+    // assertion がクールダウン依存で素通りし得るため (CodeRabbit 指摘)。
     const negative = createMessage({
       id: 'msg-real-negative',
       content: 'ガチャ結果確認したらこんなだった',
+      author: { id: '444', bot: false },
     });
     await handleSenryuMessage(createContext(), negative, {
       detect: (text) => detectVerse(text),
@@ -237,6 +263,56 @@ describe('二重防止とクールダウン', () => {
       now: () => base + 60_000,
     });
     expect(third.reply).toHaveBeenCalledTimes(1);
+  });
+
+  it('並行処理でもクールダウンは先に claim され、二重返信しない', async () => {
+    const context = createContext({ enabled: true, cooldownSeconds: 60 });
+    const base = 1_700_000_000_000;
+    // 1件目の reply を保留し、その間に2件目を処理させる (実運用の並行実行の再現)
+    let releaseReply: (() => void) | undefined;
+    const first = createMessage({
+      id: 'msg-race-1',
+      reply: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseReply = resolve;
+          }),
+      ),
+    });
+    const firstPromise = handleSenryuMessage(context, first, {
+      detect: matchDetect,
+      now: () => base,
+    });
+    // 1件目の reply が未完了 (await 中) の状態で2件目を処理する
+    const second = createMessage({ id: 'msg-race-2' });
+    await handleSenryuMessage(context, second, {
+      detect: matchDetect,
+      now: () => base + 1000,
+    });
+    expect(second.reply).not.toHaveBeenCalled();
+    releaseReply?.();
+    await firstPromise;
+    expect(first.reply).toHaveBeenCalledTimes(1);
+  });
+
+  it('reply に失敗した場合でもクールダウンは消費される (claim 先行の仕様)', async () => {
+    const context = createContext({ enabled: true, cooldownSeconds: 60 });
+    const base = 1_700_000_000_000;
+    const failing = createMessage({
+      id: 'msg-fail-1',
+      reply: vi.fn(async () => {
+        throw new Error('discord error');
+      }),
+    });
+    await handleSenryuMessage(context, failing, { detect: matchDetect, now: () => base });
+    expect(failing.reply).toHaveBeenCalledTimes(1);
+    // reply が失敗しても claim 済みのため、クールダウン内の2件目は返信しない
+    const second = createMessage({ id: 'msg-fail-2' });
+    await handleSenryuMessage(context, second, {
+      detect: matchDetect,
+      now: () => base + 1000,
+    });
+    expect(second.reply).not.toHaveBeenCalled();
   });
 
   it('クールダウンはユーザー単位で、別ユーザーには影響しない', async () => {

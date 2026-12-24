@@ -132,18 +132,31 @@ export async function handleSenryuMessage(
   // 検出コアの既定パターン (五七五のみ) で判定する (Issue #1216)。
   const detect = dependencies.detect ?? ((text: string) => detectVerse(text));
   const result = await detect(message.content);
-  if (!result.matched) return;
+  if (!result.matched) {
+    // 解析基盤 (辞書ロード・トークナイズ) の失敗は無言で握りつぶさず、
+    // 障害として観測できるよう warn を残す (検出しない fail-soft は維持)。
+    if (result.reason === 'analyzer-error') {
+      context.logger.warn({ guildId: context.guildId }, '川柳・俳句検出の形態素解析に失敗しました');
+    }
+    return;
+  }
 
   const now = dependencies.now ?? Date.now;
   const cooldownKey = `${context.guildId}:${message.author.id}`;
+  const claimedAt = now();
   const lastDetectionAt = lastDetectionAtByGuildUser.get(cooldownKey);
   if (
     config.cooldownSeconds > 0 &&
     lastDetectionAt !== undefined &&
-    now() - lastDetectionAt < config.cooldownSeconds * 1000
+    claimedAt - lastDetectionAt < config.cooldownSeconds * 1000
   ) {
     return;
   }
+  // クールダウンは reply の完了を待たず、この時点で同期的に claim する。
+  // 同一ユーザーのメッセージが並行に処理されても、後続は上のチェックで
+  // 弾かれて二重返信にならない。代償として、reply に失敗した場合でも
+  // クールダウンは消費される (その旨は plugin.test.ts で明示している)。
+  lastDetectionAtByGuildUser.set(cooldownKey, claimedAt);
 
   try {
     await message.reply({
@@ -151,7 +164,6 @@ export async function handleSenryuMessage(
       components: [buildDeleteButtonRow(message.author.id)],
       allowedMentions: { parse: [] },
     });
-    lastDetectionAtByGuildUser.set(cooldownKey, now());
   } catch (error) {
     context.logger.warn(
       { err: error, guildId: context.guildId },
