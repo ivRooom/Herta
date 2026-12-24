@@ -85,6 +85,10 @@
     "./x-embed-runtime": {
       "types": "./src/x-embed-runtime.ts",
       "default": "./dist/x-embed-runtime.js"
+    },
+    "./senryu-detection-runtime": {
+      "types": "./src/senryu-detection-runtime.ts",
+      "default": "./dist/senryu-detection-runtime.js"
     }
   },
   "scripts": {
@@ -104,7 +108,8 @@
     "@herta/plugin-quote": "workspace:*",
     "@herta/plugin-team-split": "workspace:*",
     "@herta/plugin-x-embed": "workspace:*",
-    "@herta/shared": "workspace:*"
+    "@herta/shared": "workspace:*",
+    "@herta/plugin-senryu-detection": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^5.7.2",
