@@ -12,6 +12,23 @@ export interface XEmbedConfig {
   enableReminders: boolean;
   /** プロバイダ (S3: oEmbed / S4・S5a・S5b: 公開 API 等) のサービス別 ON/OFF */
   providers: XEmbedProvidersConfig;
+  /**
+   * 元投稿のネイティブ埋め込み (Discord 公式の動画プレイヤー) を保持するプロバイダ。
+   * Bot の自前 Embed には動画プレイヤーを付けられないため、再生可能なサービスは
+   * 元投稿の埋め込みを抑制せず残し、自前 Embed と併せて出す (「両方出す」方式)
+   */
+  preserveNativeEmbeds: XEmbedPreserveNativeEmbedsConfig;
+}
+
+/**
+ * ネイティブ埋め込みを保持するプロバイダの ON/OFF。欠けたキーは既定値で補う。
+ * - youtube: ネイティブ埋め込みにプレイヤーが付くため既定 ON (保持する)
+ * - tiktok: ネイティブ埋め込みで再生できるかが実測で割れているため既定 OFF
+ *   (従来どおり抑制し、自前 Embed のみ出す)。キーだけ用意し、実機確認後に切り替える
+ */
+export interface XEmbedPreserveNativeEmbedsConfig {
+  youtube: boolean;
+  tiktok: boolean;
 }
 
 /** 対応プロバイダのサービス別 ON/OFF。欠けたキーは既定値 (全て ON) で補う */
@@ -45,6 +62,10 @@ export const DEFAULT_X_EMBED_CONFIG: XEmbedConfig = {
     booth: true,
     pixiv: true,
   },
+  preserveNativeEmbeds: {
+    youtube: true,
+    tiktok: false,
+  },
 };
 
 export const MIN_EMBEDS_PER_MESSAGE = 1;
@@ -69,7 +90,32 @@ export function normalizeXEmbedConfig(value: unknown): XEmbedConfig {
     showQuotedTweet: toBoolean(source.showQuotedTweet, DEFAULT_X_EMBED_CONFIG.showQuotedTweet),
     enableReminders: toBoolean(source.enableReminders, DEFAULT_X_EMBED_CONFIG.enableReminders),
     providers: normalizeProviders(source.providers),
+    preserveNativeEmbeds: normalizePreserveNativeEmbeds(source.preserveNativeEmbeds),
   };
+}
+
+function normalizePreserveNativeEmbeds(value: unknown): XEmbedPreserveNativeEmbedsConfig {
+  const source = isRecord(value) ? value : {};
+  const defaults = DEFAULT_X_EMBED_CONFIG.preserveNativeEmbeds;
+  return {
+    youtube: toBoolean(source.youtube, defaults.youtube),
+    tiktok: toBoolean(source.tiktok, defaults.tiktok),
+  };
+}
+
+/**
+ * そのプロバイダの展開時に元投稿のネイティブ埋め込みを保持するか。
+ * 保持するプロバイダの展開だけでは元投稿の埋め込みを抑制しない
+ * (抑制はメッセージ単位でしかできないため、保持対象と抑制対象が混在する
+ * メッセージでは抑制対象の展開が成功した時点でまとめて抑制される)。
+ */
+export function isNativeEmbedPreserved(
+  config: XEmbedConfig,
+  provider: 'youtube' | 'spotify' | 'tiktok',
+): boolean {
+  if (provider === 'youtube') return config.preserveNativeEmbeds.youtube;
+  if (provider === 'tiktok') return config.preserveNativeEmbeds.tiktok;
+  return false;
 }
 
 function normalizeProviders(value: unknown): XEmbedProvidersConfig {

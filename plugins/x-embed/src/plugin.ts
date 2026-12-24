@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { definePlugin } from '@herta/plugin-sdk';
 import type { PluginEventHandler, PluginRuntimeContext } from '@herta/plugin-sdk';
-import { isChannelAllowed, normalizeXEmbedConfig, type XEmbedConfig } from './config.js';
+import {
+  isChannelAllowed,
+  isNativeEmbedPreserved,
+  normalizeXEmbedConfig,
+  type XEmbedConfig,
+} from './config.js';
 import {
   REMINDER_CUSTOM_TIME_FIELD_ID,
   buildDeleteButtonRow,
@@ -35,6 +40,7 @@ import { xEmbedManifest } from './manifest.js';
 import { downloadMediaFile, type DownloadMediaResult } from './media.js';
 import {
   buildOEmbedEmbed,
+  buildPlaybackCompanionContent,
   extractOEmbedRefs,
   fetchOEmbed,
   type OEmbedData,
@@ -236,9 +242,18 @@ export async function handleXEmbedMessage(
   let remaining = config.maxEmbedsPerMessage;
   let fetchAttemptsLeft = MAX_FETCH_ATTEMPTS_PER_MESSAGE;
   let suppressed = false;
+  // 抑制対象プロバイダの展開が1件でも成功したか。公式埋め込みの抑制は
+  // メッセージ単位でしかできないため、保持対象 (preserveNativeEmbeds) の
+  // 展開だけでは抑制せず、抑制対象の展開が成功した時点でまとめて適用する。
+  // 例: YouTube のみの投稿はネイティブ埋め込み (動画プレイヤー) が残り、
+  // X と YouTube が混在する投稿では X の展開成功時に元投稿ごと抑制される
+  let hasSuppressibleExpansion = false;
+  const noteSuppressibleExpansion = (): void => {
+    hasSuppressibleExpansion = true;
+  };
   // 公式埋め込みの抑制は「実際に展開できた場合だけ」元投稿へ適用する
-  const suppressOriginalOnce = async (): Promise<void> => {
-    if (!config.suppressOriginal || suppressed) return;
+  const suppressOriginalIfNeeded = async (): Promise<void> => {
+    if (!config.suppressOriginal || suppressed || !hasSuppressibleExpansion) return;
     suppressed = true;
     try {
       await message.suppressEmbeds(true);
@@ -280,7 +295,8 @@ export async function handleXEmbedMessage(
         allowedMentions: { parse: [] },
       });
       // 抑制は reply の成功後にだけ行う (失敗時に公式埋め込みだけ消えて代替が出ない状態を防ぐ)
-      await suppressOriginalOnce();
+      noteSuppressibleExpansion();
+      await suppressOriginalIfNeeded();
     } catch (error) {
       context.logger.warn(
         {
@@ -302,15 +318,23 @@ export async function handleXEmbedMessage(
     if (!data) continue;
     remaining -= 1;
 
+    // Shorts / Live はネイティブ埋め込みにプレイヤーが付かないため、watch 形式の
+    // URL を返信本文に併記して Discord に unfurl させる (X の fixupx 併記と同型)
+    const playbackContent = buildPlaybackCompanionContent(ref);
     try {
       await message.reply({
+        ...(playbackContent ? { content: playbackContent } : {}),
         embeds: [buildOEmbedEmbed(data)],
         // oEmbed 展開のボタンは削除のみ (X 展開と同じ権限モデルで処理される)
         components: [buildDeleteButtonRow(message.author.id), ...saveButtonRows],
         allowedMentions: { parse: [] },
       });
-      // 抑制は reply の成功後にだけ行う (X 側と同じ)
-      await suppressOriginalOnce();
+      // 抑制は reply の成功後にだけ行う (X 側と同じ)。
+      // ネイティブ埋め込みを保持するプロバイダ (YouTube 等) の展開だけでは抑制しない
+      if (!isNativeEmbedPreserved(config, ref.provider)) {
+        noteSuppressibleExpansion();
+        await suppressOriginalIfNeeded();
+      }
     } catch (error) {
       context.logger.warn(
         {
@@ -340,7 +364,8 @@ export async function handleXEmbedMessage(
         allowedMentions: { parse: [] },
       });
       // 抑制は reply の成功後にだけ行う (X / oEmbed 側と同じ)
-      await suppressOriginalOnce();
+      noteSuppressibleExpansion();
+      await suppressOriginalIfNeeded();
     } catch (error) {
       context.logger.warn(
         {

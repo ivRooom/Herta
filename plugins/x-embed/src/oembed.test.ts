@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { XEmbedProvidersConfig } from './config.js';
 import {
   buildOEmbedEmbed,
+  buildPlaybackCompanionContent,
   extractOEmbedRefs,
   fetchOEmbed,
   normalizeOEmbed,
@@ -43,6 +44,39 @@ describe('parseOEmbedUrl / YouTube', () => {
     expect(parseOEmbedUrl('https://www.youtube.com/watch?v=short')).toBeNull();
     expect(parseOEmbedUrl('https://www.youtube.com/playlist?list=PLxxxx')).toBeNull();
     expect(parseOEmbedUrl('https://youtube.example.com/watch?v=dQw4w9WgXcQ')).toBeNull();
+  });
+
+  it('URL形式 (watch / youtu-be / shorts / live) を判定する', () => {
+    expect(parseOEmbedUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ')?.youtubeUrlForm).toBe(
+      'watch',
+    );
+    expect(parseOEmbedUrl('https://youtu.be/dQw4w9WgXcQ')?.youtubeUrlForm).toBe('youtu-be');
+    expect(parseOEmbedUrl('https://www.youtube.com/shorts/dQw4w9WgXcQ')?.youtubeUrlForm).toBe(
+      'shorts',
+    );
+    expect(parseOEmbedUrl('https://www.youtube.com/live/dQw4w9WgXcQ')?.youtubeUrlForm).toBe('live');
+    expect(
+      parseOEmbedUrl('https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT')?.youtubeUrlForm,
+    ).toBeNull();
+  });
+});
+
+describe('buildPlaybackCompanionContent', () => {
+  it('shorts / live は watch 形式URLを併記し、watch / youtu.be は併記しない', () => {
+    const shorts = parseOEmbedUrl('https://www.youtube.com/shorts/dQw4w9WgXcQ')!;
+    expect(buildPlaybackCompanionContent(shorts)).toBe(
+      '🎬 https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    );
+    const live = parseOEmbedUrl('https://www.youtube.com/live/dQw4w9WgXcQ')!;
+    expect(buildPlaybackCompanionContent(live)).toBe(
+      '🎬 https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    );
+    const watch = parseOEmbedUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ')!;
+    expect(buildPlaybackCompanionContent(watch)).toBeNull();
+    const short = parseOEmbedUrl('https://youtu.be/dQw4w9WgXcQ')!;
+    expect(buildPlaybackCompanionContent(short)).toBeNull();
+    const tiktok = parseOEmbedUrl('https://www.tiktok.com/@scout2015/video/6718335390845095173')!;
+    expect(buildPlaybackCompanionContent(tiktok)).toBeNull();
   });
 });
 
@@ -129,6 +163,7 @@ const youtubeRef: OEmbedRef = {
   canonicalUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
   authorNameHint: null,
   authorUrlHint: null,
+  youtubeUrlForm: 'youtu-be',
 };
 
 describe('normalizeOEmbed', () => {
@@ -159,6 +194,7 @@ describe('normalizeOEmbed', () => {
       canonicalUrl: 'https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT',
       authorNameHint: null,
       authorUrlHint: null,
+      youtubeUrlForm: null,
     };
     const data = normalizeOEmbed(
       {

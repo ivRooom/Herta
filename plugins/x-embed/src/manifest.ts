@@ -3,7 +3,7 @@ import type { PluginManifest } from '@herta/shared';
 export const xEmbedManifest: PluginManifest = {
   id: 'x-embed',
   name: 'X Embed',
-  version: '1.6.0',
+  version: '1.7.0',
   description:
     'X (Twitter) のステータスリンクと YouTube / Spotify / TikTok / GitHub / Steam / ニコニコ動画 / Booth / Pixiv のリンクを投稿内容のEmbedへ自動展開します',
   author: { name: 'Herta' },
@@ -25,8 +25,29 @@ export const xEmbedManifest: PluginManifest = {
         type: 'boolean',
         title: '元投稿の公式埋め込みを抑制',
         description:
-          '展開に成功した場合に、元メッセージのDiscord公式埋め込みを抑制します（Botにメッセージ管理権限が必要です）',
+          '展開に成功した場合に、元メッセージのDiscord公式埋め込みを抑制します（Botにメッセージ管理権限が必要です）。「ネイティブ埋め込みを保持」対象のサービスだけの投稿では抑制しません',
         default: true,
+      },
+      preserveNativeEmbeds: {
+        type: 'object',
+        title: '元投稿のネイティブ埋め込みを保持 (動画プレイヤー用)',
+        description:
+          'Botの自前Embedには動画プレイヤーを付けられないため、対象サービスは元投稿のDiscord公式埋め込み (プレイヤー付き) を抑制せず残し、自前Embedと両方表示します。抑制はメッセージ単位のため、対象外サービスのリンクと混在する投稿では対象外側の展開成功時にまとめて抑制されます。TikTokはネイティブ埋め込みで再生できるか実機確認が取れるまで既定で保持しません',
+        additionalProperties: false,
+        properties: {
+          youtube: {
+            type: 'boolean',
+            title: 'YouTubeのネイティブ埋め込みを保持',
+            default: true,
+          },
+          tiktok: {
+            type: 'boolean',
+            title: 'TikTokのネイティブ埋め込みを保持',
+            default: false,
+          },
+        },
+        required: ['youtube', 'tiktok'],
+        default: { youtube: true, tiktok: false },
       },
       allowedChannelIds: {
         type: 'array',
@@ -153,6 +174,7 @@ export const xEmbedManifest: PluginManifest = {
       'showQuotedTweet',
       'enableReminders',
       'providers',
+      'preserveNativeEmbeds',
     ],
   },
   events: ['messageCreate', 'interactionCreate'],
