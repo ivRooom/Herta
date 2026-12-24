@@ -29,7 +29,12 @@ import {
   valorantManifest,
   type ValorantRegion,
 } from '@herta/plugin-catalog';
-import { definePlugin, type CommandHandler, type PluginEventHandler } from '@herta/plugin-sdk';
+import {
+  definePlugin,
+  type CommandHandler,
+  type PluginEventHandler,
+  type PluginRuntimeContext,
+} from '@herta/plugin-sdk';
 import {
   deleteValorantLink,
   getValorantLink,
@@ -74,6 +79,17 @@ import {
   VALORANT_STORE_BUTTON_PREFIX,
 } from './valorant-store-api.js';
 import { buildValorantRankingEmbeds, fetchValorantRanking } from './valorant-ranking-api.js';
+import {
+  buildValorantNotifySettingsMessage,
+  fetchValorantNotificationSettings,
+  parseValorantNotifyComponent,
+  runValorantNotificationCycle,
+  updateValorantNotificationSettings,
+  ValorantNotificationPermanentPostError,
+  VALORANT_NOTIFY_COMPONENT_PREFIX,
+  type ValorantNotificationMessage,
+  type ValorantNotificationSettingsView,
+} from './valorant-notifications-api.js';
 import {
   buildValorantLoginExtensionButton,
   buildValorantMobileLoginApprovedEmbed,
@@ -137,6 +153,13 @@ export interface ValorantPluginConfig {
   trollGacha: ValorantTrollConfig;
   /** 人狼モード (#1049) の有効化。通常合流とは独立。既定は無効 */
   werewolfEnabled: boolean;
+  /**
+   * ストア通知 (S10-5d、#1202) の投稿先スレッド ID。空の間は
+   * 投稿 worker は台帳を claim しない (inert)。投稿の有効化は
+   * この設定に Kanata 指定のスレッドを入れる操作がそのまま
+   * ゲートになる。
+   */
+  storeNotificationThreadId: string;
 }
 
 export function normalizeValorantConfig(value: unknown): ValorantPluginConfig {
@@ -155,6 +178,10 @@ export function normalizeValorantConfig(value: unknown): ValorantPluginConfig {
         : 30,
     trollGacha: normalizeValorantTrollConfig(source),
     werewolfEnabled: source['trollWerewolfEnabled'] === true,
+    storeNotificationThreadId:
+      typeof source['storeNotificationThreadId'] === 'string'
+        ? source['storeNotificationThreadId'].trim()
+        : '',
   };
 }
 
@@ -508,6 +535,263 @@ async function handleValorantStoreButton(interaction: ButtonInteraction): Promis
       ? buildValorantStoreAccessoryEmbeds(result.view)
       : buildValorantStoreBundleListEmbeds(result.view);
   await interaction.editReply({ embeds });
+}
+
+/* ------------------------------------------------------------------ */
+/* S10-5d (#1202): ストア通知の投稿 worker と /valorant notify        */
+/* ------------------------------------------------------------------ */
+
+type ValorantRuntimeContext = PluginRuntimeContext<ValorantPluginConfig, unknown, PrismaClient>;
+
+/**
+ * 投稿 worker の tick 間隔。API 側の評価が 15 分 tick で台帳へ
+ * file するため、それより細かい 5 分にすると朝の投稿が評価から
+ * ほぼ遅れず届く。claim リース (10 分) より短いので、投稿前に
+ * 落ちた worker の行も最大で約 15 分以内に再 claim される。
+ * 1 サイクルの claim 上限は API 側の既定 (20 件) と揃える。
+ */
+export const VALORANT_NOTIFICATION_WORKER_INTERVAL_MS = 5 * 60 * 1000;
+
+/** Discord の恒久エラーコード (チャンネル不明・権限なし・入力不正等) */
+const VALORANT_NOTIFICATION_PERMANENT_DISCORD_CODES = new Set([10003, 10004, 50001, 50013, 50035]);
+
+interface ValorantNotificationSendableChannelLike {
+  send: (options: unknown) => Promise<{ id: string }>;
+}
+
+interface ValorantNotificationClientLike {
+  user?: { id?: string | null } | null;
+  channels?: {
+    fetch?: (channelId: string) => Promise<ValorantNotificationSendableChannelLike | null>;
+  };
+}
+
+const valorantNotificationWorkerTimers = new Map<string, ReturnType<typeof setInterval>>();
+const valorantNotificationWorkerRuns = new Map<string, Promise<void>>();
+
+function startValorantNotificationWorker(context: ValorantRuntimeContext): void {
+  stopValorantNotificationWorker(context.guildId);
+  if (!normalizeValorantConfig(context.config).storeNotificationThreadId) return;
+  void runValorantNotificationWorkerCycle(context);
+  const timer = setInterval(
+    () => void runValorantNotificationWorkerCycle(context),
+    VALORANT_NOTIFICATION_WORKER_INTERVAL_MS,
+  );
+  timer.unref();
+  valorantNotificationWorkerTimers.set(context.guildId, timer);
+}
+
+function stopValorantNotificationWorker(guildId: string): void {
+  const timer = valorantNotificationWorkerTimers.get(guildId);
+  if (timer) clearInterval(timer);
+  valorantNotificationWorkerTimers.delete(guildId);
+}
+
+/** サイクルの重なりを防ぐラッパ。失敗はログだけに残す (fail-soft) */
+async function runValorantNotificationWorkerCycle(context: ValorantRuntimeContext): Promise<void> {
+  const existing = valorantNotificationWorkerRuns.get(context.guildId);
+  if (existing) return existing;
+  const run = executeValorantNotificationWorkerCycle(context)
+    .catch((error) => {
+      context.logger.warn(
+        { err: error, guildId: context.guildId },
+        'VALORANTストア通知workerの実行に失敗しました',
+      );
+    })
+    .finally(() => {
+      if (valorantNotificationWorkerRuns.get(context.guildId) === run)
+        valorantNotificationWorkerRuns.delete(context.guildId);
+    });
+  valorantNotificationWorkerRuns.set(context.guildId, run);
+  return run;
+}
+
+function isPermanentDiscordPostError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === 'number' && VALORANT_NOTIFICATION_PERMANENT_DISCORD_CODES.has(code);
+}
+
+async function executeValorantNotificationWorkerCycle(
+  context: ValorantRuntimeContext,
+): Promise<void> {
+  const threadId = normalizeValorantConfig(context.config).storeNotificationThreadId;
+  if (!threadId) return;
+  const apiConfig = resolveValorantTrollApiConfig(process.env);
+  if (!apiConfig) {
+    context.logger.warn(
+      { guildId: context.guildId },
+      'VALORANTストア通知worker: Bot API の環境変数が未設定のため投稿をスキップしました',
+    );
+    return;
+  }
+  const candidate = context.client as ValorantNotificationClientLike | null;
+  const botUserId = candidate?.user?.id ?? null;
+  const channels = candidate?.channels;
+  const fetchChannel = channels?.fetch;
+  if (!botUserId || !channels || typeof fetchChannel !== 'function') return;
+
+  const poster = {
+    async post(messages: ValorantNotificationMessage[]): Promise<string> {
+      let channel: ValorantNotificationSendableChannelLike | null;
+      try {
+        channel = await fetchChannel.call(channels, threadId);
+      } catch (error) {
+        if (isPermanentDiscordPostError(error))
+          throw new ValorantNotificationPermanentPostError('notification thread fetch failed');
+        throw error;
+      }
+      if (!channel || typeof channel.send !== 'function')
+        throw new ValorantNotificationPermanentPostError('notification thread is not sendable');
+      let firstMessageId: string | null = null;
+      for (const message of messages) {
+        let sent: { id: string };
+        try {
+          sent = await channel.send({
+            ...(message.content ? { content: message.content } : {}),
+            embeds: message.embeds,
+            allowedMentions: message.allowedMentions,
+          });
+        } catch (error) {
+          if (isPermanentDiscordPostError(error))
+            throw new ValorantNotificationPermanentPostError('notification post failed');
+          throw error;
+        }
+        if (!firstMessageId) firstMessageId = sent.id;
+      }
+      if (!firstMessageId) throw new Error('notification post returned no message');
+      return firstMessageId;
+    },
+  };
+
+  const summary = await runValorantNotificationCycle({
+    config: apiConfig,
+    identity: { discordUserId: botUserId, guildId: context.guildId },
+    poster,
+    logger: context.logger,
+  });
+  if (summary.posted > 0 || summary.failed > 0 || summary.deferred > 0) {
+    context.logger.info(
+      { guildId: context.guildId, ...summary },
+      'VALORANTストア通知workerが投稿を処理しました',
+    );
+  }
+}
+
+/**
+ * `/valorant notify`: 実行者本人の通知設定を ephemeral で
+ * 表示し、その場で変更できるようにする。設定の正本は API
+ * 側 (ポータルと同一行) で、このコマンドは Bot API 経由の
+ * 読み書きだけを行う。
+ */
+async function handleValorantNotify(interaction: ChatInputCommandInteraction): Promise<void> {
+  const config = resolveValorantTrollApiConfig(process.env);
+  if (!config) {
+    await replyEphemeral(
+      interaction,
+      '通知設定は現在利用できません。時間をおいてもう一度お試しください。',
+    );
+    return;
+  }
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const result = await fetchValorantNotificationSettings(config, {
+    discordUserId: interaction.user.id,
+    guildId: interaction.guildId!,
+  });
+  if (result.status === 'member_not_found') {
+    await interaction.editReply(
+      'ポータルのメンバー登録が見つかりませんでした。ストア通知はポータルでストア連携したメンバーが対象です。\nポータル: https://member.ivrm.jp/games/valorant',
+    );
+    return;
+  }
+  if (result.status === 'disabled') {
+    await interaction.editReply('ストア通知は現在利用できません。');
+    return;
+  }
+  if (result.status !== 'ok') {
+    await interaction.editReply(
+      '通知設定を取得できませんでした。時間をおいてもう一度お試しください。',
+    );
+    return;
+  }
+  await interaction.editReply(
+    buildValorantNotifySettingsMessage(result.settings, result.tiers, interaction.user.id),
+  );
+}
+
+/**
+ * 設定 UI のコンポーネント操作。customId の所有者本人だけが
+ * 変更でき (S10-19 の owner-only 方式)、変更は Bot API の
+ * 部分更新で正本へ書き、表示は保存後の設定で組み直す。
+ * トグルボタンは現在値の反転が patch になるため、先に現在
+ * 設定を読む。失敗時はメッセージを書き換えず、ephemeral の
+ * 案内だけを返す。
+ */
+async function handleValorantNotifyComponent(
+  interaction: ButtonInteraction | StringSelectMenuInteraction,
+): Promise<void> {
+  const parsed = parseValorantNotifyComponent(interaction.customId);
+  if (!parsed) return;
+  if (interaction.user.id !== parsed.ownerId) {
+    await interaction.reply({
+      content:
+        'この設定は、表示した本人だけが変更できます。自分の設定は /valorant notify で確認できます。',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  const config = resolveValorantTrollApiConfig(process.env);
+  if (!config) {
+    await interaction.reply({
+      content: '通知設定は現在利用できません。時間をおいてもう一度お試しください。',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  const identity = { discordUserId: interaction.user.id, guildId: interaction.guildId! };
+  const current = await fetchValorantNotificationSettings(config, identity);
+  if (current.status !== 'ok') {
+    await interaction.reply({
+      content:
+        current.status === 'disabled'
+          ? 'ストア通知は現在利用できません。'
+          : '通知設定を取得できませんでした。時間をおいてもう一度お試しください。',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  let patch: Partial<ValorantNotificationSettingsView> | null = null;
+  if (parsed.kind === 'mode' && interaction.isStringSelectMenu()) {
+    const value = interaction.values[0];
+    if (value === 'off' || value === 'a' || value === 'b' || value === 'c') patch = { mode: value };
+  } else if (parsed.kind === 'tier' && interaction.isStringSelectMenu()) {
+    const value = interaction.values[0];
+    if (value !== undefined) patch = { tierThresholdUuid: value === 'none' ? null : value };
+  } else if (parsed.kind === 'mention' && interaction.isButton()) {
+    patch = { mention: !current.settings.mention };
+  } else if (parsed.kind === 'exclude' && interaction.isButton()) {
+    patch = { excludeNoEffects: !current.settings.excludeNoEffects };
+  }
+  if (!patch) return;
+  const updated = await updateValorantNotificationSettings(config, { ...identity, patch });
+  if (updated.status !== 'ok') {
+    await interaction.reply({
+      content:
+        updated.status === 'disabled'
+          ? 'ストア通知は現在利用できません。'
+          : '通知設定を保存できませんでした。時間をおいてもう一度お試しください。',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  // 表示の組み直しにはティア選択肢が要るため、保存後に読み直す。
+  // 読み直しに失敗したら保存結果の設定と前の選択肢で組み直す。
+  const fresh = await fetchValorantNotificationSettings(config, identity);
+  const settings = fresh.status === 'ok' ? fresh.settings : updated.settings;
+  const tiers = fresh.status === 'ok' ? fresh.tiers : current.tiers;
+  await interaction.update(
+    buildValorantNotifySettingsMessage(settings, tiers, interaction.user.id),
+  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -3265,6 +3549,14 @@ async function handleStats(
 
 export const valorantPlugin = definePlugin<ValorantPluginConfig, unknown, PrismaClient>({
   manifest: valorantManifest,
+  async onEnable(context) {
+    // ストア通知の投稿 worker (S10-5d)。投稿先スレッドが
+    // 設定されている Guild でのみ起動する (未設定なら inert)。
+    startValorantNotificationWorker(context);
+  },
+  async onDisable(context) {
+    stopValorantNotificationWorker(context.guildId);
+  },
   provideCommands(context) {
     return [
       {
@@ -3298,6 +3590,8 @@ export const valorantPlugin = definePlugin<ValorantPluginConfig, unknown, Prisma
             await handleStoreView(interaction, 'wallet');
           } else if (subcommand === 'ranking') {
             await handleRankingView(interaction);
+          } else if (subcommand === 'notify') {
+            await handleValorantNotify(interaction);
           } else if (subcommand === 'stats') {
             await handleStats(interaction, context.prisma);
           } else if (subcommand === 'picks') {
@@ -3319,6 +3613,15 @@ export const valorantPlugin = definePlugin<ValorantPluginConfig, unknown, Prisma
         event: 'interactionCreate',
         async handler(_context, ...args) {
           const candidate = args[0] as ValorantManagedInteraction | undefined;
+          // ストア通知の設定 UI (#1202) は専用プレフィックスで先に捌く
+          if (candidate?.customId?.startsWith(VALORANT_NOTIFY_COMPONENT_PREFIX)) {
+            if (candidate.isButton() || candidate.isStringSelectMenu()) {
+              await handleValorantNotifyComponent(
+                candidate as ButtonInteraction | StringSelectMenuInteraction,
+              );
+            }
+            return;
+          }
           // モバイルログインのボタン (#1203) は専用プレフィックスで先に捌く
           if (candidate?.customId?.startsWith(VALORANT_MOBILE_LOGIN_BUTTON_PREFIX)) {
             if (candidate.isButton()) {

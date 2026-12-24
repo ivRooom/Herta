@@ -1282,3 +1282,251 @@ describe('VALORANT mobile login (#1203, #1227)', () => {
     expect(reply.mock.calls[0]![0].content).toContain('本人だけが使えます');
   });
 });
+
+describe('VALORANT store notifications (#1202)', () => {
+  const ENV_KEYS = ['IVRM_WEB_API_BASE_URL', 'HERTA_TROLL_BOT_SECRET'] as const;
+
+  const tiers = [
+    { uuid: 'tier-select', name: 'セレクトエディション', rank: 0 },
+    { uuid: 'tier-premium', name: 'プレミアムエディション', rank: 2 },
+  ];
+
+  function settingsResponse(settings: Record<string, unknown>) {
+    return new Response(JSON.stringify({ status: 'ok', settings, tiers }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
+  function enableNotifyApi(): void {
+    process.env['IVRM_WEB_API_BASE_URL'] = 'https://api.example.test';
+    process.env['HERTA_TROLL_BOT_SECRET'] = 'test-secret';
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    for (const key of ENV_KEYS) delete process.env[key];
+  });
+
+  it('registers the notify subcommand in the manifest', () => {
+    const names = (valorantManifest.commands[0]!.subcommands ?? []).map(({ name }) => name);
+    expect(names).toContain('notify');
+  });
+
+  it('normalizes the notification thread id config', () => {
+    expect(normalizeValorantConfig({}).storeNotificationThreadId).toBe('');
+    expect(
+      normalizeValorantConfig({ storeNotificationThreadId: ' 1113037039030517770 ' })
+        .storeNotificationThreadId,
+    ).toBe('1113037039030517770');
+    expect(
+      normalizeValorantConfig({ storeNotificationThreadId: 42 }).storeNotificationThreadId,
+    ).toBe('');
+  });
+
+  function notifyInteraction() {
+    const reply = vi.fn().mockResolvedValue({});
+    const deferReply = vi.fn().mockResolvedValue({});
+    const editReply = vi.fn().mockResolvedValue({});
+    const interaction = {
+      guildId: 'guild',
+      channelId: 'channel',
+      user: { id: 'owner' },
+      appPermissions: null,
+      options: {
+        getSubcommand: () => 'notify',
+        getString: () => null,
+        getBoolean: () => null,
+        getUser: () => null,
+        getMember: () => null,
+      },
+      deferred: false,
+      replied: false,
+      deferReply,
+      reply,
+      editReply,
+      followUp: vi.fn().mockResolvedValue({}),
+      client: undefined,
+    };
+    const context = {
+      config: { enabled: true },
+      prisma: {},
+      logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() },
+    } as unknown as Parameters<NonNullable<typeof valorantPlugin.provideCommands>>[0];
+    return { interaction, context, reply, deferReply, editReply };
+  }
+
+  it('shows the current settings with the settings UI', async () => {
+    enableNotifyApi();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        settingsResponse({
+          mode: 'b',
+          mention: true,
+          tierThresholdUuid: null,
+          excludeNoEffects: false,
+        }),
+      ),
+    );
+    const fixture = notifyInteraction();
+    const commands = await valorantPlugin.provideCommands!(fixture.context);
+    await commands[0]!.execute(fixture.interaction as unknown as ChatInputCommandInteraction);
+    expect(fixture.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+    expect(fixture.editReply).toHaveBeenCalledOnce();
+    const payload = fixture.editReply.mock.calls[0]![0];
+    expect(payload.embeds[0].data.title).toBe('ストア通知の設定');
+    expect(payload.embeds[0].data.description).toContain('B（ほしいものリスト）');
+    expect(payload.components).toHaveLength(3);
+  });
+
+  it('guides a caller with no portal member to the portal', async () => {
+    enableNotifyApi();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ status: 'error', code: 'member_not_found' }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+      ),
+    );
+    const fixture = notifyInteraction();
+    const commands = await valorantPlugin.provideCommands!(fixture.context);
+    await commands[0]!.execute(fixture.interaction as unknown as ChatInputCommandInteraction);
+    expect(fixture.editReply).toHaveBeenCalledOnce();
+    expect(fixture.editReply.mock.calls[0]![0]).toContain('メンバー登録が見つかりませんでした');
+  });
+
+  it('fails soft without calling the API while the Bot API env is unset', async () => {
+    for (const key of ENV_KEYS) delete process.env[key];
+    const fixture = notifyInteraction();
+    const commands = await valorantPlugin.provideCommands!(fixture.context);
+    await commands[0]!.execute(fixture.interaction as unknown as ChatInputCommandInteraction);
+    expect(fixture.deferReply).not.toHaveBeenCalled();
+    expect(fixture.reply).toHaveBeenCalledOnce();
+    expect(fixture.reply.mock.calls[0]![0].content).toContain('利用できません');
+  });
+
+  async function dispatchNotifyComponent(
+    customId: string,
+    userId: string,
+    extra: Record<string, unknown>,
+  ) {
+    const reply = vi.fn().mockResolvedValue({});
+    const update = vi.fn().mockResolvedValue({});
+    const interaction = {
+      customId,
+      guildId: 'guild',
+      channelId: 'channel',
+      user: { id: userId },
+      reply,
+      update,
+      ...extra,
+    };
+    const context = {
+      config: { enabled: true },
+      prisma: {},
+      logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() },
+    };
+    const events = valorantPlugin.provideEvents?.(context as never) ?? [];
+    const entry = events.find((event) => event.event === 'interactionCreate')!;
+    await entry.handler(context as never, interaction as never);
+    return { reply, update };
+  }
+
+  function routingFetch(initial: Record<string, unknown>) {
+    let current = { ...initial };
+    const bodies: Record<string, unknown>[] = [];
+    const fetchMock = vi.fn(async (url: unknown, init?: { body?: string }) => {
+      const path = String(url).replace('https://api.example.test', '');
+      const body = init?.body ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+      bodies.push(body);
+      if (path === '/valorant/bot/store/notification-settings/get')
+        return settingsResponse(current);
+      if (path === '/valorant/bot/store/notification-settings/update') {
+        const { discordUserId: _d, guildId: _g, ...patch } = body;
+        current = { ...current, ...patch };
+        return new Response(JSON.stringify({ status: 'ok', settings: current }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      throw new Error(`unexpected path ${path}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return { fetchMock, bodies, current: () => current };
+  }
+
+  it('updates the mode through the select menu and rebuilds the message', async () => {
+    enableNotifyApi();
+    const api = routingFetch({
+      mode: 'off',
+      mention: true,
+      tierThresholdUuid: null,
+      excludeNoEffects: false,
+    });
+    const { update } = await dispatchNotifyComponent(
+      'herta:valorant:notify:v1:mode:owner',
+      'owner',
+      {
+        isButton: () => false,
+        isStringSelectMenu: () => true,
+        values: ['a'],
+      },
+    );
+    const updateBody = api.bodies.find((body) => body['mode'] === 'a');
+    expect(updateBody).toBeDefined();
+    expect(api.current().mode).toBe('a');
+    expect(update).toHaveBeenCalledOnce();
+    const payload = update.mock.calls[0]![0];
+    expect(payload.embeds[0].data.description).toContain('A（ストア全体）');
+  });
+
+  it('toggles the mention setting through the button', async () => {
+    enableNotifyApi();
+    const api = routingFetch({
+      mode: 'b',
+      mention: true,
+      tierThresholdUuid: null,
+      excludeNoEffects: false,
+    });
+    const { update } = await dispatchNotifyComponent(
+      'herta:valorant:notify:v1:mention:owner',
+      'owner',
+      {
+        isButton: () => true,
+        isStringSelectMenu: () => false,
+      },
+    );
+    expect(api.current().mention).toBe(false);
+    expect(update).toHaveBeenCalledOnce();
+    const payload = update.mock.calls[0]![0];
+    expect(payload.embeds[0].data.description).toContain('メンション: **OFF**');
+  });
+
+  it('refuses other users without calling the API', async () => {
+    enableNotifyApi();
+    const api = routingFetch({
+      mode: 'off',
+      mention: true,
+      tierThresholdUuid: null,
+      excludeNoEffects: false,
+    });
+    const { reply, update } = await dispatchNotifyComponent(
+      'herta:valorant:notify:v1:mode:owner',
+      'someone-else',
+      {
+        isButton: () => false,
+        isStringSelectMenu: () => true,
+        values: ['a'],
+      },
+    );
+    expect(api.fetchMock).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+    expect(reply).toHaveBeenCalledOnce();
+    expect(reply.mock.calls[0]![0].content).toContain('本人だけが変更できます');
+    expect(api.current().mode).toBe('off');
+  });
+});
