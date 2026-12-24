@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import type { OnboardingBotGateway } from './onboarding-bot-gateway';
 import { guildNotFoundError, validationError } from './onboarding-admin.errors';
@@ -69,7 +70,17 @@ export interface UpdateWelcomeConfigInput {
 export interface TestSendInput {
   actorId?: unknown;
   channelId?: unknown;
+  /**
+   * 冪等キー。呼び出し側がリトライ時に同じ値を渡すと、Bot 側は
+   * 送信済み結果を返して再投稿しない。未指定なら呼び出しごとに
+   * 生成する (その場合の再送抑止は同一リクエスト内の伝播まで)。
+   * Bot 側 (onboarding-welcome.ts) と同じ形式規則を複製している。
+   */
+  requestId?: unknown;
 }
+
+/** requestId として受け付ける形式 (Bot 側と同じ規則) */
+export const TEST_SEND_REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 @Injectable()
 export class OnboardingAdminService {
@@ -182,6 +193,7 @@ export class OnboardingAdminService {
   async testSend(guildId: string, input: TestSendInput) {
     await this.assertGuildExists(guildId);
     const actorId = requireActorId(input.actorId);
+    const requestId = resolveTestSendRequestId(input.requestId);
     const plugin = await this.getPluginConfig(guildId);
     if (!plugin.enabled) {
       throw validationError('Onboarding プラグインが有効化されていません');
@@ -215,13 +227,14 @@ export class OnboardingAdminService {
           source: 'dashboard',
           pluginId: ONBOARDING_PLUGIN_ID,
           channelId,
+          requestId,
           outcome: 'attempted',
         },
         severity: 'info',
       },
     });
 
-    const result = await this.botGateway.testSend(guildId, channelId);
+    const result = await this.botGateway.testSend(guildId, channelId, requestId);
 
     // 結果の記録は best-effort とする。投稿は既に成立しているため、
     // ここで失敗して呼び出し側をエラーにすると、リトライで二重投稿
@@ -241,6 +254,7 @@ export class OnboardingAdminService {
             channelId: result.channelId,
             messageId: result.messageId,
             cardAttached: result.cardAttached,
+            requestId,
             outcome: 'sent',
           },
           severity: 'info',
@@ -281,6 +295,19 @@ export function assertGuildIdFormat(guildId: string): void {
   if (!/^\d+$/.test(guildId)) {
     throw validationError('guildId は数字文字列で指定してください');
   }
+}
+
+/**
+ * 冪等キーを確定する。呼び出し側指定があれば形式を検証してそのまま
+ * 使い (リトライで同じキーが届くことが再送抑止の前提)、無ければ
+ * この呼び出し専用のキーを生成する。
+ */
+function resolveTestSendRequestId(value: unknown): string {
+  if (value === undefined || value === null) return randomUUID();
+  if (typeof value !== 'string' || !TEST_SEND_REQUEST_ID_PATTERN.test(value)) {
+    throw validationError('requestId の形式が不正です');
+  }
+  return value;
 }
 
 function requireActorId(value: unknown): string {

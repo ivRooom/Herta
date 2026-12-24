@@ -36,7 +36,17 @@ export interface OnboardingWelcomeTestSendInput {
    * (監査の無い投稿と、リトライによる二重投稿を防ぐ)。
    */
   deadlineAt?: number;
+  /**
+   * 冪等キー。呼び出し側 (apps/api) が発行し、リトライでは同じ値が
+   * 届く前提。送信済みのキーは結果を保持し、再送せずに保持した
+   * 結果を返す (gateway のタイムアウト等で「Discord には届いたが
+   * 呼び出し側は失敗と見た」ケースのリトライ二重投稿を防ぐ)。
+   */
+  requestId?: string;
 }
+
+/** requestId として受け付ける形式 (apps/api 側と同じ規則) */
+export const WELCOME_TEST_SEND_REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 export type OnboardingWelcomeTestSendResult =
   | { status: 'sent'; messageId: string; channelId: string; cardAttached: boolean }
@@ -53,6 +63,15 @@ export function parseOnboardingWelcomeTestSendInput(
   if (!isRecord(value)) return null;
   const channelId = typeof value.channelId === 'string' ? value.channelId.trim() : '';
   if (!DISCORD_ID_PATTERN.test(channelId)) return null;
+  if (value.requestId !== undefined) {
+    if (
+      typeof value.requestId !== 'string' ||
+      !WELCOME_TEST_SEND_REQUEST_ID_PATTERN.test(value.requestId)
+    ) {
+      return null;
+    }
+    return { channelId, requestId: value.requestId };
+  }
   return { channelId };
 }
 
@@ -138,13 +157,77 @@ export async function listOnboardingWelcomeChannels(
 }
 
 /**
- * 現在保存されている設定でテスト送信する。プラグイン有効判定は
- * 呼び出し側 (bot.ts) が config を読み込んで済ませる前提で、ここは
- * config.enabled === false を plugin_not_enabled として弾く。
- * カード生成に失敗した場合は実参加時と同様にテキストのみで投稿し、
- * cardAttached: false を返す。
+ * 送信済みテスト送信の結果保持期間。この間に同じ requestId が
+ * 再度届いたら、投稿済みメッセージの結果をそのまま返す。
+ * gateway の打ち切り (30秒) を跨いだ手動リトライを吸収する長さ。
+ */
+const TEST_SEND_RESULT_RETENTION_MS = 10 * 60 * 1000;
+
+const retainedTestSendResults = new Map<
+  string,
+  { result: OnboardingWelcomeTestSendResult; expiresAt: number }
+>();
+const inFlightTestSends = new Map<string, Promise<OnboardingWelcomeTestSendResult>>();
+
+/**
+ * 現在保存されている設定でテスト送信する。requestId が指定された
+ * 場合は冪等に振る舞う: 実行中の同一キーは同じ送信へ合流し、
+ * 送信済みの同一キーは保持した結果を返して再投稿しない。
+ * requestId が無い場合は従来どおり毎回送信する。
  */
 export async function sendOnboardingWelcomeTestMessage(
+  client: Client,
+  guildId: string,
+  input: {
+    channelId: string;
+    config: OnboardingConfig;
+    deadlineAt?: number;
+    requestId?: string;
+  },
+): Promise<OnboardingWelcomeTestSendResult> {
+  if (!input.requestId) return executeOnboardingWelcomeTestSend(client, guildId, input);
+
+  const key = `${guildId}:${input.requestId}`;
+  const retained = retainedTestSendResults.get(key);
+  if (retained) {
+    if (retained.expiresAt > Date.now()) return retained.result;
+    retainedTestSendResults.delete(key);
+  }
+  const inFlight = inFlightTestSends.get(key);
+  if (inFlight) return inFlight;
+
+  const promise = executeOnboardingWelcomeTestSend(client, guildId, input);
+  inFlightTestSends.set(key, promise);
+  try {
+    const result = await promise;
+    if (result.status === 'sent') {
+      pruneRetainedTestSendResults();
+      retainedTestSendResults.set(key, {
+        result,
+        expiresAt: Date.now() + TEST_SEND_RESULT_RETENTION_MS,
+      });
+    }
+    return result;
+  } finally {
+    inFlightTestSends.delete(key);
+  }
+}
+
+function pruneRetainedTestSendResults(): void {
+  const now = Date.now();
+  for (const [key, entry] of retainedTestSendResults) {
+    if (entry.expiresAt <= now) retainedTestSendResults.delete(key);
+  }
+}
+
+/**
+ * テスト送信の実処理。プラグイン有効判定は呼び出し側 (bot.ts) が
+ * config を読み込んで済ませる前提で、ここは config.enabled ===
+ * false を plugin_not_enabled として弾く。カード生成に失敗した
+ * 場合は実参加時と同様にテキストのみで投稿し、
+ * cardAttached: false を返す。
+ */
+async function executeOnboardingWelcomeTestSend(
   client: Client,
   guildId: string,
   input: { channelId: string; config: OnboardingConfig; deadlineAt?: number },

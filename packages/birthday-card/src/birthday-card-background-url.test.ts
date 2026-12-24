@@ -1,9 +1,18 @@
 import { BIRTHDAY_CARD_BACKGROUND_MAX_BYTES } from '@herta/shared';
 import sharp from 'sharp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fetchBirthdayCardBackgroundImage } from './birthday-card-background-url.js';
+import {
+  fetchBirthdayCardBackgroundImage,
+  isPublicIpAddress,
+  type BirthdayCardBackgroundFetchDependencies,
+} from './birthday-card-background-url.js';
 
 const BACKGROUND_URL = 'https://media.example.invalid/birthday/background.png';
+const PUBLIC_IP = '93.184.216.34';
+
+const publicDns: BirthdayCardBackgroundFetchDependencies = {
+  resolveHost: async () => [PUBLIC_IP],
+};
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -14,7 +23,7 @@ describe('fetchBirthdayCardBackgroundImage', () => {
     const png = await createSolidPng(12, 34, 56);
     stubFetch(async () => new Response(toBody(png), { status: 200 }));
 
-    const result = await fetchBirthdayCardBackgroundImage(BACKGROUND_URL);
+    const result = await fetchBirthdayCardBackgroundImage(BACKGROUND_URL, publicDns);
 
     expect(result).not.toBeNull();
     expect(result?.equals(png)).toBe(true);
@@ -24,7 +33,10 @@ describe('fetchBirthdayCardBackgroundImage', () => {
     const fetchMock = stubFetch(async () => new Response(null, { status: 200 }));
 
     await expect(
-      fetchBirthdayCardBackgroundImage('http://media.example.invalid/birthday/background.png'),
+      fetchBirthdayCardBackgroundImage(
+        'http://media.example.invalid/birthday/background.png',
+        publicDns,
+      ),
     ).resolves.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -32,7 +44,7 @@ describe('fetchBirthdayCardBackgroundImage', () => {
   it('URLとして解釈できない文字列は拒否する', async () => {
     const fetchMock = stubFetch(async () => new Response(null, { status: 200 }));
 
-    await expect(fetchBirthdayCardBackgroundImage('not a url')).resolves.toBeNull();
+    await expect(fetchBirthdayCardBackgroundImage('not a url', publicDns)).resolves.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -49,7 +61,7 @@ describe('fetchBirthdayCardBackgroundImage', () => {
         }) as unknown as Response,
     );
 
-    await expect(fetchBirthdayCardBackgroundImage(BACKGROUND_URL)).resolves.toBeNull();
+    await expect(fetchBirthdayCardBackgroundImage(BACKGROUND_URL, publicDns)).resolves.toBeNull();
   });
 
   it('通信に失敗したらnullを返してフォールバック可能にする', async () => {
@@ -57,13 +69,13 @@ describe('fetchBirthdayCardBackgroundImage', () => {
       throw new Error('network down');
     });
 
-    await expect(fetchBirthdayCardBackgroundImage(BACKGROUND_URL)).resolves.toBeNull();
+    await expect(fetchBirthdayCardBackgroundImage(BACKGROUND_URL, publicDns)).resolves.toBeNull();
   });
 
   it('HTTPエラーならnullを返す', async () => {
     stubFetch(async () => new Response('not found', { status: 404 }));
 
-    await expect(fetchBirthdayCardBackgroundImage(BACKGROUND_URL)).resolves.toBeNull();
+    await expect(fetchBirthdayCardBackgroundImage(BACKGROUND_URL, publicDns)).resolves.toBeNull();
   });
 
   it('画像でないバイト列は採用しない', async () => {
@@ -72,14 +84,14 @@ describe('fetchBirthdayCardBackgroundImage', () => {
         new Response(new TextEncoder().encode('<html>not an image</html>'), { status: 200 }),
     );
 
-    await expect(fetchBirthdayCardBackgroundImage(BACKGROUND_URL)).resolves.toBeNull();
+    await expect(fetchBirthdayCardBackgroundImage(BACKGROUND_URL, publicDns)).resolves.toBeNull();
   });
 
   it('headerだけ有効な切断PNGはsharpでdecodeできないため採用しない', async () => {
     const truncatedPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB', 'base64');
     stubFetch(async () => new Response(toBody(truncatedPng), { status: 200 }));
 
-    await expect(fetchBirthdayCardBackgroundImage(BACKGROUND_URL)).resolves.toBeNull();
+    await expect(fetchBirthdayCardBackgroundImage(BACKGROUND_URL, publicDns)).resolves.toBeNull();
   });
 
   it('宣言されたサイズが上限を超える場合は採用しない', async () => {
@@ -92,14 +104,183 @@ describe('fetchBirthdayCardBackgroundImage', () => {
         }),
     );
 
-    await expect(fetchBirthdayCardBackgroundImage(BACKGROUND_URL)).resolves.toBeNull();
+    await expect(fetchBirthdayCardBackgroundImage(BACKGROUND_URL, publicDns)).resolves.toBeNull();
   });
 
   it('実ボディが上限を超える場合は採用しない', async () => {
     const oversized = Buffer.alloc(BIRTHDAY_CARD_BACKGROUND_MAX_BYTES + 1, 1);
     stubFetch(async () => new Response(toBody(oversized), { status: 200 }));
 
-    await expect(fetchBirthdayCardBackgroundImage(BACKGROUND_URL)).resolves.toBeNull();
+    await expect(fetchBirthdayCardBackgroundImage(BACKGROUND_URL, publicDns)).resolves.toBeNull();
+  });
+
+  describe('SSRF 対策 (宛先検証とリダイレクト検証)', () => {
+    it('プライベートIPリテラル宛先はfetchせずに拒否する', async () => {
+      const fetchMock = stubFetch(async () => new Response(null, { status: 200 }));
+
+      await expect(
+        fetchBirthdayCardBackgroundImage('https://10.0.0.5/bg.png', publicDns),
+      ).resolves.toBeNull();
+      await expect(
+        fetchBirthdayCardBackgroundImage('https://127.0.0.1/bg.png', publicDns),
+      ).resolves.toBeNull();
+      await expect(
+        fetchBirthdayCardBackgroundImage('https://169.254.169.254/bg.png', publicDns),
+      ).resolves.toBeNull();
+      await expect(
+        fetchBirthdayCardBackgroundImage('https://[::1]/bg.png', publicDns),
+      ).resolves.toBeNull();
+      await expect(
+        fetchBirthdayCardBackgroundImage('https://[::ffff:10.0.0.5]/bg.png', publicDns),
+      ).resolves.toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('localhost 宛先はfetchせずに拒否する', async () => {
+      const fetchMock = stubFetch(async () => new Response(null, { status: 200 }));
+
+      await expect(
+        fetchBirthdayCardBackgroundImage('https://localhost/bg.png', publicDns),
+      ).resolves.toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('ホスト名の解決先がプライベートなら拒否する', async () => {
+      const fetchMock = stubFetch(async () => new Response(null, { status: 200 }));
+
+      await expect(
+        fetchBirthdayCardBackgroundImage(BACKGROUND_URL, {
+          resolveHost: async () => ['192.168.1.10'],
+        }),
+      ).resolves.toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('解決先に公開とプライベートが混ざっていたら拒否する', async () => {
+      const fetchMock = stubFetch(async () => new Response(null, { status: 200 }));
+
+      await expect(
+        fetchBirthdayCardBackgroundImage(BACKGROUND_URL, {
+          resolveHost: async () => [PUBLIC_IP, '10.0.0.5'],
+        }),
+      ).resolves.toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('DNS解決に失敗したら拒否する (fail-closed)', async () => {
+      const fetchMock = stubFetch(async () => new Response(null, { status: 200 }));
+
+      await expect(
+        fetchBirthdayCardBackgroundImage(BACKGROUND_URL, {
+          resolveHost: async () => {
+            throw new Error('ENOTFOUND');
+          },
+        }),
+      ).resolves.toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('リダイレクト先がプライベート宛先なら、その先をfetchせずに拒否する', async () => {
+      const fetchMock = stubFetch(
+        async () =>
+          new Response(null, {
+            status: 302,
+            headers: { location: 'https://10.0.0.5/bg.png' },
+          }),
+      );
+
+      await expect(fetchBirthdayCardBackgroundImage(BACKGROUND_URL, publicDns)).resolves.toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('リダイレクト先がhttpなら、その先をfetchせずに拒否する', async () => {
+      const fetchMock = stubFetch(
+        async () =>
+          new Response(null, {
+            status: 302,
+            headers: { location: 'http://media.example.invalid/bg.png' },
+          }),
+      );
+
+      await expect(fetchBirthdayCardBackgroundImage(BACKGROUND_URL, publicDns)).resolves.toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('公開httpsへのリダイレクトは検証したうえで追従する', async () => {
+      const png = await createSolidPng(12, 34, 56);
+      let calls = 0;
+      stubFetch(async () => {
+        calls += 1;
+        if (calls === 1) {
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://cdn.example.invalid/bg.png' },
+          });
+        }
+        return new Response(toBody(png), { status: 200 });
+      });
+
+      const result = await fetchBirthdayCardBackgroundImage(BACKGROUND_URL, publicDns);
+      expect(result?.equals(png)).toBe(true);
+      expect(calls).toBe(2);
+    });
+
+    it('リダイレクトが上限を超えたら拒否する', async () => {
+      const fetchMock = stubFetch(
+        async () =>
+          new Response(null, {
+            status: 302,
+            headers: { location: 'https://media.example.invalid/loop.png' },
+          }),
+      );
+
+      await expect(fetchBirthdayCardBackgroundImage(BACKGROUND_URL, publicDns)).resolves.toBeNull();
+      expect(fetchMock.mock.calls.length).toBeGreaterThan(1);
+    });
+  });
+});
+
+describe('isPublicIpAddress', () => {
+  it('公開アドレスを受け付ける', () => {
+    expect(isPublicIpAddress('93.184.216.34')).toBe(true);
+    expect(isPublicIpAddress('8.8.8.8')).toBe(true);
+    expect(isPublicIpAddress('2606:2800:220:1:248:1893:25c8:1946')).toBe(true);
+    expect(isPublicIpAddress('::ffff:8.8.8.8')).toBe(true);
+  });
+
+  it('非公開・特殊用途アドレスを拒否する', () => {
+    for (const address of [
+      '0.0.0.0',
+      '10.0.0.5',
+      '100.64.0.1',
+      '127.0.0.1',
+      '169.254.169.254',
+      '172.16.0.1',
+      '172.31.255.255',
+      '192.0.0.1',
+      '192.0.2.1',
+      '192.168.1.1',
+      '198.18.0.1',
+      '198.51.100.1',
+      '203.0.113.1',
+      '224.0.0.1',
+      '255.255.255.255',
+      '::',
+      '::1',
+      '::ffff:10.0.0.5',
+      '::ffff:127.0.0.1',
+      '64:ff9b::a00:5',
+      '100::1',
+      '2001:db8::1',
+      '2001::1',
+      'fc00::1',
+      'fd00::1',
+      'fe80::1',
+      'ff02::1',
+      'not-an-ip',
+    ]) {
+      expect(isPublicIpAddress(address), address).toBe(false);
+    }
   });
 });
 

@@ -1892,7 +1892,7 @@ export class HertaBot {
    */
   async runOnboardingWelcomeTestSend(
     guildId: string,
-    input: { channelId: string; deadlineAt?: number },
+    input: { channelId: string; deadlineAt?: number; requestId?: string },
   ): Promise<OnboardingWelcomeTestSendResult> {
     // テスト送信は「いま保存した設定」で送るのが前提なので、Plugin
     // 設定キャッシュ (TTL 60秒) を経由せず DB から直接読む
@@ -1910,6 +1910,7 @@ export class HertaBot {
       channelId: input.channelId,
       config,
       ...(input.deadlineAt !== undefined ? { deadlineAt: input.deadlineAt } : {}),
+      ...(input.requestId !== undefined ? { requestId: input.requestId } : {}),
     });
   }
 

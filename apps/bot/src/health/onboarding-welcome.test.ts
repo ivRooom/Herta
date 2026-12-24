@@ -20,12 +20,24 @@ describe('parseOnboardingWelcomeTestSendInput', () => {
     });
   });
 
+  it('requestId があれば一緒に受け付ける', () => {
+    expect(
+      parseOnboardingWelcomeTestSendInput({ channelId: CHANNEL_ID, requestId: 'retry-key-123' }),
+    ).toEqual({ channelId: CHANNEL_ID, requestId: 'retry-key-123' });
+  });
+
   it('不正な入力は null', () => {
     expect(parseOnboardingWelcomeTestSendInput(null)).toBeNull();
     expect(parseOnboardingWelcomeTestSendInput({})).toBeNull();
     expect(parseOnboardingWelcomeTestSendInput({ channelId: 123 })).toBeNull();
     expect(parseOnboardingWelcomeTestSendInput({ channelId: 'abc' })).toBeNull();
     expect(parseOnboardingWelcomeTestSendInput({ channelId: '' })).toBeNull();
+    expect(
+      parseOnboardingWelcomeTestSendInput({ channelId: CHANNEL_ID, requestId: 'bad key!' }),
+    ).toBeNull();
+    expect(
+      parseOnboardingWelcomeTestSendInput({ channelId: CHANNEL_ID, requestId: 42 }),
+    ).toBeNull();
   });
 });
 
@@ -239,6 +251,73 @@ describe('sendOnboardingWelcomeTestMessage', () => {
     });
     expect(result).toEqual({ status: 'deadline_exceeded' });
     expect(sent).toHaveLength(0);
+  });
+
+  it('同じ requestId の再送は投稿せず、保持した結果を返す', async () => {
+    const sent: FakeSendOptions[] = [];
+    const channel = fakeTextChannel(async (options) => {
+      sent.push(options);
+      return { id: 'message-dedup' };
+    });
+    const config = normalizeOnboardingConfig({ welcomeCardEnabled: false });
+    const input = { channelId: CHANNEL_ID, config, requestId: 'dedupe-key-1' };
+    const first = await sendOnboardingWelcomeTestMessage(fakeClient({ channel }), GUILD_ID, input);
+    const second = await sendOnboardingWelcomeTestMessage(fakeClient({ channel }), GUILD_ID, input);
+    expect(first).toEqual({
+      status: 'sent',
+      messageId: 'message-dedup',
+      channelId: CHANNEL_ID,
+      cardAttached: false,
+    });
+    expect(second).toEqual(first);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('異なる requestId はそれぞれ送信する', async () => {
+    const sent: FakeSendOptions[] = [];
+    const channel = fakeTextChannel(async (options) => {
+      sent.push(options);
+      return { id: `message-${sent.length}` };
+    });
+    const config = normalizeOnboardingConfig({ welcomeCardEnabled: false });
+    await sendOnboardingWelcomeTestMessage(fakeClient({ channel }), GUILD_ID, {
+      channelId: CHANNEL_ID,
+      config,
+      requestId: 'dedupe-key-2a',
+    });
+    await sendOnboardingWelcomeTestMessage(fakeClient({ channel }), GUILD_ID, {
+      channelId: CHANNEL_ID,
+      config,
+      requestId: 'dedupe-key-2b',
+    });
+    expect(sent).toHaveLength(2);
+  });
+
+  it('実行中の同じ requestId は同じ送信へ合流する', async () => {
+    const sent: FakeSendOptions[] = [];
+    let releaseSend: ((value: { id: string }) => void) | undefined;
+    const channel = fakeTextChannel((options) => {
+      sent.push(options);
+      return new Promise<{ id: string }>((resolve) => {
+        releaseSend = resolve;
+      });
+    });
+    const config = normalizeOnboardingConfig({ welcomeCardEnabled: false });
+    const input = { channelId: CHANNEL_ID, config, requestId: 'dedupe-key-3' };
+    const firstPromise = sendOnboardingWelcomeTestMessage(fakeClient({ channel }), GUILD_ID, input);
+    const secondPromise = sendOnboardingWelcomeTestMessage(
+      fakeClient({ channel }),
+      GUILD_ID,
+      input,
+    );
+    // 2件目が合流した時点で送信はまだ1回だけ
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(sent).toHaveLength(1);
+    releaseSend?.({ id: 'message-inflight' });
+    const [first, second] = await Promise.all([firstPromise, secondPromise]);
+    expect(first).toEqual(second);
+    expect(first).toMatchObject({ status: 'sent', messageId: 'message-inflight' });
+    expect(sent).toHaveLength(1);
   });
 
   it('送信関数が例外を投げたら伝播する (server 側で 503 に倒す)', async () => {

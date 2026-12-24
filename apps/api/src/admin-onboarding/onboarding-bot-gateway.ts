@@ -30,7 +30,11 @@ export interface OnboardingTestSendResult {
 
 export interface OnboardingBotGateway {
   listChannels(guildId: string): Promise<OnboardingChannelItem[]>;
-  testSend(guildId: string, channelId: string): Promise<OnboardingTestSendResult>;
+  testSend(
+    guildId: string,
+    channelId: string,
+    requestId: string,
+  ): Promise<OnboardingTestSendResult>;
 }
 
 export interface OnboardingBotGatewayConfig {
@@ -65,10 +69,14 @@ export class FetchOnboardingBotGateway implements OnboardingBotGateway {
     return channels;
   }
 
-  async testSend(guildId: string, channelId: string): Promise<OnboardingTestSendResult> {
+  async testSend(
+    guildId: string,
+    channelId: string,
+    requestId: string,
+  ): Promise<OnboardingTestSendResult> {
     const body = await this.request(guildId, 'test-send', {
       method: 'POST',
-      body: JSON.stringify({ channelId }),
+      body: JSON.stringify({ channelId, requestId }),
     });
     const result = (body as { result?: unknown }).result;
     if (

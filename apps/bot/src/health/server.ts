@@ -72,7 +72,7 @@ export interface HealthHttpServerOptions {
   ) => Promise<OnboardingWelcomeChannelItem[] | null>;
   runOnboardingWelcomeTestSend?: (
     guildId: string,
-    input: { channelId: string; deadlineAt?: number },
+    input: { channelId: string; deadlineAt?: number; requestId?: string },
   ) => Promise<OnboardingWelcomeTestSendResult>;
   internalApiSecret?: string;
   releaseNotifyEnabled?: boolean;
@@ -1037,7 +1037,8 @@ export class HealthHttpServer {
       // それより前に Bot 側の送信期限を置き、期限切れの投稿
       // (結果を記録できない投稿) を防ぐ。
       const result = await this.options.runOnboardingWelcomeTestSend(guildId, {
-        ...input,
+        channelId: input.channelId,
+        ...(input.requestId ? { requestId: input.requestId } : {}),
         deadlineAt: Date.now() + ONBOARDING_WELCOME_TEST_SEND_DEADLINE_MS,
       });
       if (result.status === 'deadline_exceeded') {

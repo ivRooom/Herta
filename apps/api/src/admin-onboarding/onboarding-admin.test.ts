@@ -103,13 +103,19 @@ class FakeGateway implements OnboardingBotGateway {
   };
   testSendError: Error | null = null;
   lastTestSendChannelId: string | null = null;
+  lastTestSendRequestId: string | null = null;
 
   async listChannels(): Promise<OnboardingChannelItem[]> {
     return this.channels;
   }
 
-  async testSend(_guildId: string, channelId: string): Promise<OnboardingTestSendResult> {
+  async testSend(
+    _guildId: string,
+    channelId: string,
+    requestId: string,
+  ): Promise<OnboardingTestSendResult> {
     this.lastTestSendChannelId = channelId;
+    this.lastTestSendRequestId = requestId;
     if (this.testSendError) throw this.testSendError;
     return { ...this.testSendResult, channelId };
   }
@@ -391,9 +397,9 @@ describe('OnboardingAdminService.listChannels / testSend', () => {
     const { service, prisma, gateway } = makeService();
     let auditCountAtSend = -1;
     const originalTestSend = gateway.testSend.bind(gateway);
-    gateway.testSend = async (guildId: string, channelId: string) => {
+    gateway.testSend = async (guildId: string, channelId: string, requestId: string) => {
       auditCountAtSend = prisma.auditEntries.length;
-      return originalTestSend(guildId, channelId);
+      return originalTestSend(guildId, channelId, requestId);
     };
     const result = await service.testSend(GUILD_ID, { actorId: 'admin-1' });
     expect(result).toEqual({
@@ -403,13 +409,21 @@ describe('OnboardingAdminService.listChannels / testSend', () => {
       cardAttached: true,
     });
     expect(gateway.lastTestSendChannelId).toBe(CHANNEL_ID);
+    // 冪等キーは生成されて Bot へ伝播し、両方の監査行にも残る
+    expect(gateway.lastTestSendRequestId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
     // attempt 監査は Bot へ依頼する前に書かれ、結果は follow-up 行に残る
     expect(auditCountAtSend).toBe(1);
     expect(prisma.auditEntries).toHaveLength(2);
     expect(prisma.auditEntries[0]?.data).toMatchObject({
       event: 'onboarding.welcome.test_send',
       actorId: 'admin-1',
-      metadata: { channelId: CHANNEL_ID, outcome: 'attempted' },
+      metadata: {
+        channelId: CHANNEL_ID,
+        outcome: 'attempted',
+        requestId: gateway.lastTestSendRequestId,
+      },
     });
     expect(prisma.auditEntries[1]?.data).toMatchObject({
       event: 'onboarding.welcome.test_send',
@@ -419,8 +433,30 @@ describe('OnboardingAdminService.listChannels / testSend', () => {
         messageId: '999999999999999999',
         cardAttached: true,
         outcome: 'sent',
+        requestId: gateway.lastTestSendRequestId,
       },
     });
+  });
+
+  it('testSend は呼び出し側の requestId をそのまま Bot へ伝播する', async () => {
+    const { service, gateway } = makeService();
+    await service.testSend(GUILD_ID, { actorId: 'admin-1', requestId: 'retry-key-123' });
+    expect(gateway.lastTestSendRequestId).toBe('retry-key-123');
+  });
+
+  it('testSend は形式の不正な requestId を 400 で拒否する', async () => {
+    const { service, gateway } = makeService();
+    await expectErrorCode(
+      service.testSend(GUILD_ID, { actorId: 'admin-1', requestId: 'bad key!' }),
+      400,
+      'validation_failed',
+    );
+    await expectErrorCode(
+      service.testSend(GUILD_ID, { actorId: 'admin-1', requestId: 42 }),
+      400,
+      'validation_failed',
+    );
+    expect(gateway.lastTestSendRequestId).toBeNull();
   });
 
   it('testSend は結果監査の記録が失敗しても送信結果を返す', async () => {
