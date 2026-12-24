@@ -307,10 +307,11 @@ describe('VALORANT button recruitment slash command', () => {
   });
 });
 
-describe('VALORANT store link entry command (#1152)', () => {
+describe('VALORANT store link guidance (#1152)', () => {
   it('registers the store subcommand in the manifest', () => {
     const store = valorantManifest.commands[0]!.subcommands!.find(({ name }) => name === 'store');
     expect(store).toBeDefined();
+    expect(store?.description).toContain('デイリーストア');
     expect(store?.options ?? []).toHaveLength(0);
   });
 
@@ -334,44 +335,6 @@ describe('VALORANT store link entry command (#1152)', () => {
     expect(buttonData.style).toBe(ButtonStyle.Link);
     expect(buttonData.url).toBe(VALORANT_STORE_PORTAL_URL);
     expect(VALORANT_STORE_PORTAL_URL).toBe('https://member.ivrm.jp/games/valorant');
-  });
-
-  it('answers /valorant store privately without touching the database', async () => {
-    const reply = vi.fn().mockResolvedValue({});
-    const followUp = vi.fn().mockResolvedValue({});
-    const interaction = {
-      guildId: 'guild',
-      channelId: 'channel',
-      user: { id: 'owner' },
-      appPermissions: null,
-      options: {
-        getSubcommand: () => 'store',
-        getString: () => null,
-        getBoolean: () => null,
-        getUser: () => null,
-        getMember: () => null,
-      },
-      deferred: false,
-      replied: false,
-      deferReply: vi.fn(),
-      reply,
-      editReply: vi.fn(),
-      followUp,
-      client: undefined,
-    };
-    const context = {
-      config: { enabled: true },
-      prisma: {},
-      logger: { error: vi.fn(), warn: vi.fn() },
-    } as unknown as Parameters<NonNullable<typeof valorantPlugin.provideCommands>>[0];
-    const commands = await valorantPlugin.provideCommands!(context);
-    await commands[0]!.execute(interaction as unknown as ChatInputCommandInteraction);
-    expect(reply).toHaveBeenCalledOnce();
-    expect(followUp).not.toHaveBeenCalled();
-    const payload = reply.mock.calls[0]![0];
-    expect(payload.flags).toBe(MessageFlags.Ephemeral);
-    expect(payload.embeds[0].data.title).toBe('Riotアカウントにログイン');
-    expect(payload.components[0].components[0].data.url).toBe(VALORANT_STORE_PORTAL_URL);
   });
 });
 
@@ -417,12 +380,13 @@ describe('VALORANT store view commands (#1153)', () => {
     return fixture;
   }
 
-  it('registers the daily / nightmarket / wallet subcommands in the manifest', () => {
+  it('registers the store / nightmarket / wallet subcommands in the manifest (daily abolished, #1243)', () => {
     const names = (valorantManifest.commands[0]!.subcommands ?? []).map(({ name }) => name);
-    expect(names).toContain('daily');
+    expect(names).toContain('store');
+    expect(names).not.toContain('daily');
     expect(names).toContain('nightmarket');
     expect(names).toContain('wallet');
-    for (const name of ['daily', 'nightmarket', 'wallet']) {
+    for (const name of ['store', 'nightmarket', 'wallet']) {
       const sub = valorantManifest.commands[0]!.subcommands!.find((entry) => entry.name === name);
       expect(sub?.options ?? []).toHaveLength(0);
     }
@@ -432,7 +396,7 @@ describe('VALORANT store view commands (#1153)', () => {
     const saved = ENV_KEYS.map((key) => [key, process.env[key]] as const);
     for (const key of ENV_KEYS) delete process.env[key];
     try {
-      const { reply, deferReply } = await executeStoreCommand('daily');
+      const { reply, deferReply } = await executeStoreCommand('store');
       expect(deferReply).not.toHaveBeenCalled();
       expect(reply).toHaveBeenCalledOnce();
       const payload = reply.mock.calls[0]![0];
@@ -446,7 +410,7 @@ describe('VALORANT store view commands (#1153)', () => {
     }
   });
 
-  it('renders the daily store embeds for a linked member', async () => {
+  it('renders the store embeds for a linked member as a public post (#1243)', async () => {
     process.env['IVRM_WEB_API_BASE_URL'] = 'https://api.example.test';
     process.env['HERTA_TROLL_BOT_SECRET'] = 'test-secret';
     const fetchMock = vi.fn(
@@ -482,9 +446,10 @@ describe('VALORANT store view commands (#1153)', () => {
     );
     vi.stubGlobal('fetch', fetchMock);
     try {
-      const { deferReply, editReply, reply } = await executeStoreCommand('daily');
+      const { deferReply, editReply, reply } = await executeStoreCommand('store');
       expect(reply).not.toHaveBeenCalled();
-      expect(deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+      // #1243: store は公開投稿 (Ephemeral フラグなしで defer する)
+      expect(deferReply).toHaveBeenCalledWith({});
       expect(editReply).toHaveBeenCalledOnce();
       const payload = editReply.mock.calls[0]![0];
       expect(payload.embeds).toHaveLength(2);
@@ -496,6 +461,68 @@ describe('VALORANT store view commands (#1153)', () => {
       ];
       expect(url).toBe('https://api.example.test/valorant/bot/store/today');
       expect(init.headers['X-IVRM-Signature']).toBeTypeOf('string');
+    } finally {
+      vi.unstubAllGlobals();
+      for (const key of ENV_KEYS) delete process.env[key];
+    }
+  });
+
+  it('keeps the nightmarket reply ephemeral (#1243)', async () => {
+    process.env['IVRM_WEB_API_BASE_URL'] = 'https://api.example.test';
+    process.env['HERTA_TROLL_BOT_SECRET'] = 'test-secret';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              status: 'ok',
+              linked: true,
+              state: 'active',
+              riotIdName: 'Player',
+              riotIdTag: 'JP1',
+              fetchedAt: '2026-12-17T00:00:00.000Z',
+              source: 'live',
+              daily: { remainingSeconds: 3600, offers: [] },
+              featuredBundle: null,
+              nightMarket: null,
+              wallet: null,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+      ),
+    );
+    try {
+      const { deferReply, editReply } = await executeStoreCommand('nightmarket');
+      expect(deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+      expect(editReply).toHaveBeenCalledOnce();
+      const payload = editReply.mock.calls[0]![0];
+      expect(payload.embeds[0].data.title).toBe('ナイトマーケット');
+    } finally {
+      vi.unstubAllGlobals();
+      for (const key of ENV_KEYS) delete process.env[key];
+    }
+  });
+
+  it('guides an unlinked member from /valorant store to the link guidance (#1243)', async () => {
+    process.env['IVRM_WEB_API_BASE_URL'] = 'https://api.example.test';
+    process.env['HERTA_TROLL_BOT_SECRET'] = 'test-secret';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ status: 'ok', linked: false }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+      ),
+    );
+    try {
+      const { editReply } = await executeStoreCommand('store');
+      expect(editReply).toHaveBeenCalledOnce();
+      const payload = editReply.mock.calls[0]![0];
+      expect(payload.embeds[0].data.title).toBe('Riotアカウントにログイン');
+      expect(payload.components[0].components[0].data.url).toBe(VALORANT_STORE_PORTAL_URL);
     } finally {
       vi.unstubAllGlobals();
       for (const key of ENV_KEYS) delete process.env[key];
@@ -605,7 +632,7 @@ describe('VALORANT store display enhancements (#1159)', () => {
     for (const key of ENV_KEYS) delete process.env[key];
   });
 
-  it('attaches the accessory and bundle buttons to the daily reply', async () => {
+  it('attaches only the accessory button to the store reply, with no bundle embed or button (#1243)', async () => {
     enableStoreApi();
     stubStoreFetch();
     const reply = vi.fn().mockResolvedValue({});
@@ -617,7 +644,7 @@ describe('VALORANT store display enhancements (#1159)', () => {
       user: { id: 'owner' },
       appPermissions: null,
       options: {
-        getSubcommand: () => 'daily',
+        getSubcommand: () => 'store',
         getString: () => null,
         getBoolean: () => null,
         getUser: () => null,
@@ -638,8 +665,15 @@ describe('VALORANT store display enhancements (#1159)', () => {
     } as unknown as Parameters<NonNullable<typeof valorantPlugin.provideCommands>>[0];
     const commands = await valorantPlugin.provideCommands!(context);
     await commands[0]!.execute(interaction as unknown as ChatInputCommandInteraction);
+    // #1243: store は公開投稿 (Ephemeral フラグなしで defer する)
+    expect(deferReply).toHaveBeenCalledWith({});
     expect(editReply).toHaveBeenCalledOnce();
     const payload = editReply.mock.calls[0]![0];
+    // バンドルの埋め込み表示は廃止 (応答に featuredBundle があっても出さない)
+    expect(payload.embeds.map((embed: { data: { title?: string } }) => embed.data.title)).toEqual([
+      '今日のストア',
+      'プライム ガーディアン',
+    ]);
     // #1200: ボタン行の末尾にはポータルへのリンクボタン (custom_id を持たない) が常時付く。
     // リンクボタンは URL で識別し、ボタン行全体の構成を検証する。
     const buttonKeys = (payload.components ?? []).flatMap((row: { components: unknown[] }) =>
@@ -650,12 +684,11 @@ describe('VALORANT store display enhancements (#1159)', () => {
     );
     expect(buttonKeys).toEqual([
       'herta:valorant:store:v1:accessory:owner',
-      'herta:valorant:store:v1:bundles:owner',
       // #1200 のポータル URL は #store アンカー付き (valorant-store-api 側の定数。
       // このファイルが import している #1152 の VALORANT_STORE_PORTAL_URL とは別)
       'https://member.ivrm.jp/games/valorant#store',
     ]);
-    // ウォレット行が daily のヘッダーに入る
+    // ウォレット行が store のヘッダーに入る
     expect(payload.embeds[0].data.description).toContain('ウォレット: VP 100・RP 3・KC 200');
   });
 
@@ -685,7 +718,7 @@ describe('VALORANT store display enhancements (#1159)', () => {
     return { reply, deferReply, editReply };
   }
 
-  it('opens the accessory store for the owner behind the button', async () => {
+  it('opens the accessory store publicly for the owner behind the button (#1243)', async () => {
     enableStoreApi();
     const fetchMock = stubStoreFetch();
     const { deferReply, editReply, reply } = await dispatchButton(
@@ -693,7 +726,8 @@ describe('VALORANT store display enhancements (#1159)', () => {
       'owner',
     );
     expect(reply).not.toHaveBeenCalled();
-    expect(deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+    // #1243: アクセサリー表示も公開投稿 (Ephemeral フラグなしで defer する)
+    expect(deferReply).toHaveBeenCalledWith({});
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(editReply).toHaveBeenCalledOnce();
     const payload = editReply.mock.calls[0]![0];
@@ -701,7 +735,7 @@ describe('VALORANT store display enhancements (#1159)', () => {
     expect(payload.embeds[1].data.title).toBe('プライム バディー');
   });
 
-  it('opens the bundle list for the owner behind the button', async () => {
+  it('still opens the bundle list behind a legacy bundle button', async () => {
     enableStoreApi();
     stubStoreFetch();
     const { editReply } = await dispatchButton('herta:valorant:store:v1:bundles:owner', 'owner');
@@ -723,6 +757,7 @@ describe('VALORANT store display enhancements (#1159)', () => {
     const payload = reply.mock.calls[0]![0];
     expect(payload.flags).toBe(MessageFlags.Ephemeral);
     expect(payload.content).toContain('本人だけが使えます');
+    expect(payload.content).toContain('/valorant store');
   });
 });
 
