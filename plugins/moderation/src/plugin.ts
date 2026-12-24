@@ -19,6 +19,15 @@ import {
 } from './discord-ui.js';
 import { moderationManifest } from './manifest.js';
 import {
+  computeSpamImageHash,
+  fetchSpamImageBytes,
+  isSpamImageCandidateAttachment,
+} from './spam-image.js';
+import {
+  normalizeSpamImageHashNote,
+  registerModerationSpamImageHash,
+} from './spam-image-registry.js';
+import {
   createModerationCase,
   getModerationCase,
   listModerationCases,
@@ -79,12 +88,20 @@ interface ModerationGuild {
   channels: { cache: { get(channelId: string): TextChannel | undefined } };
 }
 
+interface ModerationCommandAttachment {
+  url: string;
+  contentType: string | null;
+  size: number;
+  name: string | null;
+}
+
 interface ModerationCommandOptions {
   getSubcommand(): string;
   getString(name: string, required?: boolean): string | null;
   getInteger(name: string, required?: boolean): number | null;
   getMember(name: string): ModerationMember | null;
   getUser(name: string, required?: boolean): ModerationUser | null;
+  getAttachment(name: string, required?: boolean): ModerationCommandAttachment | null;
 }
 
 interface ModerationCommandInteraction {
@@ -346,6 +363,52 @@ async function executeModerationCommand(
       } finally {
         releaseTargetOperation();
       }
+    }
+
+    if (subcommand === 'spam-image-add') {
+      assertAnyPermission(interaction, [MANAGE_MESSAGES_PERMISSION, MODERATE_MEMBERS_PERMISSION]);
+      const attachment = requiredAttachment(interaction, 'image');
+      if (
+        !isSpamImageCandidateAttachment(
+          { contentType: attachment.contentType, size: attachment.size, url: attachment.url },
+          config,
+        )
+      ) {
+        throw new ModerationValidationError(
+          '登録できるのはサイズ上限以内の静止画（GIF・動画を除く）だけです',
+        );
+      }
+      const buffer = await fetchSpamImageBytes(attachment.url, config.autoSpamImageMaxBytes);
+      if (!buffer) {
+        throw new ModerationValidationError('画像を取得できませんでした');
+      }
+      const hashValue = await computeSpamImageHash(buffer);
+      if (!hashValue) {
+        throw new ModerationValidationError(
+          '画像を解析できませんでした（アニメーション画像は登録できません）',
+        );
+      }
+      const note = normalizeSpamImageHashNote(interaction.options.getString('note'));
+      const record = await registerModerationSpamImageHash(context.prisma, {
+        guildId,
+        hashValue,
+        createdBy: interaction.user.id,
+        note,
+        source: 'discord',
+      });
+      await respond(
+        interaction,
+        buildModerationStatusEmbed({
+          title: '✅ スパム画像ハッシュを登録しました',
+          description:
+            `ハッシュ \`${record.hashValue}\` を登録簿へ追加しました。` +
+            'スパム画像検知が有効な場合、この画像と類似した投稿が検知対象になります。' +
+            '（画像そのものは保存していません）',
+          variant: 'case',
+        }),
+        config.defaultResponseEphemeral,
+      );
+      return;
     }
 
     const action = normalizeAction(subcommand);
@@ -653,6 +716,15 @@ function requiredUser(interaction: ModerationCommandInteraction, name: string): 
   const user = interaction.options.getUser(name, true);
   if (!user) throw new ModerationValidationError('対象ユーザーを指定してください');
   return user;
+}
+
+function requiredAttachment(
+  interaction: ModerationCommandInteraction,
+  name: string,
+): ModerationCommandAttachment {
+  const attachment = interaction.options.getAttachment(name, true);
+  if (!attachment) throw new ModerationValidationError('画像を添付してください');
+  return attachment;
 }
 
 function requiredInteger(interaction: ModerationCommandInteraction, name: string): number {

@@ -1,11 +1,13 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { ModerationAdminModule } from './admin-moderation/moderation-admin.module';
 import { HealthModule } from './health/health.module';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
     HealthModule,
+    ModerationAdminModule,
     // Rate limitはCloudflareからOriginまでの信頼済みProxy chainを構築してから有効化する。
     // Origin直アクセスを遮断する前にX-Forwarded-Forを信頼すると送信元を偽装でき、
     // 逆にremoteAddressだけを使うと全利用者がnginxの同一IPとして扱われる。

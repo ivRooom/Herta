@@ -398,9 +398,11 @@ const DETECTION_KINDS: ModerationDetectionKind[] = [
   'word_contains',
   'word_regex',
   'invite_link',
+  'url_malicious',
   'mention_burst',
   'message_burst',
   'duplicate_message',
+  'spam_image',
 ];
 const PAGE_LINK =
   'inline-flex items-center gap-1 rounded-xl border border-border px-3 py-2 text-sm hover:bg-surface';
@@ -418,9 +420,11 @@ const EMPTY_STATS = {
     word_contains: 0,
     word_regex: 0,
     invite_link: 0,
+    url_malicious: 0,
     mention_burst: 0,
     message_burst: 0,
     duplicate_message: 0,
+    spam_image: 0,
   },
 };
 
@@ -665,9 +669,11 @@ function kindLabel(kind: ModerationDetectionKind) {
     word_contains: '部分一致ワード',
     word_regex: '正規表現ワード',
     invite_link: '招待リンク',
+    url_malicious: '悪性URL',
     mention_burst: '大量メンション',
     message_burst: '連投',
     duplicate_message: '重複投稿',
+    spam_image: 'スパム画像',
   }[kind];
 }
 
@@ -677,9 +683,11 @@ function builtInEvidenceLabel(kind: ModerationDetectionKind) {
     word_contains: 'カスタム部分一致ルール',
     word_regex: 'カスタム正規表現ルール',
     invite_link: '許可リストにないDiscord招待リンク',
+    url_malicious: 'Safe Browsingで悪性と判定されたURL',
     mention_burst: '1メッセージ内の大量メンション',
     message_burst: '指定時間内の連続投稿',
     duplicate_message: '指定時間内の同一内容の繰り返し投稿',
+    spam_image: '登録簿にある既知スパム画像と類似した添付画像',
   }[kind];
 }
 

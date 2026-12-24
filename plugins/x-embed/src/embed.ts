@@ -6,6 +6,7 @@ export const TRANSLATE_BUTTON_CUSTOM_ID_PREFIX = 'x-embed:translate:';
 export const MEDIA_BUTTON_CUSTOM_ID_PREFIX = 'x-embed:media:';
 export const QUOTE_BUTTON_CUSTOM_ID_PREFIX = 'x-embed:quote:';
 export const REMIND_BUTTON_CUSTOM_ID_PREFIX = 'x-embed:remind:';
+export const SAVE_BUTTON_CUSTOM_ID_PREFIX = 'x-embed:save:';
 export const REMINDER_CHOICE_CUSTOM_ID_PREFIX = 'x-embed:remind-at:';
 export const REMINDER_MODAL_CUSTOM_ID_PREFIX = 'x-embed:remind-modal:';
 /** モーダル内の日時入力フィールドの custom_id */
@@ -303,7 +304,37 @@ export function buildRemindButtonCustomId(
   return `${REMIND_BUTTON_CUSTOM_ID_PREFIX}${params.originalAuthorId}:${params.screenName}:${params.tweetId}:${params.sourceMessageId}`;
 }
 
-export type XEmbedButtonAction = 'delete' | 'translate' | 'media' | 'quote' | 'remind';
+export function buildSaveButtonCustomId(
+  params: Pick<XEmbedButtonParams, 'originalAuthorId'> & { sourceMessageId: string },
+): string {
+  return `${SAVE_BUTTON_CUSTOM_ID_PREFIX}${params.originalAuthorId}:${params.sourceMessageId}`;
+}
+
+/**
+ * 「あとで見るに保存」ボタンの行 (S3)。X 展開のボタン行は最大5ボタンで
+ * 杯杯のため、保存ボタンは全展開共通で2行目に単独で置く。
+ * 保存先は押した本人のポータルライブラリで、権限チェックはない
+ * (誰が押しても「押した本人」の保存になる)。保存対象の URL とタイトルは
+ * customId に載せず、押下時に展開メッセージ自身の Embed から読む
+ * (Bot 再起動後も古い展開メッセージから保存できるようにするため)。
+ */
+export function buildSaveButtonRow(
+  params: Pick<XEmbedButtonParams, 'originalAuthorId'> & { sourceMessageId: string },
+): DiscordActionRowPayload {
+  return {
+    type: 1,
+    components: [
+      {
+        type: 2,
+        style: 2,
+        label: 'あとで見るに保存',
+        custom_id: buildSaveButtonCustomId(params),
+      },
+    ],
+  };
+}
+
+export type XEmbedButtonAction = 'delete' | 'translate' | 'media' | 'quote' | 'remind' | 'save';
 
 export interface ParsedXEmbedButtonCustomId {
   action: XEmbedButtonAction;
@@ -311,7 +342,7 @@ export interface ParsedXEmbedButtonCustomId {
   /** translate / media / quote / remind のときのみ (再取得に使う。quote では引用元の値) */
   screenName: string | null;
   tweetId: string | null;
-  /** remind のときのみ (元メッセージリンクの生成に使う) */
+  /** remind / save のときのみ (元メッセージの参照に使う) */
   sourceMessageId: string | null;
 }
 
@@ -326,6 +357,14 @@ export function parseXEmbedButtonCustomId(customId: string): ParsedXEmbedButtonC
       tweetId: null,
       sourceMessageId: null,
     };
+  }
+  if (customId.startsWith(SAVE_BUTTON_CUSTOM_ID_PREFIX)) {
+    const parts = customId.slice(SAVE_BUTTON_CUSTOM_ID_PREFIX.length).split(':');
+    if (parts.length !== 2) return null;
+    const [originalAuthorId, sourceMessageId] = parts as [string, string];
+    if (!/^\d{1,20}$/.test(originalAuthorId)) return null;
+    if (!/^\d{1,20}$/.test(sourceMessageId)) return null;
+    return { action: 'save', originalAuthorId, screenName: null, tweetId: null, sourceMessageId };
   }
   if (customId.startsWith(REMIND_BUTTON_CUSTOM_ID_PREFIX)) {
     const parts = customId.slice(REMIND_BUTTON_CUSTOM_ID_PREFIX.length).split(':');

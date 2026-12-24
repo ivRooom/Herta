@@ -22,7 +22,8 @@ function resolveCorsOrigins(): string[] {
 }
 
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create(AppModule);
+  // rawBody: Admin Moderation API の HMAC 署名検証で送信 JSON そのものが必要
+  const app = await NestFactory.create(AppModule, { rawBody: true });
   const isProduction = process.env.NODE_ENV === 'production';
 
   // Graceful shutdown時にNestのlifecycle hookを実行する。
