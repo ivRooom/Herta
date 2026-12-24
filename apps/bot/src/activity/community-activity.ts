@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@herta/db';
+import { splitByJstDay } from '@herta/shared/jst-day-chunks';
 import { isExcludedGameActivityId, isExcludedGameActivityName } from './activity-rules.js';
 
 /**
@@ -236,20 +237,13 @@ export async function startVoiceSession(
   });
 }
 
+/**
+ * JST 日境界での按分。実体は @herta/shared の splitByJstDay (外部ゲーム
+ * セッション (apps/api) と按分定義を共有するため切り出したもので、
+ * 按分の挙動は従来のこの関数の実装と同一)。
+ */
 function voiceChunks(start: Date, end: Date): Array<{ date: Date; seconds: number }> {
-  const chunks: Array<{ date: Date; seconds: number }> = [];
-  let cursor = start;
-  while (cursor < end) {
-    const local = new Date(cursor.getTime() + 9 * 60 * 60 * 1000);
-    const nextMidnightUtc =
-      Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate() + 1) -
-      9 * 60 * 60 * 1000;
-    const chunkEnd = new Date(Math.min(end.getTime(), nextMidnightUtc));
-    const seconds = Math.max(0, Math.floor((chunkEnd.getTime() - cursor.getTime()) / 1000));
-    if (seconds > 0) chunks.push({ date: jstDate(cursor), seconds });
-    cursor = chunkEnd;
-  }
-  return chunks;
+  return splitByJstDay(start, end);
 }
 
 export async function finishVoiceSession(
