@@ -76,6 +76,55 @@ describe('Moderation detection history', () => {
     ]);
   });
 
+  it('url_maliciousはURL全文を含めずメタデータだけを記録する', async () => {
+    const execute = vi.fn().mockResolvedValue(1);
+    const prisma = {
+      $executeRawUnsafe: execute,
+    } as unknown as ModerationPrismaClient;
+    const input = {
+      ...baseInput,
+      finding: { kind: 'url_malicious' as const, messageLength: 42, observedCount: 1 },
+    };
+
+    await expect(recordModerationDetection(prisma, input)).resolves.toBe(true);
+
+    const [, ...values] = execute.mock.calls[0] as [string, ...unknown[]];
+    expect(createModerationDetectionIdempotencyKey(input)).toBe('100:200:url_malicious:none');
+    expect(values).toEqual([
+      '100',
+      '200',
+      '300',
+      '400',
+      'url_malicious',
+      42,
+      1,
+      null,
+      null,
+      '100:200:url_malicious:none',
+      baseInput.occurredAt,
+    ]);
+    expect(JSON.stringify(values)).not.toContain('http');
+  });
+
+  it('spam_image findingも本文なしの最小メタデータで記録できる', async () => {
+    const execute = vi.fn().mockResolvedValue(1);
+    const prisma = {
+      $executeRawUnsafe: execute,
+    } as unknown as ModerationPrismaClient;
+
+    await expect(
+      recordModerationDetection(prisma, {
+        ...baseInput,
+        finding: { kind: 'spam_image', messageLength: 0, observedCount: 3, threshold: 10 },
+      }),
+    ).resolves.toBe(true);
+
+    const [sql, ...values] = execute.mock.calls[0] as [string, ...unknown[]];
+    expect(sql).not.toMatch(/content|hash|url/i);
+    expect(values).toContain('spam_image');
+    expect(values).toContain('100:200:spam_image:none');
+  });
+
   it('同一イベントが既存の場合はfalseを返す', async () => {
     const prisma = {
       $executeRawUnsafe: vi.fn().mockResolvedValue(0),

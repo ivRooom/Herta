@@ -19,6 +19,7 @@ export interface ModerationConfig {
   autoRegexPatterns: string[];
   autoInviteFilterEnabled: boolean;
   autoInviteAllowlist: string[];
+  autoSafeBrowsingEnabled: boolean;
   autoMentionLimit: number;
   autoBurstMessageLimit: number;
   autoBurstWindowSeconds: number;
@@ -29,6 +30,9 @@ export interface ModerationConfig {
   autoDuplicateMinimumLength: number;
   autoCaseOnConfirmedEnabled: boolean;
   autoCaseOnConfirmedRules: string[];
+  autoSpamImageEnabled: boolean;
+  autoSpamImageHashThreshold: number;
+  autoSpamImageMaxBytes: number;
   autoMaxMessageLength: number;
   autoExemptChannelIds: string[];
   autoExemptRoleIds: string[];
@@ -49,6 +53,7 @@ export const DEFAULT_MODERATION_CONFIG: ModerationConfig = {
   autoRegexPatterns: [],
   autoInviteFilterEnabled: false,
   autoInviteAllowlist: [],
+  autoSafeBrowsingEnabled: false,
   autoMentionLimit: 0,
   autoBurstMessageLimit: 0,
   autoBurstWindowSeconds: 10,
@@ -59,6 +64,9 @@ export const DEFAULT_MODERATION_CONFIG: ModerationConfig = {
   autoDuplicateMinimumLength: 1,
   autoCaseOnConfirmedEnabled: false,
   autoCaseOnConfirmedRules: [],
+  autoSpamImageEnabled: false,
+  autoSpamImageHashThreshold: 10,
+  autoSpamImageMaxBytes: 5 * 1024 * 1024,
   autoMaxMessageLength: 2000,
   autoExemptChannelIds: [],
   autoExemptRoleIds: [],
@@ -73,6 +81,9 @@ export const MAX_AUTOMATIC_REGEX_PATTERNS = 20;
 export const MAX_AUTOMATIC_PATTERN_LENGTH = 120;
 export const MAX_AUTOMATIC_MESSAGE_LENGTH = 4000;
 export const MAX_AUTOMATIC_DUPLICATE_MINIMUM_LENGTH = 200;
+export const MAX_SPAM_IMAGE_HASH_THRESHOLD = 64;
+export const MIN_SPAM_IMAGE_MAX_BYTES = 1024;
+export const MAX_SPAM_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
 
 export class ModerationValidationError extends Error {
   constructor(message: string) {
@@ -116,6 +127,10 @@ export function normalizeModerationConfig(value: unknown): ModerationConfig {
       DEFAULT_MODERATION_CONFIG.autoInviteFilterEnabled,
     ),
     autoInviteAllowlist: normalizeInviteCodes(config.autoInviteAllowlist),
+    autoSafeBrowsingEnabled: booleanValue(
+      config.autoSafeBrowsingEnabled,
+      DEFAULT_MODERATION_CONFIG.autoSafeBrowsingEnabled,
+    ),
     autoMentionLimit: clampInteger(
       config.autoMentionLimit,
       DEFAULT_MODERATION_CONFIG.autoMentionLimit,
@@ -159,6 +174,22 @@ export function normalizeModerationConfig(value: unknown): ModerationConfig {
       DEFAULT_MODERATION_CONFIG.autoCaseOnConfirmedEnabled,
     ),
     autoCaseOnConfirmedRules: normalizeAutomaticCaseRules(config.autoCaseOnConfirmedRules),
+    autoSpamImageEnabled: booleanValue(
+      config.autoSpamImageEnabled,
+      DEFAULT_MODERATION_CONFIG.autoSpamImageEnabled,
+    ),
+    autoSpamImageHashThreshold: clampInteger(
+      config.autoSpamImageHashThreshold,
+      DEFAULT_MODERATION_CONFIG.autoSpamImageHashThreshold,
+      0,
+      MAX_SPAM_IMAGE_HASH_THRESHOLD,
+    ),
+    autoSpamImageMaxBytes: clampInteger(
+      config.autoSpamImageMaxBytes,
+      DEFAULT_MODERATION_CONFIG.autoSpamImageMaxBytes,
+      MIN_SPAM_IMAGE_MAX_BYTES,
+      MAX_SPAM_IMAGE_MAX_BYTES,
+    ),
     autoMaxMessageLength: clampInteger(
       config.autoMaxMessageLength,
       DEFAULT_MODERATION_CONFIG.autoMaxMessageLength,

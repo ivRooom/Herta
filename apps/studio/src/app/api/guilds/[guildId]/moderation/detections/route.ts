@@ -52,9 +52,11 @@ const DETECTION_KINDS: ModerationDetectionKind[] = [
   'word_contains',
   'word_regex',
   'invite_link',
+  'url_malicious',
   'mention_burst',
   'message_burst',
   'duplicate_message',
+  'spam_image',
 ];
 
 function parsePositiveInteger(value: string | null): number | undefined {
