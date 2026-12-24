@@ -122,7 +122,7 @@ class FakePrisma implements ModerationAdminPrismaClient {
       ] as T;
     }
     if (query.includes('moderation_violation_score_events')) {
-      if (query.includes('COUNT(*)')) {
+      if (query.includes('COUNT(*) AS count')) {
         return [{ count: 1n }] as T;
       }
       return [
