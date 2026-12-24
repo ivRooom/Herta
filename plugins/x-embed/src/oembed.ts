@@ -8,6 +8,13 @@ import { extractCandidateUrls } from './extract.js';
  */
 export type OEmbedProviderId = 'youtube' | 'spotify' | 'tiktok';
 
+/**
+ * YouTube の URL 形式。`shorts` / `live` は Discord のネイティブ埋め込みに
+ * プレイヤーが付かない (カード止まりになる) ため、展開時に watch 形式の
+ * URL を併記して再生できるようにする。YouTube 以外では null
+ */
+export type YouTubeUrlForm = 'watch' | 'youtu-be' | 'shorts' | 'live';
+
 /** メッセージ本文から抽出した oEmbed 対象リンク */
 export interface OEmbedRef {
   provider: OEmbedProviderId;
@@ -18,6 +25,8 @@ export interface OEmbedRef {
   /** oEmbed が著者を返さない場合に URL から補える著者名 (TikTok の @ID) */
   authorNameHint: string | null;
   authorUrlHint: string | null;
+  /** YouTube の URL 形式 (YouTube 以外は null) */
+  youtubeUrlForm: YouTubeUrlForm | null;
 }
 
 /** oEmbed 応答を正規化した共通表現。DBには保存しない。 */
@@ -102,22 +111,30 @@ export function parseOEmbedUrl(rawUrl: string): OEmbedRef | null {
 
 function parseYouTubeUrl(parsed: URL, host: string, originalUrl: string): OEmbedRef | null {
   let videoId: string | null = null;
+  let urlForm: YouTubeUrlForm | null = null;
   if (host === 'youtu.be') {
     videoId = parsed.pathname.split('/')[1] ?? null;
+    urlForm = 'youtu-be';
   } else if (YOUTUBE_HOSTS.has(host)) {
     if (parsed.pathname === '/watch') {
       videoId = parsed.searchParams.get('v');
-    } else if (parsed.pathname.startsWith('/shorts/') || parsed.pathname.startsWith('/live/')) {
+      urlForm = 'watch';
+    } else if (parsed.pathname.startsWith('/shorts/')) {
       videoId = parsed.pathname.split('/')[2] ?? null;
+      urlForm = 'shorts';
+    } else if (parsed.pathname.startsWith('/live/')) {
+      videoId = parsed.pathname.split('/')[2] ?? null;
+      urlForm = 'live';
     }
   }
-  if (!videoId || !YOUTUBE_ID_PATTERN.test(videoId)) return null;
+  if (!videoId || !YOUTUBE_ID_PATTERN.test(videoId) || !urlForm) return null;
   return {
     provider: 'youtube',
     url: originalUrl,
     canonicalUrl: `https://www.youtube.com/watch?v=${videoId}`,
     authorNameHint: null,
     authorUrlHint: null,
+    youtubeUrlForm: urlForm,
   };
 }
 
@@ -134,6 +151,7 @@ function parseSpotifyUrl(parsed: URL, host: string, originalUrl: string): OEmbed
     canonicalUrl: `https://open.spotify.com/${type}/${id}`,
     authorNameHint: null,
     authorUrlHint: null,
+    youtubeUrlForm: null,
   };
 }
 
@@ -160,6 +178,7 @@ function parseTikTokUrl(parsed: URL, host: string, originalUrl: string): OEmbedR
     // 著者だけは URL から補えるため、展開には著者名とプロフィールURLを使う
     authorNameHint: `@${user}`,
     authorUrlHint: `https://www.tiktok.com/@${user}`,
+    youtubeUrlForm: null,
   };
 }
 
@@ -238,6 +257,19 @@ export function normalizeOEmbed(payload: unknown, ref: OEmbedRef): OEmbedData | 
   };
   if (!data.title && !data.authorName && !data.thumbnailUrl) return null;
   return data;
+}
+
+/**
+ * 展開メッセージ本文に併記する動画再生リンク行。対象が無ければ null。
+ * YouTube の /shorts/ / /live/ は元 URL のネイティブ埋め込みにプレイヤーが
+ * 付かないため、watch 形式の URL を Herta の返信に併記し、Discord に
+ * unfurl させてプレイヤー付きで表示させる (X の fixupx 併記と同じ方式)。
+ * watch / youtu.be は元投稿のネイティブ埋め込み自体が再生できるため併記しない。
+ */
+export function buildPlaybackCompanionContent(ref: OEmbedRef): string | null {
+  if (ref.provider !== 'youtube') return null;
+  if (ref.youtubeUrlForm !== 'shorts' && ref.youtubeUrlForm !== 'live') return null;
+  return `🎬 ${ref.canonicalUrl}`;
 }
 
 /** oEmbed の展開 Embed を組み立てる (タイトル・著者・サムネイルはあるものだけ表示)。 */

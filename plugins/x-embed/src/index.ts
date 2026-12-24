@@ -21,21 +21,33 @@ export {
   MAX_EMBEDS_PER_MESSAGE,
   MIN_EMBEDS_PER_MESSAGE,
   isChannelAllowed,
+  isNativeEmbedPreserved,
   normalizeXEmbedConfig,
 } from './config.js';
-export type { XEmbedConfig, XEmbedProvidersConfig } from './config.js';
+export type {
+  XEmbedConfig,
+  XEmbedPreserveNativeEmbedsConfig,
+  XEmbedProvidersConfig,
+} from './config.js';
 export { extractCandidateUrls, extractTweetRefs, parseTweetUrl } from './extract.js';
 export type { TweetRef } from './extract.js';
 export {
   OEMBED_PROVIDER_COLORS,
   OEMBED_TIMEOUT_MS,
   buildOEmbedEmbed,
+  buildPlaybackCompanionContent,
   extractOEmbedRefs,
   fetchOEmbed,
   normalizeOEmbed,
   parseOEmbedUrl,
 } from './oembed.js';
-export type { FetchOEmbedOptions, OEmbedData, OEmbedProviderId, OEmbedRef } from './oembed.js';
+export type {
+  FetchOEmbedOptions,
+  OEmbedData,
+  OEmbedProviderId,
+  OEmbedRef,
+  YouTubeUrlForm,
+} from './oembed.js';
 export {
   API_PROVIDER_COLORS,
   API_TIMEOUT_MS,

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_X_EMBED_CONFIG, isChannelAllowed, normalizeXEmbedConfig } from './config.js';
+import {
+  DEFAULT_X_EMBED_CONFIG,
+  isChannelAllowed,
+  isNativeEmbedPreserved,
+  normalizeXEmbedConfig,
+} from './config.js';
 
 describe('X Embed config', () => {
   it('空設定へ安全な既定値を適用する', () => {
@@ -62,6 +67,39 @@ describe('X Embed config', () => {
     expect(normalizeXEmbedConfig({ providers: { booth: 'yes' } }).providers.booth).toBe(true);
     expect(normalizeXEmbedConfig({ providers: { pixiv: false } }).providers.pixiv).toBe(false);
     expect(normalizeXEmbedConfig({ providers: { pixiv: 'yes' } }).providers.pixiv).toBe(true);
+  });
+
+  it('preserveNativeEmbeds は youtube 既定 ON / tiktok 既定 OFF で、欠けたキーは既定値で補う', () => {
+    expect(DEFAULT_X_EMBED_CONFIG.preserveNativeEmbeds).toEqual({ youtube: true, tiktok: false });
+    expect(normalizeXEmbedConfig({}).preserveNativeEmbeds).toEqual({
+      youtube: true,
+      tiktok: false,
+    });
+    expect(normalizeXEmbedConfig({ preserveNativeEmbeds: 'invalid' }).preserveNativeEmbeds).toEqual(
+      { youtube: true, tiktok: false },
+    );
+    expect(
+      normalizeXEmbedConfig({ preserveNativeEmbeds: { youtube: false } }).preserveNativeEmbeds,
+    ).toEqual({ youtube: false, tiktok: false });
+    expect(
+      normalizeXEmbedConfig({ preserveNativeEmbeds: { tiktok: true } }).preserveNativeEmbeds,
+    ).toEqual({ youtube: true, tiktok: true });
+    expect(
+      normalizeXEmbedConfig({ preserveNativeEmbeds: { youtube: 'yes' } }).preserveNativeEmbeds
+        .youtube,
+    ).toBe(true);
+  });
+
+  it('isNativeEmbedPreserved は設定どおりに判定し、Spotify は常に対象外', () => {
+    const defaults = normalizeXEmbedConfig({});
+    expect(isNativeEmbedPreserved(defaults, 'youtube')).toBe(true);
+    expect(isNativeEmbedPreserved(defaults, 'tiktok')).toBe(false);
+    expect(isNativeEmbedPreserved(defaults, 'spotify')).toBe(false);
+    const custom = normalizeXEmbedConfig({
+      preserveNativeEmbeds: { youtube: false, tiktok: true },
+    });
+    expect(isNativeEmbedPreserved(custom, 'youtube')).toBe(false);
+    expect(isNativeEmbedPreserved(custom, 'tiktok')).toBe(true);
   });
 
   it('最大展開数を1〜3へ丸める', () => {

@@ -264,7 +264,7 @@ describe('handleXEmbedMessage', () => {
     expect(options.content).toBeUndefined();
   });
 
-  it('YouTube リンクは oEmbed で展開し、削除ボタンだけが付く', async () => {
+  it('YouTube リンクは oEmbed で展開し、削除ボタンだけが付く (ネイティブ埋め込みは保持する)', async () => {
     const message = createMessage({ content: '見て https://youtu.be/dQw4w9WgXcQ' });
     const oembed: OEmbedData = {
       provider: 'youtube',
@@ -281,7 +281,8 @@ describe('handleXEmbedMessage', () => {
       fetchOEmbed,
     });
     expect(fetchOEmbed).toHaveBeenCalledTimes(1);
-    expect(message.suppressEmbeds).toHaveBeenCalledWith(true);
+    // 既定では YouTube のネイティブ埋め込み (動画プレイヤー) を保持するため抑制しない
+    expect(message.suppressEmbeds).not.toHaveBeenCalled();
     expect(message.reply).toHaveBeenCalledTimes(1);
     const options = message.reply.mock.calls[0]?.[0] as unknown as {
       embeds: Array<{ title?: string; color: number; footer: { text: string } }>;
@@ -295,6 +296,161 @@ describe('handleXEmbedMessage', () => {
     expect(options.components[0]?.components.map((component) => component.custom_id)).toEqual([
       'x-embed:delete:333',
     ]);
+  });
+
+  it('preserveNativeEmbeds.youtube=false なら YouTube 展開でも元投稿を抑制する', async () => {
+    const message = createMessage({ content: '見て https://youtu.be/dQw4w9WgXcQ' });
+    await handleXEmbedMessage(
+      createContext({ preserveNativeEmbeds: { youtube: false } }),
+      message,
+      {
+        fetchTweet: vi.fn(async () => tweet),
+        fetchOEmbed: vi.fn(async (): Promise<OEmbedData> => ({
+          provider: 'youtube',
+          url: 'https://youtu.be/dQw4w9WgXcQ',
+          title: '動画',
+          authorName: null,
+          authorUrl: null,
+          thumbnailUrl: null,
+          providerName: 'YouTube',
+        })),
+      },
+    );
+    expect(message.reply).toHaveBeenCalledTimes(1);
+    expect(message.suppressEmbeds).toHaveBeenCalledWith(true);
+  });
+
+  it('YouTube Shorts は watch 形式URLを併記し、元投稿を抑制しない', async () => {
+    const message = createMessage({
+      content: '見て https://www.youtube.com/shorts/dQw4w9WgXcQ',
+    });
+    await handleXEmbedMessage(createContext(), message, {
+      fetchTweet: vi.fn(async () => tweet),
+      fetchOEmbed: vi.fn(async (): Promise<OEmbedData> => ({
+        provider: 'youtube',
+        url: 'https://www.youtube.com/shorts/dQw4w9WgXcQ',
+        title: 'ショート動画',
+        authorName: null,
+        authorUrl: null,
+        thumbnailUrl: null,
+        providerName: 'YouTube',
+      })),
+    });
+    expect(message.reply).toHaveBeenCalledTimes(1);
+    const options = message.reply.mock.calls[0]?.[0] as unknown as { content?: string };
+    expect(options.content).toBe('🎬 https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+    expect(message.suppressEmbeds).not.toHaveBeenCalled();
+  });
+
+  it('YouTube Live も watch 形式URLを併記する', async () => {
+    const message = createMessage({ content: 'https://www.youtube.com/live/dQw4w9WgXcQ' });
+    await handleXEmbedMessage(createContext(), message, {
+      fetchTweet: vi.fn(async () => tweet),
+      fetchOEmbed: vi.fn(async (): Promise<OEmbedData> => ({
+        provider: 'youtube',
+        url: 'https://www.youtube.com/live/dQw4w9WgXcQ',
+        title: 'ライブ',
+        authorName: null,
+        authorUrl: null,
+        thumbnailUrl: null,
+        providerName: 'YouTube',
+      })),
+    });
+    const options = message.reply.mock.calls[0]?.[0] as unknown as { content?: string };
+    expect(options.content).toBe('🎬 https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+    expect(message.suppressEmbeds).not.toHaveBeenCalled();
+  });
+
+  it('X と YouTube が混在する場合は X の展開成功時に元投稿を抑制する (1回だけ)', async () => {
+    const message = createMessage({
+      content: 'https://x.com/jack/status/20 https://youtu.be/dQw4w9WgXcQ',
+    });
+    await handleXEmbedMessage(createContext(), message, {
+      fetchTweet: vi.fn(async () => tweet),
+      fetchOEmbed: vi.fn(async (): Promise<OEmbedData> => ({
+        provider: 'youtube',
+        url: 'https://youtu.be/dQw4w9WgXcQ',
+        title: '動画',
+        authorName: null,
+        authorUrl: null,
+        thumbnailUrl: null,
+        providerName: 'YouTube',
+      })),
+    });
+    expect(message.reply).toHaveBeenCalledTimes(2);
+    expect(message.suppressEmbeds).toHaveBeenCalledTimes(1);
+    expect(message.suppressEmbeds).toHaveBeenCalledWith(true);
+  });
+
+  it('YouTube と GitHub が混在する場合は GitHub の展開成功時に元投稿を抑制する', async () => {
+    const message = createMessage({
+      content: 'https://youtu.be/dQw4w9WgXcQ https://github.com/ivRooom/Herta',
+    });
+    await handleXEmbedMessage(createContext(), message, {
+      fetchTweet: vi.fn(async () => tweet),
+      fetchOEmbed: vi.fn(async (): Promise<OEmbedData> => ({
+        provider: 'youtube',
+        url: 'https://youtu.be/dQw4w9WgXcQ',
+        title: '動画',
+        authorName: null,
+        authorUrl: null,
+        thumbnailUrl: null,
+        providerName: 'YouTube',
+      })),
+      fetchApiData: vi.fn(async (): Promise<LinkEmbedData> => ({
+        provider: 'github',
+        url: 'https://github.com/ivRooom/Herta',
+        title: 'ivRooom/Herta',
+        description: null,
+        authorName: null,
+        authorUrl: null,
+        authorIconUrl: null,
+        thumbnailUrl: null,
+        fields: [],
+        providerName: 'GitHub',
+        timestamp: null,
+      })),
+    });
+    expect(message.reply).toHaveBeenCalledTimes(2);
+    // YouTube の返信時点では抑制されず、GitHub の返信後に初めて抑制される
+    expect(message.reply.mock.invocationCallOrder[1]).toBeLessThan(
+      message.suppressEmbeds.mock.invocationCallOrder[0] ?? Number.MAX_SAFE_INTEGER,
+    );
+    expect(message.suppressEmbeds).toHaveBeenCalledTimes(1);
+  });
+
+  it('TikTok は既定で元投稿を抑制し、preserveNativeEmbeds.tiktok=true で保持する', async () => {
+    const tiktokData: OEmbedData = {
+      provider: 'tiktok',
+      url: 'https://www.tiktok.com/@scout2015/video/6718335390845095173',
+      title: null,
+      authorName: '@scout2015',
+      authorUrl: 'https://www.tiktok.com/@scout2015',
+      thumbnailUrl: null,
+      providerName: 'TikTok',
+    };
+    const suppressedMessage = createMessage({
+      content: 'https://www.tiktok.com/@scout2015/video/6718335390845095173',
+    });
+    await handleXEmbedMessage(createContext(), suppressedMessage, {
+      fetchTweet: vi.fn(async () => tweet),
+      fetchOEmbed: vi.fn(async () => tiktokData),
+    });
+    expect(suppressedMessage.suppressEmbeds).toHaveBeenCalledWith(true);
+
+    const preservedMessage = createMessage({
+      content: 'https://www.tiktok.com/@scout2015/video/6718335390845095173',
+    });
+    await handleXEmbedMessage(
+      createContext({ preserveNativeEmbeds: { tiktok: true } }),
+      preservedMessage,
+      {
+        fetchTweet: vi.fn(async () => tweet),
+        fetchOEmbed: vi.fn(async () => tiktokData),
+      },
+    );
+    expect(preservedMessage.reply).toHaveBeenCalledTimes(1);
+    expect(preservedMessage.suppressEmbeds).not.toHaveBeenCalled();
   });
 
   it('providers で無効化したサービスは展開しない', async () => {
