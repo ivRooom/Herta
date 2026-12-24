@@ -1,6 +1,6 @@
 # @herta/plugin-senryu-detection
 
-川柳／俳句／短歌 検出プラグインの検出コア (Epic #1214、S1 = #1215)。
+川柳／俳句／短歌 検出プラグイン (Epic #1214、S1 = #1215、S2 = #1216)。
 
 Discord 非依存の純粋モジュールとして、メッセージ本文全体が五七五 (17 音) に
 ぴったり一致するかだけを判定する。部分抜き出し・末尾切り捨てはしない。
@@ -8,12 +8,17 @@ Discord 非依存の純粋モジュールとして、メッセージ本文全体
 
 ## スライスの範囲
 
-- S1 (本パッケージ): 検出コア (`src/detect.ts`)、モーラ数え (`src/mora.ts`)、
+- S1: 検出コア (`src/detect.ts`)、モーラ数え (`src/mora.ts`)、
   読み取得層 (`src/tokenizer.ts`) とテストコーパス。
+- S2: Discord プラグイン統合 (`src/plugin.ts` / `src/manifest.ts` /
+  `src/config.ts`)。catalog・Bot Registry・Studio への登録込み。
+  表示は Issue #1216 の受け入れ形として「川柳っぽいのを検出しました！」の
+  固定文案＋区切り表示とし、俳句/川柳の推定振り分けは S3 で接続する。
+  `detectTanka` の設定は用意するが実効化は S3 (S2 では五七五のみ検出)。
 - 31 音形 (短歌) は Issue #1215 の受け入れ範囲では S3 で有効化する扱いのため、
   既定パターンには含めない。コアは `TANKA_PATTERN` を引数で有効化できる構造にし、
   S3 はそれを有効化するだけで拡張できる (テストで検証済み)。
-- manifest / config / Discord 統合は S2、季語リストと推定表示は S3。
+- 季語リストと推定表示は S3。
   S1 では季語判定の差し込み口 (`SeasonWordDetector`) のみ用意する。
 
 ## 形態素解析の選定 (kuromoji)

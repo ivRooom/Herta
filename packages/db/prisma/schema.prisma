@@ -40,6 +40,10 @@ model Guild {
   guildPlugins            GuildPlugin[]
   rules                   Rule[]
   moderationDetections    ModerationDetectionEvent[]
+  moderationSpamImageHashes ModerationSpamImageHash[]
+  moderationViolationScores ModerationViolationScoreEvent[]
+  moderationViolationThresholdActions ModerationViolationThresholdAction[]
+
   vcRecapSessions         VcRecapSession[]
   valorantRoster          ValorantRoster?
   valorantPickSessions    ValorantPickSession[]
@@ -575,6 +579,33 @@ model CommunityGameSession {
   @@map("community_game_sessions")
 }
 
+// iOSショートカット等の外部経路から申告されたゲームセッション (#1245)。
+// Discord presence 由来の community_game_sessions とは独立に持ち、Bot再起動時の
+// resetGameSessions で消えないようにする。終了した行も出所の監査証跡として残す。
+// 終了時は community_game_activity_daily (applicationId は番兵 '') と
+// community_game_activity_hourly_daily へ加算する。
+// 「進行中 (endedAt が null) は同一 (guild_id, user_id, activity_name) で1行だけ」
+// という制約は Prisma schema では表現できないため、migration 側の部分ユニーク
+// インデックスで担保する (@@unique には含めない)。
+// startEventId / endEventId は中継イベントの冪等キーで、重複イベントの再処理を防ぐ。
+model CommunityExternalGameSession {
+  id           String    @id @default(uuid()) @db.Uuid
+  guildId      String    @map("guild_id")
+  userId       String    @map("user_id")
+  activityName String    @map("activity_name") @db.VarChar(128)
+  source       String    @default("ios_shortcut") @db.VarChar(32)
+  startedAt    DateTime  @map("started_at") @db.Timestamptz(3)
+  endedAt      DateTime? @map("ended_at") @db.Timestamptz(3)
+  endReason    String?   @map("end_reason") @db.VarChar(32)
+  startEventId String    @unique @map("start_event_id") @db.Uuid
+  endEventId   String?   @unique @map("end_event_id") @db.Uuid
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([guildId, userId, endedAt])
+  @@map("community_external_game_sessions")
+}
+
 // CommunityActivityChannelDailyと同じ設計(実際にplayされたゲームだけ行を持つ、
 // sparse)。community_activity_dailyとは独立したテーブルとし、既存クエリへの
 // 影響をゼロにする。
@@ -949,6 +980,59 @@ model ModerationBlacklistEntry {
   @@index([guildId, active, createdAt(sort: Desc)])
   @@index([userId])
   @@map("moderation_blacklist_entries")
+}
+
+model ModerationSpamImageHash {
+  id            String   @id @default(uuid())
+  guildId       String   @map("guild_id")
+  hashAlgorithm String   @default("dhash64") @map("hash_algorithm")
+  hashValue     String   @map("hash_value")
+  source        String   @default("discord")
+  createdBy     String   @map("created_by")
+  note          String?
+  active        Boolean  @default(true)
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  guild         Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@unique([guildId, hashAlgorithm, hashValue])
+  @@index([guildId, active, createdAt(sort: Desc)])
+  @@map("moderation_spam_image_hashes")
+}
+
+model ModerationViolationScoreEvent {
+  id             String   @id @default(uuid())
+  guildId        String   @map("guild_id")
+  userId         String   @map("user_id")
+  detectionId    String?  @map("detection_id") @db.Uuid
+  detectionKind  String   @map("detection_kind")
+  points         Int
+  idempotencyKey String   @unique @map("idempotency_key")
+  occurredAt     DateTime @map("occurred_at") @db.Timestamptz(3)
+  expiresAt      DateTime @map("expires_at") @db.Timestamptz(3)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  guild          Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@index([guildId, userId, expiresAt])
+  @@index([guildId, userId, occurredAt(sort: Desc)])
+  @@map("moderation_violation_score_events")
+}
+
+model ModerationViolationThresholdAction {
+  id              String   @id @default(uuid())
+  guildId         String   @map("guild_id")
+  userId          String   @map("user_id")
+  thresholdPoints Int      @map("threshold_points")
+  action          String
+  scoreEventId    String   @map("score_event_id") @db.Uuid
+  scoreAfter      Int      @map("score_after")
+  idempotencyKey  String   @unique @map("idempotency_key")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  guild           Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@index([guildId, userId, createdAt(sort: Desc)])
+  @@map("moderation_violation_threshold_actions")
+
 }
 
 // ============================================================

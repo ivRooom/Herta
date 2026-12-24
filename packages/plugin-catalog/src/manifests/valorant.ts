@@ -252,6 +252,15 @@ export const valorantManifest: PluginManifest = {
           help: '通常の縛り合流とは独立した有効化スイッチです。有効化しても、ivrm-web側のBot APIと環境変数 HERTA_TROLL_BOT_SECRET が未設定の間は人狼を開始できません (開始は fail-closed で保留されます)。',
         },
       },
+      storeNotificationThreadId: {
+        type: 'string',
+        title: 'ストア通知の投稿先スレッドID',
+        default: '',
+        'x-herta-ui': {
+          section: 'ストア通知',
+          help: '毎朝のストア通知（メンバーが /valorant notify またはポータルで設定）を投稿するスレッドのID。空欄の間は投稿しません。モードAでは本人のストアがスレッド参加者全員に見えるため、通知専用のスレッドを指定してください。ivrm-web側のBot APIと環境変数 HERTA_TROLL_BOT_SECRET が未設定の間は投稿できません。',
+        },
+      },
     },
     required: ['enabled'],
   },
@@ -418,6 +427,10 @@ export const valorantManifest: PluginManifest = {
               ],
             },
           ],
+        },
+        {
+          name: 'notify',
+          description: '毎朝のストア通知の設定を確認・変更します',
         },
       ],
     },

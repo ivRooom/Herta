@@ -104,9 +104,11 @@ const DETECTION_KINDS: AutomaticModerationFindingKind[] = [
   'word_contains',
   'word_regex',
   'invite_link',
+  'url_malicious',
   'mention_burst',
   'message_burst',
   'duplicate_message',
+  'spam_image',
 ];
 const REVIEW_STATUSES: ModerationDetectionReviewStatus[] = [
   'unreviewed',
