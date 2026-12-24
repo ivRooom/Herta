@@ -58,6 +58,12 @@ services:
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:?INTERNAL_JWT_SECRET is required}
       # 外部ゲームセッション中継 (S1 #1245)。未設定なら guard が全拒否 (503) する fail-closed。
       HERTA_EXTERNAL_GAME_SESSIONS_SECRET: ${HERTA_EXTERNAL_GAME_SESSIONS_SECRET:-}
+      # ウェルカム設定 Admin 連携 (S4 #1250)。未設定なら guard が全拒否 (503) する fail-closed。
+      HERTA_WELCOME_ADMIN_SECRET: ${HERTA_WELCOME_ADMIN_SECRET:-}
+      # Bot 内部 API (Admin 連携の channels / test-send 用)。未設定なら Bot が
+      # 必要なエンドポイントだけが 503 になる fail-closed (config 取得・更新は DB のみで動作)。
+      BOT_HEALTH_URL: ${BOT_HEALTH_URL:-http://bot:3000/healthz}
+      BOT_INTERNAL_API_SECRET: ${BOT_INTERNAL_API_SECRET:-}
     depends_on:
       redis:
         condition: service_healthy
