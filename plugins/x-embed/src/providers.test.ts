@@ -10,6 +10,8 @@ import {
   normalizeGitHubPull,
   normalizeGitHubRepo,
   normalizeNicovideoThumb,
+  normalizePixivIllust,
+  normalizePixivOpenGraph,
   normalizeSteamApp,
   parseApiUrl,
   parseOpenGraphTags,
@@ -28,6 +30,7 @@ const ALL_PROVIDERS: XEmbedProvidersConfig = {
   steam: true,
   nicovideo: true,
   booth: true,
+  pixiv: true,
 };
 
 beforeEach(() => {
@@ -175,6 +178,41 @@ describe('parseApiUrl / Booth', () => {
   });
 });
 
+describe('parseApiUrl / Pixiv', () => {
+  it('作品URLを検出する (www 有無・言語パス・クエリ付き含む)', () => {
+    expect(parseApiUrl('https://www.pixiv.net/artworks/153498190')).toMatchObject({
+      provider: 'pixiv',
+      illustId: 153498190,
+      canonicalUrl: 'https://www.pixiv.net/artworks/153498190',
+    });
+    expect(parseApiUrl('https://pixiv.net/artworks/153498190')).toMatchObject({
+      provider: 'pixiv',
+      illustId: 153498190,
+      url: 'https://pixiv.net/artworks/153498190',
+      canonicalUrl: 'https://www.pixiv.net/artworks/153498190',
+    });
+    expect(parseApiUrl('https://www.pixiv.net/en/artworks/153498190')).toMatchObject({
+      provider: 'pixiv',
+      illustId: 153498190,
+      canonicalUrl: 'https://www.pixiv.net/artworks/153498190',
+    });
+    expect(parseApiUrl('https://www.pixiv.net/artworks/153498190?utm_source=x')).toMatchObject({
+      illustId: 153498190,
+    });
+  });
+
+  it('作品ページ以外のURLは対象外', () => {
+    expect(parseApiUrl('https://www.pixiv.net/users/743604')).toBeNull();
+    expect(parseApiUrl('https://www.pixiv.net/artworks/abc')).toBeNull();
+    expect(parseApiUrl('https://www.pixiv.net/artworks/')).toBeNull();
+    expect(
+      parseApiUrl('https://www.pixiv.net/tags/%E5%B9%BC%E5%85%90%E5%8C%96/artworks'),
+    ).toBeNull();
+    expect(parseApiUrl('https://www.pixiv.net/artworks/153498190/extra')).toBeNull();
+    expect(parseApiUrl('https://pixiv.example.com/artworks/153498190')).toBeNull();
+  });
+});
+
 describe('extractApiRefs', () => {
   it('無効化されたプロバイダは抽出しない', () => {
     const content =
@@ -193,6 +231,13 @@ describe('extractApiRefs', () => {
     const content = 'https://booth.pm/ja/items/7668331 と https://example.booth.pm/items/7668331';
     expect(extractApiRefs(content, ALL_PROVIDERS)).toHaveLength(1);
     expect(extractApiRefs(content, { ...ALL_PROVIDERS, booth: false })).toEqual([]);
+  });
+
+  it('Pixiv は providers.pixiv=false で抽出せず、www 有無・言語パス違いは重複排除する', () => {
+    const content =
+      'https://www.pixiv.net/artworks/153498190 と https://pixiv.net/en/artworks/153498190';
+    expect(extractApiRefs(content, ALL_PROVIDERS)).toHaveLength(1);
+    expect(extractApiRefs(content, { ...ALL_PROVIDERS, pixiv: false })).toEqual([]);
   });
 
   it('GitHub は大文字小文字の表記揺れも同一コンテンツとして重複排除する', () => {
@@ -523,6 +568,106 @@ describe('parseOpenGraphTags / normalizeBoothOpenGraph', () => {
   });
 });
 
+const pixivRef: ApiRef = {
+  provider: 'pixiv',
+  url: 'https://www.pixiv.net/artworks/153498190',
+  canonicalUrl: 'https://www.pixiv.net/artworks/153498190',
+  illustId: 153498190,
+};
+
+// 2026-12-24 に本番 egress から取得した実応答の形 (抜粋)
+const PIXIV_ILLUST_JSON = {
+  error: false,
+  message: '',
+  body: {
+    illustId: '153498190',
+    illustTitle: '散歩が日課',
+    illustComment: '歩いて<b>話してる</b>だけ',
+    description: '歩いて話してるだけ',
+    illustType: 0,
+    createDate: '2026-12-20T20:18:00+00:00',
+    xRestrict: 0,
+    userId: '743604',
+    userName: '幸永',
+    pageCount: 2,
+    bookmarkCount: 3520,
+    likeCount: 3214,
+    viewCount: 60576,
+    tags: {
+      tags: [{ tag: '幼児化' }, { tag: 'カーマ(Fate)' }, { tag: 'Fate/GrandOrder' }],
+    },
+    urls: {
+      thumb: 'https://i.pximg.net/c/250x250_80_a2/img-master/img/example_p0_square1200.jpg',
+      regular: 'https://i.pximg.net/img-master/img/example_p0_master1200.jpg',
+    },
+  },
+};
+
+describe('normalizePixivIllust', () => {
+  it('ajax 応答を Embed 用に正規化する (サムネイルは埋め込み用画像を使う)', () => {
+    const data = normalizePixivIllust(PIXIV_ILLUST_JSON, pixivRef);
+    expect(data).toMatchObject({
+      provider: 'pixiv',
+      title: '散歩が日課',
+      description: '歩いて 話してる だけ',
+      authorName: '幸永',
+      authorUrl: 'https://www.pixiv.net/users/743604',
+      authorIconUrl: null,
+      thumbnailUrl: 'https://embed.pixiv.net/artwork.php?illust_id=153498190',
+      providerName: 'pixiv',
+      timestamp: '2026-12-20T20:18:00+00:00',
+    });
+    expect(data?.fields).toEqual([
+      { name: '♥ ブックマーク', value: '3,520', inline: true },
+      { name: '👁 閲覧数', value: '60,576', inline: true },
+      { name: 'ページ数', value: '2ページ', inline: true },
+      { name: 'タグ', value: '幼児化 / カーマ(Fate) / Fate/GrandOrder', inline: false },
+    ]);
+  });
+
+  it('単一ページ作品ではページ数フィールドを付けない', () => {
+    const data = normalizePixivIllust(
+      { ...PIXIV_ILLUST_JSON, body: { ...PIXIV_ILLUST_JSON.body, pageCount: 1 } },
+      pixivRef,
+    );
+    expect(data?.fields.map((field) => field.name)).toEqual(['♥ ブックマーク', '👁 閲覧数', 'タグ']);
+  });
+
+  it('エラー応答・タイトル欠落・形式違いは null', () => {
+    expect(normalizePixivIllust({ error: true, message: '', body: {} }, pixivRef)).toBeNull();
+    expect(normalizePixivIllust({ error: false, body: { userName: '誰か' } }, pixivRef)).toBeNull();
+    expect(normalizePixivIllust(null, pixivRef)).toBeNull();
+    expect(normalizePixivIllust('invalid', pixivRef)).toBeNull();
+  });
+});
+
+const PIXIV_OGP_HTML = `<html><head>
+<meta charset="utf-8">
+<meta property="og:type" content="article">
+<meta property="og:title" content="#幼児化 散歩が日課 - 幸永のイラスト - pixiv">
+<meta property="og:description" content="歩いて話してるだけ">
+<meta property="og:image" content="https://embed.pixiv.net/artwork.php?illust_id=153498190&amp;mdate=1797797897">
+</head><body></body></html>`;
+
+describe('normalizePixivOpenGraph', () => {
+  it('OGP から最小限の表示を作る (末尾の " - pixiv" を取り除く)', () => {
+    const data = normalizePixivOpenGraph(PIXIV_OGP_HTML, pixivRef);
+    expect(data).toMatchObject({
+      provider: 'pixiv',
+      title: '#幼児化 散歩が日課 - 幸永のイラスト',
+      description: '歩いて話してるだけ',
+      thumbnailUrl: 'https://embed.pixiv.net/artwork.php?illust_id=153498190&mdate=1797797897',
+      providerName: 'pixiv',
+    });
+    expect(data?.fields).toEqual([]);
+    expect(data?.authorName).toBeNull();
+  });
+
+  it('タイトルも画像も無い HTML は null', () => {
+    expect(normalizePixivOpenGraph('<html><head></head></html>', pixivRef)).toBeNull();
+  });
+});
+
 function jsonFetch(payload: unknown, ok = true): ApiFetchLike {
   return vi.fn(async () => ({
     ok,
@@ -668,6 +813,60 @@ describe('fetchApiData', () => {
   it('Booth は JSON も OGP も失敗したら null (fail-soft)', async () => {
     const fetchFn = jsonFetch({}, false);
     await expect(fetchApiData(boothRef, { fetchFn })).resolves.toBeNull();
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('Pixiv は ajax API を主系で叩く (User-Agent と Referer を付ける)', async () => {
+    const fetchFn = jsonFetch(PIXIV_ILLUST_JSON);
+    const data = await fetchApiData(pixivRef, { fetchFn });
+    expect(data?.title).toBe('散歩が日課');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(fetchFn).toHaveBeenCalledWith(
+      'https://www.pixiv.net/ajax/illust/153498190',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Referer: 'https://www.pixiv.net/artworks/153498190',
+          'User-Agent': expect.stringContaining('Mozilla/5.0'),
+        }),
+      }),
+    );
+  });
+
+  it('Pixiv は ajax が失敗したら作品ページの OGP へフォールバックする', async () => {
+    const fetchFn: ApiFetchLike = vi.fn(async (url: string): Promise<ApiFetchResponseLike> => {
+      if (url.includes('/ajax/illust/')) {
+        return {
+          ok: false,
+          status: 403,
+          body: { cancel: async () => {} },
+          json: async () => ({}),
+          text: async () => '',
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+        text: async () => PIXIV_OGP_HTML,
+      };
+    });
+    const data = await fetchApiData(pixivRef, { fetchFn });
+    expect(data?.title).toBe('#幼児化 散歩が日課 - 幸永のイラスト');
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(fetchFn).toHaveBeenNthCalledWith(
+      2,
+      'https://www.pixiv.net/artworks/153498190',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Referer: 'https://www.pixiv.net/artworks/153498190',
+        }),
+      }),
+    );
+  });
+
+  it('Pixiv は ajax も OGP も失敗したら null (fail-soft)', async () => {
+    const fetchFn = jsonFetch({}, false);
+    await expect(fetchApiData(pixivRef, { fetchFn })).resolves.toBeNull();
     expect(fetchFn).toHaveBeenCalledTimes(2);
   });
 

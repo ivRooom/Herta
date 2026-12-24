@@ -3,9 +3,9 @@ import type { PluginManifest } from '@herta/shared';
 export const xEmbedManifest: PluginManifest = {
   id: 'x-embed',
   name: 'X Embed',
-  version: '1.5.0',
+  version: '1.6.0',
   description:
-    'X (Twitter) のステータスリンクと YouTube / Spotify / TikTok / GitHub / Steam / ニコニコ動画 / Booth のリンクを投稿内容のEmbedへ自動展開します',
+    'X (Twitter) のステータスリンクと YouTube / Spotify / TikTok / GitHub / Steam / ニコニコ動画 / Booth / Pixiv のリンクを投稿内容のEmbedへ自動展開します',
   author: { name: 'Herta' },
   category: 'utility',
   permissions: [],
@@ -18,7 +18,7 @@ export const xEmbedManifest: PluginManifest = {
         type: 'boolean',
         title: 'リンクの自動展開を有効化',
         description:
-          'X (Twitter) / YouTube / Spotify / TikTok / GitHub / Steam / ニコニコ動画 / Booth の全サービスのリンク展開をまとめて有効/無効化します。サービスごとの ON/OFF は「サービス別リンク展開」で設定します',
+          'X (Twitter) / YouTube / Spotify / TikTok / GitHub / Steam / ニコニコ動画 / Booth / Pixiv の全サービスのリンク展開をまとめて有効/無効化します。サービスごとの ON/OFF は「サービス別リンク展開」で設定します',
         default: true,
       },
       suppressOriginal: {
@@ -75,9 +75,9 @@ export const xEmbedManifest: PluginManifest = {
       providers: {
         type: 'object',
         title:
-          'サービス別リンク展開 (YouTube / Spotify / TikTok / GitHub / Steam / ニコニコ動画 / Booth)',
+          'サービス別リンク展開 (YouTube / Spotify / TikTok / GitHub / Steam / ニコニコ動画 / Booth / Pixiv)',
         description:
-          'サービスごとにリンク展開を有効/無効化します。YouTube / Spotify / TikTok は公式oEmbed、GitHub / Steam / ニコニコ動画 / Booth は各サービスの公開API等で展開します。X (Twitter) はサービス別設定の対象外で、「リンクの自動展開を有効化」が無効な場合は全サービスの展開が止まります',
+          'サービスごとにリンク展開を有効/無効化します。YouTube / Spotify / TikTok は公式oEmbed、GitHub / Steam / ニコニコ動画 / Booth / Pixiv は各サービスの公開API等で展開します。X (Twitter) はサービス別設定の対象外で、「リンクの自動展開を有効化」が無効な場合は全サービスの展開が止まります',
         additionalProperties: false,
         properties: {
           youtube: {
@@ -115,8 +115,22 @@ export const xEmbedManifest: PluginManifest = {
             title: 'Boothリンクを展開',
             default: true,
           },
+          pixiv: {
+            type: 'boolean',
+            title: 'Pixivリンクを展開',
+            default: true,
+          },
         },
-        required: ['youtube', 'spotify', 'tiktok', 'github', 'steam', 'nicovideo', 'booth'],
+        required: [
+          'youtube',
+          'spotify',
+          'tiktok',
+          'github',
+          'steam',
+          'nicovideo',
+          'booth',
+          'pixiv',
+        ],
         default: {
           youtube: true,
           spotify: true,
@@ -125,6 +139,7 @@ export const xEmbedManifest: PluginManifest = {
           steam: true,
           nicovideo: true,
           booth: true,
+          pixiv: true,
         },
       },
     },

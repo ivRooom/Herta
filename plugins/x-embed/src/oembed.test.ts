@@ -18,6 +18,7 @@ const ALL_PROVIDERS: XEmbedProvidersConfig = {
   steam: true,
   nicovideo: true,
   booth: true,
+  pixiv: true,
 };
 
 describe('parseOEmbedUrl / YouTube', () => {

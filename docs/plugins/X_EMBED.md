@@ -1,6 +1,6 @@
 # X Embed Plugin
 
-X Embed Pluginは、Discord Guild内で投稿されたリンクを投稿内容のEmbedへ自動展開する公式Pluginです。元ネタは ComebackTwitterEmbed (Qiita) で、Herta #1165 の S1 (MVP) として X (旧Twitter) のステータスリンク展開を実装し、#1185 の S2 で X 展開の強化、#1186 の S3 でプロバイダ構造化と YouTube / Spotify / TikTok の展開、#1187 の S4 で GitHub / Steam / ニコニコ動画の展開、#1207 の S5a で Booth の展開、#1205 の S7 で「後で通知」リマインダーを追加しました。ポータル「あとで見る」連携 (ivrm-web Epic #3228 の S3) で、展開メッセージからポータルへリンクを保存する「あとで見るに保存」ボタンを追加しました。
+X Embed Pluginは、Discord Guild内で投稿されたリンクを投稿内容のEmbedへ自動展開する公式Pluginです。元ネタは ComebackTwitterEmbed (Qiita) で、Herta #1165 の S1 (MVP) として X (旧Twitter) のステータスリンク展開を実装し、#1185 の S2 で X 展開の強化、#1186 の S3 でプロバイダ構造化と YouTube / Spotify / TikTok の展開、#1187 の S4 で GitHub / Steam / ニコニコ動画の展開、#1207 の S5a で Booth の展開、#1205 の S7 で「後で通知」リマインダー、S5b で Pixiv の展開を追加しました。ポータル「あとで見る」連携 (ivrm-web Epic #3228 の S3) で、展開メッセージからポータルへリンクを保存する「あとで見るに保存」ボタンを追加しました。
 
 ## 有効化
 
@@ -24,11 +24,12 @@ Botには Message Content Intent が必要です (Auto Response 等で有効化�
   - Spotify: `open.spotify.com` の track / album / playlist / episode / show をタイトル・サムネイル付きで展開します (色: 緑)。Spotify の oEmbed は著者情報を返さないため、著者は表示しません。
   - TikTok: `tiktok.com/@<user>/video/<id>` を展開します (色: 黒)。TikTok の oEmbed はタイトル・著者・サムネイルを返さないため、著者名は URL の @ID から補って表示します。`vm.tiktok.com` 等の短縮URLは oEmbed が解決できないため対象外です。
   - oEmbed の展開にも「削除」ボタンが付きます (押せるのは元投稿者本人かメッセージ管理権限者だけ、X 展開と同じです)。取得に失敗した場合は何もせず元リンクを残します (fail-soft)。
-- GitHub / Steam / ニコニコ動画 / Booth のリンクは各サービスの公開 API 等 (認証不要) で展開します。サービスごとに `providers` 設定で ON/OFF できます。展開には「削除」ボタンが付きます (権限は X 展開と同じです)。取得に失敗した場合は何もせず元リンクを残します (fail-soft)。
+- GitHub / Steam / ニコニコ動画 / Booth / Pixiv のリンクは各サービスの公開 API 等 (認証不要) で展開します。サービスごとに `providers` 設定で ON/OFF できます。展開には「削除」ボタンが付きます (権限は X 展開と同じです)。取得に失敗した場合は何もせず元リンクを残します (fail-soft)。
   - GitHub: `github.com/<owner>/<repo>` はリポジトリ名・説明・オーナー・⭐スター数・🍴フォーク数・言語を、`/issues/<n>` と `/pull/<n>` はタイトル・状態・著者・本文抜粋を表示します (色: ダークグレー)。公式 oEmbed が無いため公開 REST API (`api.github.com`) を使います。未認証 API は IP 単位で 60 リクエスト/時のレート制限があるため、取得成功した結果は10分間キャッシュして再取得を抑えます。レート制限に達した場合はそのリンクを展開しません (fail-soft)。
   - Steam: `store.steampowered.com/app/<id>` をゲーム名・ヘッダー画像・価格・発売日・ジャンル・開発元付きで展開します (色: ネイビー)。ストアの公開エンドポイント (`appdetails`) から日本向け (cc=jp / l=japanese) で取得します。
   - ニコニコ動画: `nicovideo.jp/watch/<id>` と `nico.ms/<id>` をタイトル・説明・サムネイル・投稿者・再生数・コメント数・長さ付きで展開します (色: グレー)。公式 oEmbed は現在利用できない (404) ため、公開 API `getthumbinfo` を使います。生放送 (`lv` から始まる ID) は対象外です。
   - Booth: `booth.pm/<locale>/items/<id>` と `<shop>.booth.pm/items/<id>` を商品名・説明・価格・状態 (売り切れ/販売終了)・カテゴリ・ほしいもの数・ショップ名・サムネイル付きで展開します (色: BOOTHレッド)。非公式 JSON (`booth.pm/ja/items/<id>.json`) を主系に使い、失敗時は商品ページの OGP へフォールバックします (OGP では価格・ショップ名は表示されません)。ロケール無しの `booth.pm/items/<id>` は実在しないため対象外です。
+  - Pixiv: `pixiv.net/artworks/<id>` (www 有無・言語パス付き含む) をタイトル・説明・作者・サムネイル・♥ブックマーク数・👁閲覧数・ページ数・タグ付きで展開します (色: pixivブルー)。非公式 ajax API (`www.pixiv.net/ajax/illust/<id>`) を主系に使い、失敗時は作品ページの OGP へフォールバックします (OGP ではカウント類は表示されません)。サムネイルは公式の埋め込み用画像 (`embed.pixiv.net/artwork.php`) を使います (i.pximg.net の画像は Referer が無いと取得できないため)。公式 oEmbed は利用できない (400 / 404) ため使いません。年齢制限作品など未ログインで取得できない作品は展開しません (fail-soft)。
 - 展開にはボタンが付きます。
   - 「削除」ボタン (Danger): 押せるのは元投稿者本人か、メッセージ管理権限を持つメンバーだけです。
   - 「翻訳」ボタン (Primary): 誰でも押せます。ツイート本文を日本語へ翻訳し、押した人だけに見える形 (ephemeral) で返します。翻訳は認証不要の無料エンドポイント (translate.googleapis.com) を使い、失敗しても展開には影響しません。元ツイートが日本語の場合はその旨を返します。連打抑止のためユーザ単位のクールダウン (5秒) があります。
@@ -50,7 +51,7 @@ Botには Message Content Intent が必要です (Auto Response 等で有効化�
 ## あとで見る (ポータル保存)
 
 - 展開メッセージの「あとで見るに保存」ボタンを押すと、展開元のリンクが**押した本人**のメンバーポータル「あとで見る」(`https://member.ivrm.jp/saved-links`) に保存され、結果が押した人だけに見える形 (ephemeral) で返ります。誰が押しても保存先は押した本人のライブラリで、他人の分へは保存できません。
-- 対象は全プロバイダの展開メッセージ (X / YouTube / Spotify / TikTok / GitHub / Steam / ニコニコ動画 / Booth) です。保存される URL とタイトルは展開 Embed のものを使い、元の投稿への参照 (チャンネル・メッセージ ID) も一緒に保存されるため、ポータルから元のメッセージへ戻れます。
+- 対象は全プロバイダの展開メッセージ (X / YouTube / Spotify / TikTok / GitHub / Steam / ニコニコ動画 / Booth / Pixiv) です。保存される URL とタイトルは展開 Embed のものを使い、元の投稿への参照 (チャンネル・メッセージ ID) も一緒に保存されるため、ポータルから元のメッセージへ戻れます。
 - 同じリンクを再度保存しても重複しません。「すでに保存されています」と返り、ポータル側で付けたタイトル・メモ・タグは上書きされません。
 - ポータルに登録していないメンバーが押した場合は、その旨とポータルへの案内が返ります。
 - 保存は ivrm-web の Bot API (`POST /saved-links/bot/save`、HMAC 署名) 経由で行います。有効化には Bot の env `IVRM_WEB_API_BASE_URL` (他の連携と共用) と `HERTA_SAVED_LINKS_BOT_SECRET` (ivrm-web 側と対になる共有鍵)、および ivrm-web 側のフラグ `SAVED_LINKS_BOT_API_ENABLED=true` が必要です。env が揃わない間はボタン自体を表示しません。API に接続できない場合も展開自体には影響せず、失敗の案内だけが返ります (fail-soft)。連打抑止のためユーザ単位のクールダウン (5秒) があります。
@@ -82,10 +83,11 @@ Botには Message Content Intent が必要です (Auto Response 等で有効化�
 | `providers.steam`     | boolean  | `true` | Steam リンクをストア公開 API で展開する                     |
 | `providers.nicovideo` | boolean  | `true` | ニコニコ動画リンクを getthumbinfo で展開する                |
 | `providers.booth`     | boolean  | `true` | Booth 商品リンクを商品 JSON / OGP で展開する                |
+| `providers.pixiv`     | boolean  | `true` | Pixiv 作品リンクを ajax API / OGP で展開する                |
 
 設定はJSON Schemaで検証されます。保存済み設定に新しいキーが無い場合は既定値で補われるため、アップデート時の再保存は不要です。リンク展開自体はステートレスですが、「後で通知」のリマインダーだけは DB (`x_embed_reminders` テーブル) を使用します。
 
 ## 対象外 (後続スライス)
 
-- S5 (#1188): Pixiv (S5b、本番 egress の疎通確認が前提)。Instagram / Amazon / Twitch は評価の結果見送り
+- S5 (#1188): Instagram / Amazon / Twitch は評価の結果見送り (Pixiv は S5b で実装済み)
 - パーク (#1189): 「あとで通知」は S7 #1205、ツイート保存／あとで見るはポータル連携 (ivrm-web Epic #3228 の S3) で実装済み

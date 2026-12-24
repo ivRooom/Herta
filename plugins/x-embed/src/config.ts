@@ -10,7 +10,7 @@ export interface XEmbedConfig {
   showQuotedTweet: boolean;
   /** 「後で通知」ボタンと DM リマインダーを有効にする (S7) */
   enableReminders: boolean;
-  /** プロバイダ (S3: oEmbed / S4・S5a: 公開 API 等) のサービス別 ON/OFF */
+  /** プロバイダ (S3: oEmbed / S4・S5a・S5b: 公開 API 等) のサービス別 ON/OFF */
   providers: XEmbedProvidersConfig;
 }
 
@@ -23,6 +23,7 @@ export interface XEmbedProvidersConfig {
   steam: boolean;
   nicovideo: boolean;
   booth: boolean;
+  pixiv: boolean;
 }
 
 export const DEFAULT_X_EMBED_CONFIG: XEmbedConfig = {
@@ -42,6 +43,7 @@ export const DEFAULT_X_EMBED_CONFIG: XEmbedConfig = {
     steam: true,
     nicovideo: true,
     booth: true,
+    pixiv: true,
   },
 };
 
@@ -81,6 +83,7 @@ function normalizeProviders(value: unknown): XEmbedProvidersConfig {
     steam: toBoolean(source.steam, defaults.steam),
     nicovideo: toBoolean(source.nicovideo, defaults.nicovideo),
     booth: toBoolean(source.booth, defaults.booth),
+    pixiv: toBoolean(source.pixiv, defaults.pixiv),
   };
 }
 
