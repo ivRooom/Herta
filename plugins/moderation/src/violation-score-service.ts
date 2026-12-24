@@ -5,7 +5,10 @@ import type {
   ViolationScoreThreshold,
   ViolationScoreThresholdAction,
 } from './violation-score-config.js';
-import { VIOLATION_SCORE_DETECTION_KINDS } from './violation-score-config.js';
+import {
+  selectCrossedViolationScoreThreshold,
+  VIOLATION_SCORE_DETECTION_KINDS,
+} from './violation-score-config.js';
 
 export interface ModerationViolationScoreEventRecord {
   id: string;
@@ -25,6 +28,11 @@ export interface RecordModerationViolationScoreResult {
   event: ModerationViolationScoreEventRecord | null;
   scoreBefore: number;
   scoreAfter: number;
+  // thresholds を渡した場合のみ設定される。閾値到達の記録は加算と同一
+  // トランザクションで書かれるため、加算がコミットされたのに到達記録だけが
+  // 失われることはない。
+  crossedThreshold: ViolationScoreThreshold | null;
+  thresholdAction: ModerationViolationThresholdActionRecord | null;
 }
 
 export interface ModerationViolationScoreSummary {
@@ -109,6 +117,9 @@ export async function recordModerationViolationScore(
     points: number;
     occurredAt: Date;
     decayDays: number;
+    // 渡された場合、閾値の跨ぎ判定と到達記録の書き込みを加算と同一
+    // トランザクションで行う。省略時は従来どおり加算のみを行う。
+    thresholds?: ViolationScoreThreshold[];
   },
 ): Promise<RecordModerationViolationScoreResult> {
   assertDiscordId(input.guildId, 'Guild ID');
@@ -124,6 +135,13 @@ export async function recordModerationViolationScore(
   const idempotencyKey = createModerationViolationScoreIdempotencyKey(input.detectionId);
 
   return prisma.$transaction(async (tx) => {
+    // 同一 Guild・同一ユーザーへの加算を直列化する。現在値の読み取り→挿入→
+    // 閾値判定が競合すると、同じ跨ぎを二重に発火させたり取りこぼしたりする。
+    await tx.$queryRawUnsafe(
+      `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+      `moderation-violation-score:${input.guildId}:${input.userId}`,
+    );
+
     const scoreBefore = await queryCurrentScore(tx, {
       guildId: input.guildId,
       userId: input.userId,
@@ -159,14 +177,44 @@ export async function recordModerationViolationScore(
         guildId: input.guildId,
         idempotencyKey,
       });
-      return { inserted: false, event: existing, scoreBefore, scoreAfter: scoreBefore };
+      return {
+        inserted: false,
+        event: existing,
+        scoreBefore,
+        scoreAfter: scoreBefore,
+        crossedThreshold: null,
+        thresholdAction: null,
+      };
     }
 
     const event = await queryScoreEventByIdempotencyKey(tx, {
       guildId: input.guildId,
       idempotencyKey,
     });
-    return { inserted: true, event, scoreBefore, scoreAfter: scoreBefore + points };
+    const scoreAfter = scoreBefore + points;
+
+    let crossedThreshold: ViolationScoreThreshold | null = null;
+    let thresholdAction: ModerationViolationThresholdActionRecord | null = null;
+    if (event && input.thresholds && input.thresholds.length > 0) {
+      crossedThreshold = selectCrossedViolationScoreThreshold(
+        input.thresholds,
+        scoreBefore,
+        scoreAfter,
+      );
+      if (crossedThreshold) {
+        // 到達記録は加算と同一トランザクションで書く。別書き込みにすると、
+        // その失敗で到達の事実自体が失われ、再処理でも回復できない。
+        thresholdAction = await insertViolationThresholdAction(tx, {
+          guildId: input.guildId,
+          userId: input.userId,
+          threshold: crossedThreshold,
+          scoreEventId: event.id,
+          scoreAfter,
+        });
+      }
+    }
+
+    return { inserted: true, event, scoreBefore, scoreAfter, crossedThreshold, thresholdAction };
   });
 }
 
@@ -194,12 +242,28 @@ export async function recordModerationViolationThresholdAction(
   ) {
     throw new ModerationValidationError('閾値到達情報が不正です');
   }
+  return insertViolationThresholdAction(prisma, input);
+}
+
+// 閾値到達記録の INSERT 本体。加算と同一トランザクションからも呼べるよう、
+// クライアント（通常／トランザクション）を引数で受ける。入力検証は呼び出し側
+// （公開関数、または config の normalize 済み閾値）の責務とする。
+async function insertViolationThresholdAction(
+  client: ModerationTransactionClient,
+  input: {
+    guildId: string;
+    userId: string;
+    threshold: ViolationScoreThreshold;
+    scoreEventId: string;
+    scoreAfter: number;
+  },
+): Promise<ModerationViolationThresholdActionRecord | null> {
   const idempotencyKey = createModerationViolationThresholdActionIdempotencyKey({
     scoreEventId: input.scoreEventId,
     thresholdPoints: input.threshold.points,
   });
 
-  const rows = await prisma.$queryRawUnsafe<ModerationViolationThresholdActionRow[]>(
+  const rows = await client.$queryRawUnsafe<ModerationViolationThresholdActionRow[]>(
     `INSERT INTO moderation_violation_threshold_actions (
        guild_id,
        user_id,

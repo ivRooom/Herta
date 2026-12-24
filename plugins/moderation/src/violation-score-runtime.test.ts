@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createModerationAutomaticEvents } from './automatic-runtime.js';
+import {
+  createModerationAutomaticEvents,
+  executeAutomaticDiscordAction,
+} from './automatic-runtime.js';
 import type { ModerationPrismaClient, ModerationTransactionClient } from './service.js';
 
 interface ScoreRow {
@@ -31,6 +34,9 @@ function createFakePrisma() {
   const thresholdRows: ThresholdRow[] = [];
 
   const queryRaw = async <T>(sql: string, ...values: unknown[]): Promise<T> => {
+    if (sql.includes('pg_advisory_xact_lock')) {
+      return [{}] as T;
+    }
     if (sql.includes('FROM moderation_detection_events')) {
       const key = values[1] as string;
       const id = detectionIds.get(key);
@@ -222,5 +228,55 @@ describe('Moderation violation score runtime', () => {
     expect(scoreRows).toHaveLength(3);
     // 5点到達で warn、10点到達で timeout、15点では新規の到達がないので発火しない
     expect(thresholdRows.map((row) => row.action)).toEqual(['warn', 'timeout']);
+  });
+});
+
+describe('executeAutomaticDiscordAction の timeout', () => {
+  function createTimeoutMessage(communicationDisabledUntil: Date | null) {
+    const timeout = vi.fn(async (_durationMs: number, _reason?: string) => undefined);
+    const message = {
+      member: {
+        id: '200',
+        user: { id: '200', bot: false },
+        roles: { cache: { has: () => false }, highest: { position: 1 } },
+        communicationDisabledUntil,
+        timeout,
+      },
+    };
+    return { message, timeout };
+  }
+
+  const timeoutPolicy = {
+    selector: 'test',
+    action: 'timeout' as const,
+    severity: 'high' as const,
+    timeoutMinutes: 10,
+    roleId: null,
+    warningMessage: null,
+    banDeleteMessageSeconds: 0,
+  };
+
+  it('既存のタイムアウト期限が要求より後なら短縮しない', async () => {
+    const { message, timeout } = createTimeoutMessage(new Date(Date.now() + 60 * 60 * 1000));
+    await executeAutomaticDiscordAction(message as never, timeoutPolicy, 'reason');
+    expect(timeout).toHaveBeenCalledTimes(1);
+    const duration = timeout.mock.calls[0]?.[0] as number;
+    // 既存期限（約60分後）を下回らない長さで再設定される
+    expect(duration).toBeGreaterThanOrEqual(59 * 60 * 1000);
+    expect(duration).toBeLessThanOrEqual(60 * 60 * 1000);
+  });
+
+  it('既存の期限が要求より早ければ要求どおり延長する', async () => {
+    const { message, timeout } = createTimeoutMessage(new Date(Date.now() + 5 * 60 * 1000));
+    await executeAutomaticDiscordAction(message as never, timeoutPolicy, 'reason');
+    expect(timeout).toHaveBeenCalledTimes(1);
+    expect(timeout.mock.calls[0]?.[0]).toBe(10 * 60 * 1000);
+  });
+
+  it('タイムアウト未適用なら要求どおりの長さを設定する', async () => {
+    const { message, timeout } = createTimeoutMessage(null);
+    await executeAutomaticDiscordAction(message as never, timeoutPolicy, 'reason');
+    expect(timeout).toHaveBeenCalledTimes(1);
+    expect(timeout.mock.calls[0]?.[0]).toBe(10 * 60 * 1000);
   });
 });

@@ -47,8 +47,13 @@ function createFakePrisma() {
   const uuid = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
   const scoreRows: ScoreRow[] = [];
   const thresholdRows: ThresholdRow[] = [];
+  const lockKeys: string[] = [];
 
   const queryRaw = async <T>(sql: string, ...values: unknown[]): Promise<T> => {
+    if (sql.includes('pg_advisory_xact_lock')) {
+      lockKeys.push(String(values[0]));
+      return [{}] as T;
+    }
     if (sql.includes('INSERT INTO moderation_violation_threshold_actions')) {
       const [guildId, userId, thresholdPoints, action, scoreEventId, scoreAfter, key] = values as [
         string,
@@ -202,7 +207,7 @@ function createFakePrisma() {
     auditLog: { create: vi.fn(async () => ({})) },
   } as unknown as ModerationPrismaClient;
 
-  return { prisma, scoreRows, thresholdRows };
+  return { prisma, scoreRows, thresholdRows, lockKeys };
 }
 
 describe('Moderation violation score service', () => {
@@ -335,6 +340,53 @@ describe('Moderation violation score service', () => {
     expect(offenders).toEqual([
       { userId: '200', currentScore: 10, activeEventCount: 2, lastViolationAt: T0 },
     ]);
+  });
+
+  it('閾値を渡すと到達記録が加算と同一処理で作られ、再処理でも二重化しない', async () => {
+    const { prisma, thresholdRows, lockKeys } = createFakePrisma();
+    const thresholds = [{ points: 5, action: 'warn' as const, timeoutMinutes: 10 }];
+    const input = {
+      guildId: '100',
+      userId: '200',
+      detectionId: DETECTION_ID_1,
+      detectionKind: 'url_malicious' as const,
+      points: 5,
+      occurredAt: T0,
+      decayDays: 30,
+      thresholds,
+    };
+
+    const first = await recordModerationViolationScore(prisma, input);
+    expect(first.inserted).toBe(true);
+    expect(first.crossedThreshold?.points).toBe(5);
+    expect(first.thresholdAction?.action).toBe('warn');
+    expect(first.thresholdAction?.scoreEventId).toBe(first.event?.id);
+    expect(thresholdRows).toHaveLength(1);
+    // 加算は Guild・ユーザー単位の advisory lock で直列化される
+    expect(lockKeys).toEqual(['moderation-violation-score:100:200']);
+
+    const second = await recordModerationViolationScore(prisma, input);
+    expect(second.inserted).toBe(false);
+    expect(second.crossedThreshold).toBeNull();
+    expect(second.thresholdAction).toBeNull();
+    expect(thresholdRows).toHaveLength(1);
+  });
+
+  it('閾値に届かない加算では到達記録を作らない', async () => {
+    const { prisma, thresholdRows } = createFakePrisma();
+    const result = await recordModerationViolationScore(prisma, {
+      guildId: '100',
+      userId: '200',
+      detectionId: DETECTION_ID_1,
+      detectionKind: 'word_contains',
+      points: 3,
+      occurredAt: T0,
+      decayDays: 30,
+      thresholds: [{ points: 5, action: 'warn' as const, timeoutMinutes: 10 }],
+    });
+    expect(result.crossedThreshold).toBeNull();
+    expect(result.thresholdAction).toBeNull();
+    expect(thresholdRows).toHaveLength(0);
   });
 
   it('不正な入力は台帳へ書かずに検証エラーにする', async () => {

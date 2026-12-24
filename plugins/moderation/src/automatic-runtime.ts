@@ -31,14 +31,10 @@ import { evaluateSpamImageFindings, type SpamImageAttachmentInput } from './spam
 import { listActiveModerationSpamImageHashes } from './spam-image-registry.js';
 import {
   normalizeModerationViolationScoreConfig,
-  selectCrossedViolationScoreThreshold,
   violationScorePointsForKind,
   type ViolationScoreThreshold,
 } from './violation-score-config.js';
-import {
-  recordModerationViolationScore,
-  recordModerationViolationThresholdAction,
-} from './violation-score-service.js';
+import { recordModerationViolationScore } from './violation-score-service.js';
 import { waitForModerationTargetOperation } from './target-operation-lock.js';
 import {
   buildAutomaticAlertEmbed,
@@ -77,6 +73,7 @@ interface ModerationAutomaticMember {
   id: string;
   user: ModerationAutomaticUser;
   roles: ModerationRoleManager;
+  communicationDisabledUntil?: Date | null;
   moderatable?: boolean;
   kickable?: boolean;
   bannable?: boolean;
@@ -408,6 +405,9 @@ async function applyViolationScores(
     if (points <= 0) continue;
 
     try {
+      // 閾値の跨ぎ判定と到達記録は、加算と同一トランザクションで確定させる
+      // （recordModerationViolationScore の thresholds 引数）。到達記録が
+      // 書けた場合だけ処置を実行する。
       const result = await recordModerationViolationScore(context.prisma, {
         guildId: context.guildId,
         userId: message.author.id,
@@ -416,24 +416,12 @@ async function applyViolationScores(
         points,
         occurredAt: new Date(message.createdTimestamp),
         decayDays: scoreConfig.violationScoreDecayDays,
+        thresholds: scoreConfig.violationScoreThresholds,
       });
       if (!result.inserted || !result.event) continue;
 
-      const crossed = selectCrossedViolationScoreThreshold(
-        scoreConfig.violationScoreThresholds,
-        result.scoreBefore,
-        result.scoreAfter,
-      );
-      if (!crossed) continue;
-
-      const recorded = await recordModerationViolationThresholdAction(context.prisma, {
-        guildId: context.guildId,
-        userId: message.author.id,
-        threshold: crossed,
-        scoreEventId: result.event.id,
-        scoreAfter: result.scoreAfter,
-      });
-      if (!recorded) continue;
+      const crossed = result.crossedThreshold;
+      if (!crossed || !result.thresholdAction) continue;
 
       context.logger.info(
         {
@@ -793,10 +781,18 @@ export async function executeAutomaticDiscordAction(
       await sendAutomaticWarning(message, policy);
       return deleteResult;
     }
-    case 'timeout':
+    case 'timeout': {
       if (!member) throw new Error('対象Guild Memberを取得できません');
-      await member.timeout(policy.timeoutMinutes * 60 * 1000, reason);
+      const requestedMs = policy.timeoutMinutes * 60 * 1000;
+      // 既に科されているタイムアウトの期限が要求より後なら短縮しない。
+      // ルール別処置と点数処置が同一メッセージで続けて発火する際に、後続の
+      // 短いタイムアウトが先行の長いタイムアウトを上書きしてしまうため。
+      // 呼び出し側はいずれも対象操作ロック保持中に実行する。
+      const existingUntil = member.communicationDisabledUntil?.getTime() ?? null;
+      const remainingMs = existingUntil === null ? 0 : Math.max(existingUntil - Date.now(), 0);
+      await member.timeout(Math.max(requestedMs, remainingMs), reason);
       return executedActionResult();
+    }
     case 'role':
       if (!member || !policy.roleId) throw new Error('付与対象ロールを取得できません');
       await member.roles.add(policy.roleId, reason);
