@@ -102,6 +102,33 @@ class FakePrisma implements ModerationAdminPrismaClient {
         },
       ] as T;
     }
+    if (query.includes('COUNT(*) AS count FROM moderation_spam_image_hashes')) {
+      return [{ count: 1n }] as T;
+    }
+    if (query.includes('SELECT * FROM moderation_spam_image_hashes')) {
+      return [
+        {
+          id: '2f8fad5b-d9cb-469f-a165-70867728950e',
+          guild_id: GUILD_ID,
+          hash_algorithm: 'dhash64',
+          hash_value: '0123456789abcdef',
+          source: 'manual',
+          created_by: 'admin-1',
+          note: null,
+          active: true,
+          created_at: NOW,
+          updated_at: NOW,
+        },
+      ] as T;
+    }
+    if (query.includes('moderation_violation_score_events')) {
+      if (query.includes('COUNT(*)')) {
+        return [{ count: 1n }] as T;
+      }
+      return [
+        { user_id: '555', current_score: 12, active_event_count: 3, last_violation_at: NOW },
+      ] as T;
+    }
     if (query.includes('SELECT * FROM moderation_cases')) {
       return [
         {
@@ -356,28 +383,118 @@ describe('ModerationAdminService / Controller', () => {
     expect((audit.metadata as { source: string }).source).toBe('dashboard');
   });
 
-  it('unavailable 3系統の応答形 (S2/S3 契約のみ)', async () => {
+  it('spam-image-hashes は登録簿の実データを返す (S2 実体化)', async () => {
     const controller = new ModerationAdminController(new ModerationAdminService(new FakePrisma()));
-    await expect(controller.spamImageHashes(GUILD_ID)).resolves.toEqual({
-      status: 'unavailable',
-      reason: 's2_not_merged',
-      items: [],
-    });
-    await expect(controller.violators(GUILD_ID)).resolves.toEqual({
-      status: 'unavailable',
-      reason: 's3_not_merged',
-      items: [],
-    });
-    try {
-      await controller.updateScore(GUILD_ID);
-      expect.unreachable();
-    } catch (error) {
-      expect(error).toMatchObject({ status: 501 });
-      expect((error as HttpException).getResponse()).toEqual({
-        status: 'unavailable',
-        reason: 's3_not_merged',
-      });
+    const result = await controller.spamImageHashes(GUILD_ID, {});
+    expect(result.total).toBe(1);
+    const item = result.items[0]!;
+    expect(item.hashAlgorithm).toBe('dhash64');
+    expect(item.hashValue).toBe('0123456789abcdef');
+    expect(item.active).toBe(true);
+    expect(item.createdAt).toBe(NOW.toISOString());
+    for (const key of Object.keys(item)) {
+      expect(key).not.toMatch(/content|text|body|image/i);
     }
+  });
+
+  it('violators は台帳集計の実データを返す (S3 実体化)', async () => {
+    const controller = new ModerationAdminController(new ModerationAdminService(new FakePrisma()));
+    const result = await controller.violators(GUILD_ID, {});
+    expect(result.total).toBe(1);
+    expect(result.items[0]).toEqual({
+      userId: '555',
+      currentScore: 12,
+      activeEventCount: 3,
+      lastViolationAt: NOW.toISOString(),
+    });
+  });
+
+  it('score 更新: 他 config キーを保持し、監査が1件書かれる', async () => {
+    const prisma = new FakePrisma();
+    const service = new ModerationAdminService(prisma);
+    const result = await service.updateScoreConfig(GUILD_ID, {
+      actorId: 'admin-1',
+      violationScoreEnabled: true,
+      violationScorePoints: [{ kind: 'spam_image', points: 7 }],
+    });
+    expect(result.violationScore.violationScoreEnabled).toBe(true);
+    expect(result.violationScore.violationScorePoints).toContainEqual({
+      kind: 'spam_image',
+      points: 7,
+    });
+    expect(result.violationScore.violationScorePoints).toContainEqual({
+      kind: 'url_malicious',
+      points: 5,
+    });
+    const stored = prisma.pluginConfig;
+    expect(stored.customFutureKey).toBe('keep-me');
+    expect(stored.violationScoreEnabled).toBe(true);
+    expect(prisma.auditEntries).toHaveLength(1);
+    const audit = prisma.auditEntries[0]!.data;
+    expect(audit.actorId).toBe('admin-1');
+    expect(audit.event).toBe('moderation.config.violation_score_update');
+  });
+
+  it('score 更新: 不正な配点・閾値・actorId 欠落は 400 で書き込まれない', async () => {
+    const prisma = new FakePrisma();
+    const service = new ModerationAdminService(prisma);
+    await expect(
+      service.updateScoreConfig(GUILD_ID, { violationScoreEnabled: true }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      service.updateScoreConfig(GUILD_ID, {
+        actorId: 'admin-1',
+        violationScorePoints: [{ kind: 'unknown_kind', points: 1 }],
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      service.updateScoreConfig(GUILD_ID, {
+        actorId: 'admin-1',
+        violationScorePoints: [{ kind: 'spam_image', points: 101 }],
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      service.updateScoreConfig(GUILD_ID, {
+        actorId: 'admin-1',
+        violationScoreThresholds: [
+          { points: 10, action: 'timeout', timeoutMinutes: 10 },
+          { points: 10, action: 'kick', timeoutMinutes: 10 },
+        ],
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      service.updateScoreConfig(GUILD_ID, { actorId: 'admin-1', violationScoreDecayDays: 0 }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(service.updateScoreConfig(GUILD_ID, { actorId: 'admin-1' })).rejects.toMatchObject(
+      { status: 400 },
+    );
+    expect(prisma.auditEntries).toHaveLength(0);
+  });
+
+  it('config 取得に違反点数の正規化済み設定が含まれる', async () => {
+    const service = new ModerationAdminService(new FakePrisma());
+    const result = await service.getConfig(GUILD_ID);
+    expect(result.violationScore.violationScoreEnabled).toBe(false);
+    expect(result.violationScore.violationScoreDecayDays).toBe(30);
+    expect(result.violationScore.violationScorePoints).toContainEqual({
+      kind: 'url_malicious',
+      points: 5,
+    });
+    expect(result.violationScore.violationScoreThresholds).toContainEqual({
+      points: 10,
+      action: 'timeout',
+      timeoutMinutes: 10,
+    });
+  });
+
+  it('検知種別フィルターは url_malicious / spam_image を受け付ける', async () => {
+    const service = new ModerationAdminService(new FakePrisma());
+    await expect(service.listDetections(GUILD_ID, { kind: 'spam_image' })).resolves.toMatchObject({
+      total: 1,
+    });
+    const overview = await service.getOverview(GUILD_ID);
+    expect(overview.detections.kindCounts).toHaveProperty('url_malicious', 0);
+    expect(overview.detections.kindCounts).toHaveProperty('spam_image', 0);
   });
 });
 

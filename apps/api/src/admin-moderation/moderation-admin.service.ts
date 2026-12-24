@@ -10,6 +10,21 @@ import {
   normalizeModerationConfig,
   type ModerationConfig,
 } from './moderation-config';
+import {
+  MAX_VIOLATION_SCORE_DECAY_DAYS,
+  MAX_VIOLATION_SCORE_POINTS_PER_DETECTION,
+  MAX_VIOLATION_SCORE_THRESHOLD_POINTS,
+  MAX_VIOLATION_SCORE_THRESHOLDS,
+  MAX_VIOLATION_SCORE_TIMEOUT_MINUTES,
+  normalizeModerationViolationScoreConfig,
+  VIOLATION_SCORE_DETECTION_KINDS,
+  VIOLATION_SCORE_THRESHOLD_ACTIONS,
+  type ModerationViolationScoreConfig,
+  type ViolationScoreDetectionKind,
+  type ViolationScorePointsEntry,
+  type ViolationScoreThreshold,
+  type ViolationScoreThresholdAction,
+} from './moderation-violation-score-config';
 
 /**
  * moderation プラグインの ModerationPrismaClient と同じ構造的インターフェース。
@@ -40,9 +55,11 @@ const DETECTION_KINDS = [
   'word_contains',
   'word_regex',
   'invite_link',
+  'url_malicious',
   'mention_burst',
   'message_burst',
   'duplicate_message',
+  'spam_image',
 ] as const;
 const REVIEW_STATUSES = ['unreviewed', 'confirmed', 'false_positive', 'ignored'] as const;
 const CASE_ACTIONS = [
@@ -88,6 +105,25 @@ export interface UpdateKeywordsInput {
   autoRegexPatterns?: unknown;
 }
 
+export interface SpamImageHashListQuery {
+  page?: string;
+  pageSize?: string;
+  active?: string;
+}
+
+export interface ViolatorListQuery {
+  page?: string;
+  pageSize?: string;
+}
+
+export interface UpdateScoreConfigInput {
+  actorId?: unknown;
+  violationScoreEnabled?: unknown;
+  violationScoreDecayDays?: unknown;
+  violationScorePoints?: unknown;
+  violationScoreThresholds?: unknown;
+}
+
 interface DetectionRow {
   id: string;
   guild_id: string;
@@ -107,6 +143,26 @@ interface DetectionRow {
   occurred_at: Date;
   created_at: Date;
   updated_at: Date;
+}
+
+interface SpamImageHashRow {
+  id: string;
+  guild_id: string;
+  hash_algorithm: string;
+  hash_value: string;
+  source: string;
+  created_by: string;
+  note: string | null;
+  active: boolean;
+  created_at: Date;
+  updated_at: Date;
+}
+
+interface ViolatorRow {
+  user_id: string;
+  current_score: number;
+  active_event_count: number;
+  last_violation_at: Date;
 }
 
 interface CaseRow {
@@ -278,7 +334,12 @@ export class ModerationAdminService {
   async getConfig(guildId: string) {
     await this.assertGuildExists(guildId);
     const plugin = await this.getPluginConfig(guildId);
-    return { guildId, enabled: plugin.enabled, config: plugin.config };
+    return {
+      guildId,
+      enabled: plugin.enabled,
+      config: plugin.config,
+      violationScore: normalizeModerationViolationScoreConfig(plugin.rawConfig),
+    };
   }
 
   async updateKeywords(guildId: string, input: UpdateKeywordsInput) {
@@ -362,6 +423,164 @@ export class ModerationAdminService {
     return result;
   }
 
+  async listSpamImageHashes(guildId: string, query: SpamImageHashListQuery) {
+    await this.assertGuildExists(guildId);
+    const page = parsePositiveInt(query.page, 1, 'page');
+    const pageSize = Math.min(
+      parsePositiveInt(query.pageSize, DEFAULT_PAGE_SIZE, 'pageSize'),
+      MAX_PAGE_SIZE,
+    );
+    const values: unknown[] = [guildId];
+    const filters = ['guild_id = $1'];
+    if (query.active !== undefined) {
+      if (query.active !== 'true' && query.active !== 'false') {
+        throw validationError('active が不正です');
+      }
+      values.push(query.active === 'true');
+      filters.push(`active = $${values.length}`);
+    }
+    const where = filters.join(' AND ');
+    const countRows = await this.prisma.$queryRawUnsafe<Array<{ count: bigint | number }>>(
+      `SELECT COUNT(*) AS count FROM moderation_spam_image_hashes WHERE ${where}`,
+      ...values,
+    );
+    const total = Number(countRows[0]?.count ?? 0);
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const resolvedPage = Math.min(page, totalPages);
+    const queryValues = [...values, pageSize, (resolvedPage - 1) * pageSize];
+    const rows = await this.prisma.$queryRawUnsafe<SpamImageHashRow[]>(
+      `SELECT * FROM moderation_spam_image_hashes WHERE ${where}
+       ORDER BY created_at DESC, id DESC
+       LIMIT $${queryValues.length - 1} OFFSET $${queryValues.length}`,
+      ...queryValues,
+    );
+    return {
+      items: rows.map(toSpamImageHashDto),
+      total,
+      page: resolvedPage,
+      pageSize,
+      totalPages,
+    };
+  }
+
+  async listViolators(guildId: string, query: ViolatorListQuery) {
+    await this.assertGuildExists(guildId);
+    const page = parsePositiveInt(query.page, 1, 'page');
+    const pageSize = Math.min(
+      parsePositiveInt(query.pageSize, DEFAULT_PAGE_SIZE, 'pageSize'),
+      MAX_PAGE_SIZE,
+    );
+    // プラグイン側 listModerationViolationOffenders と同じ集計 (有効期間内の
+    // 台帳を合算し、現在値 > 0 のユーザーを現在値降順に並べる)
+    const countRows = await this.prisma.$queryRawUnsafe<Array<{ count: bigint | number }>>(
+      `SELECT COUNT(*) AS count FROM (
+         SELECT user_id FROM moderation_violation_score_events
+         WHERE guild_id = $1 AND expires_at > NOW()
+         GROUP BY user_id HAVING SUM(points) > 0
+       ) AS offenders`,
+      guildId,
+    );
+    const total = Number(countRows[0]?.count ?? 0);
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const resolvedPage = Math.min(page, totalPages);
+    const rows = await this.prisma.$queryRawUnsafe<ViolatorRow[]>(
+      `SELECT user_id, SUM(points)::int AS current_score,
+              COUNT(*)::int AS active_event_count, MAX(occurred_at) AS last_violation_at
+       FROM moderation_violation_score_events
+       WHERE guild_id = $1 AND expires_at > NOW()
+       GROUP BY user_id
+       HAVING SUM(points) > 0
+       ORDER BY current_score DESC, user_id ASC
+       LIMIT $2 OFFSET $3`,
+      guildId,
+      pageSize,
+      (resolvedPage - 1) * pageSize,
+    );
+    return {
+      items: rows.map(toViolatorDto),
+      total,
+      page: resolvedPage,
+      pageSize,
+      totalPages,
+    };
+  }
+
+  async updateScoreConfig(guildId: string, input: UpdateScoreConfigInput) {
+    await this.assertGuildExists(guildId);
+    if (typeof input.actorId !== 'string' || input.actorId.trim().length === 0) {
+      throw validationError('actorId が必要です');
+    }
+    const actorId = input.actorId.trim();
+    const updates: Partial<ModerationViolationScoreConfig> = {};
+    if (input.violationScoreEnabled !== undefined) {
+      if (typeof input.violationScoreEnabled !== 'boolean') {
+        throw validationError('violationScoreEnabled は真偽値で指定してください');
+      }
+      updates.violationScoreEnabled = input.violationScoreEnabled;
+    }
+    if (input.violationScoreDecayDays !== undefined) {
+      updates.violationScoreDecayDays = requireScoreInteger(
+        input.violationScoreDecayDays,
+        1,
+        MAX_VIOLATION_SCORE_DECAY_DAYS,
+        'violationScoreDecayDays',
+      );
+    }
+    if (input.violationScorePoints !== undefined) {
+      updates.violationScorePoints = validateScorePoints(input.violationScorePoints);
+    }
+    if (input.violationScoreThresholds !== undefined) {
+      updates.violationScoreThresholds = validateScoreThresholds(input.violationScoreThresholds);
+    }
+    if (Object.keys(updates).length === 0) {
+      throw validationError('更新する違反点数フィールドがありません');
+    }
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRawUnsafe<Array<{ enabled: boolean; config: unknown }>>(
+        'SELECT enabled, config FROM guild_plugins WHERE guild_id = $1 AND plugin_id = $2 FOR UPDATE',
+        guildId,
+        MODERATION_PLUGIN_ID,
+      );
+      const current = rows[0];
+      const enabled = current?.enabled ?? false;
+      const rawConfig = isRecord(current?.config) ? current.config : {};
+      const before = normalizeModerationViolationScoreConfig(rawConfig);
+      // 既存 config の他キーは保持し、対象キーだけ差し替える
+      const mergedRaw: Record<string, unknown> = { ...rawConfig, ...updates };
+      const after = normalizeModerationViolationScoreConfig(mergedRaw);
+
+      await tx.$executeRawUnsafe(
+        `INSERT INTO guild_plugins (guild_id, plugin_id, enabled, config, config_version, installed_at, updated_at)
+         VALUES ($1, $2, $3, $4::jsonb, 1, NOW(), NOW())
+         ON CONFLICT (guild_id, plugin_id) DO UPDATE
+           SET config = EXCLUDED.config,
+               config_version = guild_plugins.config_version + 1,
+               updated_at = NOW()`,
+        guildId,
+        MODERATION_PLUGIN_ID,
+        enabled,
+        JSON.stringify(mergedRaw),
+      );
+
+      await tx.auditLog.create({
+        data: {
+          guildId,
+          actorId,
+          event: 'moderation.config.violation_score_update',
+          targetType: 'guild_plugin_config',
+          targetId: guildId,
+          changes: { before, after },
+          metadata: { source: 'dashboard', pluginId: MODERATION_PLUGIN_ID },
+          severity: 'info',
+        },
+      });
+
+      return { guildId, enabled, violationScore: after };
+    });
+    return result;
+  }
+
   private async getDetectionStats(guildId: string) {
     const summaryRows = await this.prisma.$queryRawUnsafe<
       Array<{
@@ -415,7 +634,7 @@ export class ModerationAdminService {
 
   private async getPluginConfig(
     guildId: string,
-  ): Promise<{ enabled: boolean; config: ModerationConfig }> {
+  ): Promise<{ enabled: boolean; config: ModerationConfig; rawConfig: Record<string, unknown> }> {
     const rows = await this.prisma.$queryRawUnsafe<Array<{ enabled: boolean; config: unknown }>>(
       'SELECT enabled, config FROM guild_plugins WHERE guild_id = $1 AND plugin_id = $2',
       guildId,
@@ -425,6 +644,7 @@ export class ModerationAdminService {
     return {
       enabled: row?.enabled ?? false,
       config: normalizeModerationConfig(row?.config),
+      rawConfig: isRecord(row?.config) ? row.config : {},
     };
   }
 }
@@ -545,4 +765,124 @@ function validateRegexPatterns(value: unknown): string[] {
     normalized.push(pattern);
   }
   return [...new Set(normalized)];
+}
+
+function toSpamImageHashDto(row: SpamImageHashRow) {
+  return {
+    id: row.id,
+    guildId: row.guild_id,
+    hashAlgorithm: row.hash_algorithm,
+    hashValue: row.hash_value,
+    source: row.source,
+    createdBy: row.created_by,
+    note: row.note,
+    active: row.active,
+    createdAt: row.created_at.toISOString(),
+    updatedAt: row.updated_at.toISOString(),
+  };
+}
+
+function toViolatorDto(row: ViolatorRow) {
+  return {
+    userId: row.user_id,
+    currentScore: Number(row.current_score),
+    activeEventCount: Number(row.active_event_count),
+    lastViolationAt: row.last_violation_at.toISOString(),
+  };
+}
+
+function requireScoreInteger(
+  value: unknown,
+  minimum: number,
+  maximum: number,
+  label: string,
+): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    value < minimum ||
+    value > maximum
+  ) {
+    throw validationError(`${label} は${minimum}以上${maximum}以下の整数で指定してください`);
+  }
+  return value;
+}
+
+function validateScorePoints(value: unknown): ViolationScorePointsEntry[] {
+  if (!Array.isArray(value)) throw validationError('violationScorePoints は配列で指定してください');
+  const seen = new Set<string>();
+  const entries: ViolationScorePointsEntry[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) {
+      throw validationError('violationScorePoints の要素はオブジェクトで指定してください');
+    }
+    if (
+      typeof item.kind !== 'string' ||
+      !(VIOLATION_SCORE_DETECTION_KINDS as readonly string[]).includes(item.kind)
+    ) {
+      throw validationError('violationScorePoints の検知種別が不正です');
+    }
+    if (seen.has(item.kind)) {
+      throw validationError('violationScorePoints の検知種別が重複しています');
+    }
+    seen.add(item.kind);
+    entries.push({
+      kind: item.kind as ViolationScoreDetectionKind,
+      points: requireScoreInteger(
+        item.points,
+        0,
+        MAX_VIOLATION_SCORE_POINTS_PER_DETECTION,
+        'violationScorePoints.points',
+      ),
+    });
+  }
+  return entries;
+}
+
+function validateScoreThresholds(value: unknown): ViolationScoreThreshold[] {
+  if (!Array.isArray(value)) {
+    throw validationError('violationScoreThresholds は配列で指定してください');
+  }
+  if (value.length > MAX_VIOLATION_SCORE_THRESHOLDS) {
+    throw validationError(
+      `violationScoreThresholds は${MAX_VIOLATION_SCORE_THRESHOLDS}件以内で指定してください`,
+    );
+  }
+  const seen = new Set<number>();
+  const thresholds: ViolationScoreThreshold[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) {
+      throw validationError('violationScoreThresholds の要素はオブジェクトで指定してください');
+    }
+    if (
+      typeof item.action !== 'string' ||
+      !(VIOLATION_SCORE_THRESHOLD_ACTIONS as readonly string[]).includes(item.action)
+    ) {
+      throw validationError('violationScoreThresholds の処置種別が不正です');
+    }
+    const points = requireScoreInteger(
+      item.points,
+      1,
+      MAX_VIOLATION_SCORE_THRESHOLD_POINTS,
+      'violationScoreThresholds.points',
+    );
+    if (seen.has(points)) {
+      throw validationError('violationScoreThresholds のポイントが重複しています');
+    }
+    seen.add(points);
+    thresholds.push({
+      points,
+      action: item.action as ViolationScoreThresholdAction,
+      timeoutMinutes:
+        item.timeoutMinutes === undefined
+          ? 10
+          : requireScoreInteger(
+              item.timeoutMinutes,
+              1,
+              MAX_VIOLATION_SCORE_TIMEOUT_MINUTES,
+              'violationScoreThresholds.timeoutMinutes',
+            ),
+    });
+  }
+  return thresholds.sort((a, b) => a.points - b.points);
 }
