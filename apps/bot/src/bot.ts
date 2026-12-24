@@ -46,6 +46,14 @@ import {
   type XpRewardRoleReconciliationResult,
 } from './plugins/xp-reward-roles.js';
 import { normalizeMbtiConfig } from './plugins/mbti.js';
+import { normalizeOnboardingConfig } from './plugins/onboarding.js';
+import {
+  findOnboardingWelcomeTestSendReplay,
+  listOnboardingWelcomeChannels,
+  sendOnboardingWelcomeTestMessage,
+  type OnboardingWelcomeChannelItem,
+  type OnboardingWelcomeTestSendResult,
+} from './health/onboarding-welcome.js';
 import {
   CONSENT_CUSTOM_ID_PREFIX,
   handleConsentButton,
@@ -1864,6 +1872,60 @@ export class HertaBot {
     input: ManualBirthdayDeliveryInput,
   ): Promise<ManualBirthdayDeliveryResult> {
     return runManualBirthdayDeliveryForGuild(guildId, input);
+  }
+
+  /**
+   * Onboarding ウェルカム設定の内部 API (Herta #1250) 用:
+   * Admin のチャンネル picker へ、Bot が閲覧・投稿できる
+   * テキストチャンネル一覧を返す。
+   */
+  async getOnboardingWelcomeChannels(
+    guildId: string,
+  ): Promise<OnboardingWelcomeChannelItem[] | null> {
+    return listOnboardingWelcomeChannels(this.client, guildId);
+  }
+
+  /**
+   * Onboarding ウェルカム設定の内部 API (Herta #1250) 用:
+   * 現在保存されている設定でテスト送信する。プラグインが有効化
+   * されていない Guild (config が引けない) では理由コード
+   * plugin_not_enabled を結果として返す (誕生日手動配信と同じ流儀)。
+   */
+  async runOnboardingWelcomeTestSend(
+    guildId: string,
+    input: { channelId: string; deadlineAt?: number; requestId?: string },
+  ): Promise<OnboardingWelcomeTestSendResult> {
+    // 冪等リプレイは保存済み設定のゲートより先に解決する。送信後に
+    // プラグインが無効化されたり DB 読込が失敗したりしても、投稿
+    // 済みメッセージの結果をリトライへ返せるようにするため (ゲート
+    // を先に通すと、投稿済みなのに plugin_not_enabled や 503 が返り、
+    // 呼び出し側の監査に sent が残らない)。
+    if (input.requestId) {
+      const replay = await findOnboardingWelcomeTestSendReplay(
+        guildId,
+        input.requestId,
+        input.channelId,
+      );
+      if (replay) return replay;
+    }
+    // テスト送信は「いま保存した設定」で送るのが前提なので、Plugin
+    // 設定キャッシュ (TTL 60秒) を経由せず DB から直接読む
+    // (xp-level の sweep と同じ方式)。loader 経由だと DB 読込エラーが
+    // 握り潰されて plugin_not_enabled に化けるため、ここではエラーを
+    // そのまま伝播させ、route 側で 503 に倒す。
+    const plugin = await this.prisma.guildPlugin.findUnique({
+      where: { guildId_pluginId: { guildId, pluginId: 'onboarding' } },
+      select: { enabled: true, config: true },
+    });
+    if (!plugin?.enabled) return { status: 'plugin_not_enabled' };
+    const config = normalizeOnboardingConfig(plugin.config);
+    if (!config.enabled) return { status: 'plugin_not_enabled' };
+    return sendOnboardingWelcomeTestMessage(this.client, guildId, {
+      channelId: input.channelId,
+      config,
+      ...(input.deadlineAt !== undefined ? { deadlineAt: input.deadlineAt } : {}),
+      ...(input.requestId !== undefined ? { requestId: input.requestId } : {}),
+    });
   }
 
   async reconcileGuildXpRewardRoles(event: XpRoleSweepEvent): Promise<void> {
