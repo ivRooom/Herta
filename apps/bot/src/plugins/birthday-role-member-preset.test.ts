@@ -3,6 +3,15 @@ import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runBirthdayRoleCycle } from './birthday-role.js';
 
+// 背景画像の取得経路 (packages/birthday-card) は SSRF 対策として
+// 接続前に宛先の DNS 解決を検証し、解決できない宛先は fail-closed
+// で拒否する。このテストのフィクスチャホスト (cdn.example.invalid)
+// は実在せず実解決できないため、DNS 解決だけを公開アドレスへの
+// 解決として差し替える。fetch 自体は各テストのスタブが応答する。
+vi.mock('node:dns/promises', () => ({
+  lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+}));
+
 // Cycle-level tests for per-recipient card presets (#1921
 // R3-H). The ivrm path must render each member's card with
 // their own preset pick — a database definition (background +
