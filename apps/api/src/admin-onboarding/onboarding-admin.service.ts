@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import type { OnboardingBotGateway } from './onboarding-bot-gateway';
 import { guildNotFoundError, validationError } from './onboarding-admin.errors';
 import {
@@ -73,6 +73,8 @@ export interface TestSendInput {
 
 @Injectable()
 export class OnboardingAdminService {
+  private readonly logger = new Logger(OnboardingAdminService.name);
+
   constructor(
     private readonly prisma: OnboardingAdminPrismaClient,
     private readonly botGateway: OnboardingBotGateway,
@@ -221,25 +223,35 @@ export class OnboardingAdminService {
 
     const result = await this.botGateway.testSend(guildId, channelId);
 
-    await this.prisma.auditLog.create({
-      data: {
-        guildId,
-        actorId,
-        event: 'onboarding.welcome.test_send',
-        targetType: 'guild_plugin_config',
-        targetId: guildId,
-        changes: {},
-        metadata: {
-          source: 'dashboard',
-          pluginId: ONBOARDING_PLUGIN_ID,
-          channelId: result.channelId,
-          messageId: result.messageId,
-          cardAttached: result.cardAttached,
-          outcome: 'sent',
+    // 結果の記録は best-effort とする。投稿は既に成立しているため、
+    // ここで失敗して呼び出し側をエラーにすると、リトライで二重投稿
+    // になる。attempt 行は残るので試行自体は追跡できる。
+    try {
+      await this.prisma.auditLog.create({
+        data: {
+          guildId,
+          actorId,
+          event: 'onboarding.welcome.test_send',
+          targetType: 'guild_plugin_config',
+          targetId: guildId,
+          changes: {},
+          metadata: {
+            source: 'dashboard',
+            pluginId: ONBOARDING_PLUGIN_ID,
+            channelId: result.channelId,
+            messageId: result.messageId,
+            cardAttached: result.cardAttached,
+            outcome: 'sent',
+          },
+          severity: 'info',
         },
-        severity: 'info',
-      },
-    });
+      });
+    } catch (error) {
+      this.logger.warn(
+        `ウェルカムテスト送信の結果監査の記録に失敗しました (guildId=${guildId}, messageId=${result.messageId})`,
+        error instanceof Error ? error.stack : undefined,
+      );
+    }
 
     return {
       status: 'sent' as const,

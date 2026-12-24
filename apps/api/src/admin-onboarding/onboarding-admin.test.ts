@@ -43,10 +43,17 @@ class FakePrisma implements OnboardingAdminPrismaClient {
   pluginRowExists = true;
   auditEntries: AuditEntry[] = [];
   auditCreateError: Error | null = null;
+  auditCreateCalls = 0;
+  /** 指定した呼び出し回数 (1始まり) の create だけを失敗させる */
+  auditCreateErrorOnCall: number | null = null;
 
   auditLog = {
     create: async (args: Record<string, unknown>): Promise<unknown> => {
+      this.auditCreateCalls += 1;
       if (this.auditCreateError) throw this.auditCreateError;
+      if (this.auditCreateErrorOnCall === this.auditCreateCalls) {
+        throw new Error('audit write failed');
+      }
       this.auditEntries.push(args as unknown as AuditEntry);
       return {};
     },
@@ -413,6 +420,24 @@ describe('OnboardingAdminService.listChannels / testSend', () => {
         cardAttached: true,
         outcome: 'sent',
       },
+    });
+  });
+
+  it('testSend は結果監査の記録が失敗しても送信結果を返す', async () => {
+    const prisma = new FakePrisma();
+    prisma.auditCreateErrorOnCall = 2; // attempt は成功し、follow-up で失敗
+    const { service, gateway } = makeService(prisma);
+    const result = await service.testSend(GUILD_ID, { actorId: 'admin-1' });
+    expect(result).toEqual({
+      status: 'sent',
+      channelId: CHANNEL_ID,
+      messageId: '999999999999999999',
+      cardAttached: true,
+    });
+    expect(gateway.lastTestSendChannelId).toBe(CHANNEL_ID);
+    expect(prisma.auditEntries).toHaveLength(1);
+    expect(prisma.auditEntries[0]?.data).toMatchObject({
+      metadata: { outcome: 'attempted' },
     });
   });
 

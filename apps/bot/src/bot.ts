@@ -1895,12 +1895,16 @@ export class HertaBot {
     input: { channelId: string; deadlineAt?: number },
   ): Promise<OnboardingWelcomeTestSendResult> {
     // テスト送信は「いま保存した設定」で送るのが前提なので、Plugin
-    // 設定キャッシュ (TTL 60秒) を無効化して DB から読み直す。
-    // 無効化しないと保存直後のテストで旧設定が投稿され得る。
-    this.pluginCache.invalidate(guildId);
-    const rawConfig = await this.pluginLoader.getGuildPluginConfig(guildId, 'onboarding');
-    if (!rawConfig) return { status: 'plugin_not_enabled' };
-    const config = normalizeOnboardingConfig(rawConfig);
+    // 設定キャッシュ (TTL 60秒) を経由せず DB から直接読む
+    // (xp-level の sweep と同じ方式)。loader 経由だと DB 読込エラーが
+    // 握り潰されて plugin_not_enabled に化けるため、ここではエラーを
+    // そのまま伝播させ、route 側で 503 に倒す。
+    const plugin = await this.prisma.guildPlugin.findUnique({
+      where: { guildId_pluginId: { guildId, pluginId: 'onboarding' } },
+      select: { enabled: true, config: true },
+    });
+    if (!plugin?.enabled) return { status: 'plugin_not_enabled' };
+    const config = normalizeOnboardingConfig(plugin.config);
     if (!config.enabled) return { status: 'plugin_not_enabled' };
     return sendOnboardingWelcomeTestMessage(this.client, guildId, {
       channelId: input.channelId,
