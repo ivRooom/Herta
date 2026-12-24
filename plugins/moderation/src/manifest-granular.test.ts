@@ -8,6 +8,10 @@ describe('Moderation granular manifest', () => {
     expect(moderationManifest.version).toBe('2.6.0');
     expect(properties).toHaveProperty('autoMentionLimit');
     expect(properties).toHaveProperty('autoSafeBrowsingEnabled');
+    expect(properties).toHaveProperty('violationScoreEnabled');
+    expect(properties).toHaveProperty('violationScoreDecayDays');
+    expect(properties).toHaveProperty('violationScorePoints');
+    expect(properties).toHaveProperty('violationScoreThresholds');
     expect(properties).toHaveProperty('autoBurstScope');
     expect(properties).toHaveProperty('autoDuplicateScope');
     expect(properties).toHaveProperty('autoDuplicateMinimumLength');

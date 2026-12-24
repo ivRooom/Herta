@@ -29,6 +29,16 @@ import {
 } from './service.js';
 import { evaluateSpamImageFindings, type SpamImageAttachmentInput } from './spam-image.js';
 import { listActiveModerationSpamImageHashes } from './spam-image-registry.js';
+import {
+  normalizeModerationViolationScoreConfig,
+  selectCrossedViolationScoreThreshold,
+  violationScorePointsForKind,
+  type ViolationScoreThreshold,
+} from './violation-score-config.js';
+import {
+  recordModerationViolationScore,
+  recordModerationViolationThresholdAction,
+} from './violation-score-service.js';
 import { waitForModerationTargetOperation } from './target-operation-lock.js';
 import {
   buildAutomaticAlertEmbed,
@@ -365,17 +375,210 @@ async function observeAutomaticModeration(
   }
 
   const enforcement = selectStrongestEnforcement(insertedFindings);
-  if (!enforcement) return;
+  if (enforcement) {
+    const decision = !enforcementConfig.autoEnforcementEnabled
+      ? 'disabled'
+      : enforcement.policy.action === 'observe'
+        ? 'observe'
+        : 'execute';
+    await recordAutomaticDecisionTrace(context, message, enforcement, decision);
+    if (decision === 'execute') {
+      await executeAutomaticEnforcement(context, message, enforcement, insertedFindings);
+    }
+  }
 
-  const decision = !enforcementConfig.autoEnforcementEnabled
-    ? 'disabled'
-    : enforcement.policy.action === 'observe'
-      ? 'observe'
-      : 'execute';
-  await recordAutomaticDecisionTrace(context, message, enforcement, decision);
-  if (decision !== 'execute') return;
+  // 違反点数はルール別処置の実行有無とは独立に、検知の記録をもって加算する。
+  // 点数処置は累積が閾値を新たに跨いだ時だけ発火し、同一検知への直接処置とは
+  // 役割を分ける（二重処罰の回避）。
+  await applyViolationScores(context, message, insertedFindings);
+}
 
-  await executeAutomaticEnforcement(context, message, enforcement, insertedFindings);
+async function applyViolationScores(
+  context: ModerationAutomaticRuntimeContext,
+  message: ModerationMessage,
+  insertedFindings: InsertedFinding[],
+): Promise<void> {
+  const scoreConfig = normalizeModerationViolationScoreConfig(context.config);
+  if (!scoreConfig.violationScoreEnabled) return;
+  const actorId = getBotActorId(context.client);
+
+  for (const inserted of insertedFindings) {
+    if (!inserted.detectionId) continue;
+    const points = violationScorePointsForKind(scoreConfig, inserted.finding.kind);
+    if (points <= 0) continue;
+
+    try {
+      const result = await recordModerationViolationScore(context.prisma, {
+        guildId: context.guildId,
+        userId: message.author.id,
+        detectionId: inserted.detectionId,
+        detectionKind: inserted.finding.kind,
+        points,
+        occurredAt: new Date(message.createdTimestamp),
+        decayDays: scoreConfig.violationScoreDecayDays,
+      });
+      if (!result.inserted || !result.event) continue;
+
+      const crossed = selectCrossedViolationScoreThreshold(
+        scoreConfig.violationScoreThresholds,
+        result.scoreBefore,
+        result.scoreAfter,
+      );
+      if (!crossed) continue;
+
+      const recorded = await recordModerationViolationThresholdAction(context.prisma, {
+        guildId: context.guildId,
+        userId: message.author.id,
+        threshold: crossed,
+        scoreEventId: result.event.id,
+        scoreAfter: result.scoreAfter,
+      });
+      if (!recorded) continue;
+
+      context.logger.info(
+        {
+          guildId: context.guildId,
+          targetUserId: message.author.id,
+          detectionKind: inserted.finding.kind,
+          points,
+          scoreAfter: result.scoreAfter,
+          thresholdPoints: crossed.points,
+          action: crossed.action,
+        },
+        'Moderation違反点数が閾値に到達しました',
+      );
+
+      if (actorId) {
+        await executeViolationScoreThreshold(context, message, {
+          threshold: crossed,
+          scoreAfter: result.scoreAfter,
+          detectionId: inserted.detectionId,
+          actorId,
+        });
+      }
+    } catch (error) {
+      context.logger.warn(
+        {
+          err: error,
+          guildId: context.guildId,
+          messageId: message.id,
+          detectionKind: inserted.finding.kind,
+        },
+        'Moderation違反点数の加算に失敗しました',
+      );
+    }
+  }
+}
+
+async function executeViolationScoreThreshold(
+  context: ModerationAutomaticRuntimeContext,
+  message: ModerationMessage,
+  input: {
+    threshold: ViolationScoreThreshold;
+    scoreAfter: number;
+    detectionId: string;
+    actorId: string;
+  },
+): Promise<void> {
+  const policy: AutomaticEnforcementPolicy = {
+    selector: `violation_score:${input.threshold.points}`,
+    action: input.threshold.action,
+    severity: 'high',
+    timeoutMinutes: input.threshold.timeoutMinutes,
+    roleId: null,
+    warningMessage: null,
+    banDeleteMessageSeconds: 0,
+  };
+  const reason = `違反点数が閾値 ${input.threshold.points} 点に到達（現在 ${input.scoreAfter} 点）`;
+  let actionError: unknown;
+  const releaseTargetOperation =
+    policy.action === 'timeout'
+      ? await waitForModerationTargetOperation(context.guildId, message.author.id)
+      : null;
+
+  try {
+    try {
+      assertAutomaticTargetCanBeModerated(message, policy);
+      if (policy.action === 'blacklist') {
+        await upsertModerationBlacklistEntry(context.prisma, {
+          guildId: context.guildId,
+          userId: message.author.id,
+          reason,
+          originDetectionId: input.detectionId,
+          createdBy: input.actorId,
+        });
+      }
+      await executeAutomaticDiscordAction(message, policy, reason);
+    } catch (error) {
+      actionError = error;
+    }
+
+    const caseAction = enforcementActionToCaseAction(policy.action);
+    if (caseAction) {
+      try {
+        const durationSeconds = policy.action === 'timeout' ? policy.timeoutMinutes * 60 : null;
+        const expiresAt =
+          durationSeconds === null ? null : new Date(Date.now() + durationSeconds * 1000);
+        await createModerationCase(context.prisma, {
+          guildId: context.guildId,
+          action: caseAction,
+          targetUserId: message.author.id,
+          moderatorUserId: input.actorId,
+          reason,
+          status: actionError ? 'failed' : undefined,
+          durationSeconds,
+          expiresAt,
+          source: 'automatic',
+          originDetectionId: input.detectionId,
+        });
+      } catch (error) {
+        context.logger.error(
+          { err: error, guildId: context.guildId, detectionId: input.detectionId },
+          '違反点数閾値処置のCase記録に失敗しました',
+        );
+        if (!actionError) actionError = error;
+      }
+    }
+  } finally {
+    releaseTargetOperation?.();
+  }
+
+  try {
+    await recordModerationAutomaticEventAudit(context.prisma, {
+      guildId: context.guildId,
+      actorId: input.actorId,
+      event: actionError
+        ? 'moderation.violation_score.threshold_failed'
+        : 'moderation.violation_score.threshold_executed',
+      targetUserId: message.author.id,
+      detectionId: input.detectionId,
+      metadata: {
+        action: policy.action,
+        thresholdPoints: input.threshold.points,
+        scoreAfter: input.scoreAfter,
+        channelId: message.channelId,
+        messageId: message.id,
+        actionOutcome: actionError ? 'failed' : 'executed',
+        discordErrorCode: actionError ? getDiscordErrorCode(actionError) : null,
+        discordHttpStatus: actionError ? getDiscordHttpStatus(actionError) : null,
+      },
+      severity: actionError ? 'critical' : 'warning',
+    });
+  } catch (error) {
+    context.logger.warn({ err: error }, '違反点数閾値処置のAudit Log保存に失敗しました');
+  }
+
+  if (actionError) {
+    context.logger.warn(
+      {
+        err: actionError,
+        guildId: context.guildId,
+        action: policy.action,
+        targetUserId: message.author.id,
+      },
+      '違反点数閾値処置に失敗しました',
+    );
+  }
 }
 
 async function recordAutomaticDecisionTrace(

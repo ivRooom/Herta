@@ -133,6 +133,40 @@ export {
 } from './enforcement-service.js';
 export type { ModerationBlacklistEntry } from './enforcement-service.js';
 export {
+  DEFAULT_MODERATION_VIOLATION_SCORE_CONFIG,
+  DEFAULT_VIOLATION_SCORE_POINTS,
+  DEFAULT_VIOLATION_SCORE_THRESHOLDS,
+  VIOLATION_SCORE_DETECTION_KINDS,
+  VIOLATION_SCORE_THRESHOLD_ACTIONS,
+  normalizeModerationViolationScoreConfig,
+  selectCrossedViolationScoreThreshold,
+  violationScorePointsForKind,
+} from './violation-score-config.js';
+export type {
+  ModerationViolationScoreConfig,
+  ViolationScoreDetectionKind,
+  ViolationScorePointsEntry,
+  ViolationScoreThreshold,
+  ViolationScoreThresholdAction,
+} from './violation-score-config.js';
+export {
+  createModerationViolationScoreIdempotencyKey,
+  createModerationViolationThresholdActionIdempotencyKey,
+  getModerationViolationScoreSummary,
+  listModerationViolationOffenders,
+  listModerationViolationScoreEvents,
+  listModerationViolationThresholdActions,
+  recordModerationViolationScore,
+  recordModerationViolationThresholdAction,
+} from './violation-score-service.js';
+export type {
+  ModerationViolationOffender,
+  ModerationViolationScoreEventRecord,
+  ModerationViolationScoreSummary,
+  ModerationViolationThresholdActionRecord,
+  RecordModerationViolationScoreResult,
+} from './violation-score-service.js';
+export {
   createModerationAutomaticEvents,
   resetModerationAutomaticDetector,
 } from './automatic-runtime.js';
