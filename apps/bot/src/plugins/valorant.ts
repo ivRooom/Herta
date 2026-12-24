@@ -267,7 +267,10 @@ async function handleMyId(
 export const VALORANT_STORE_PORTAL_URL = 'https://member.ivrm.jp/games/valorant';
 
 /**
- * `/valorant store` の応答 (ログイン方法を並べた Embed＋リンクボタン) を組み立てる (#1152)。
+ * 連携案内 (ログイン方法を並べた Embed＋リンクボタン) を組み立てる (#1152)。
+ * #1243 で入口コマンドとしての `/valorant store` は廃止され、この案内は
+ * ストア表示コマンドの未連携・認証切れフォールバックと、`/valorant login`
+ * の選択画面で「拡張機能でログイン」を選んだ場合の表示に使う。
  * Cookie の取得は Bot では行わず、ポータル＋拡張 (または貼り付け) が担う。
  * 有効・無効の正本はポータル側フラグ `VALORANT_STORE_ENABLED` で、ページ側が
  * fail-closed するため、Bot 側に専用の Guild 設定は持たない。
@@ -349,21 +352,15 @@ export function buildValorantLoginMethodChoiceMessage(ownerId: string) {
   return { embeds: [embed], components: [row] };
 }
 
-async function handleStoreLink(interaction: ChatInputCommandInteraction): Promise<void> {
-  const message = buildValorantStoreLinkMessage(interaction.user.id);
-  if (interaction.replied || interaction.deferred) {
-    await interaction.followUp({ ...message, flags: MessageFlags.Ephemeral });
-    return;
-  }
-  await interaction.reply({ ...message, flags: MessageFlags.Ephemeral });
-}
-
 /**
  * ストア表示コマンド3種 (#1153) の共通フロー。Bot API
  * (valorant-store-api.ts) から実行者自身のビューを取り、状態ごとに
- * 出し分ける: 未連携・メンバー不在・認証切れは入口コマンド (#1152) の
- * 連携案内を再利用し、フラグ OFF と取得失敗は fail-soft の文面にする。
- * API のライブ取得が遅い場合があるため、先に ephemeral で defer する。
+ * 出し分ける: 未連携・メンバー不在・認証切れは連携案内 (#1152) を
+ * 再利用し、フラグ OFF と取得失敗は fail-soft の文面にする。
+ * API のライブ取得が遅い場合があるため、先に defer する。
+ * #1243 で store (旧 daily) は公開投稿に変更した (フォールバックの
+ * 連携案内も公開になるが、私的な情報は含まない)。nightmarket /
+ * wallet は従来どおり ephemeral。
  */
 async function handleStoreView(
   interaction: ChatInputCommandInteraction,
@@ -377,7 +374,8 @@ async function handleStoreView(
     );
     return;
   }
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  // #1243: store は公開投稿、nightmarket / wallet は ephemeral のまま
+  await interaction.deferReply(kind === 'daily' ? {} : { flags: MessageFlags.Ephemeral });
   const result = await fetchValorantStoreToday(config, {
     discordUserId: interaction.user.id,
     guildId: interaction.guildId!,
@@ -416,7 +414,7 @@ async function handleStoreView(
   } else if (kind === 'nightmarket') {
     await interaction.editReply({
       embeds: buildValorantNightMarketEmbeds(view),
-      // #1200: ポータルへの導線を daily と揃える
+      // #1200: ポータルへの導線を store と揃える
       components: buildValorantStorePortalComponents(),
     });
   } else if (!view.wallet) {
@@ -477,10 +475,12 @@ async function handleRankingView(interaction: ChatInputCommandInteraction): Prom
 }
 
 /**
- * S10-19 (#1159): `/valorant daily` のボタン (アクセサリー／
- * バンドル) の処理。Bot API は本人のストアしか返さないため、
- * customId の所有者本人以外は取得せず案内だけを返す。応答は
- * 押した本人にだけ見える (ephemeral)。
+ * S10-19 (#1159): `/valorant store` のボタン (アクセサリー) と、
+ * 旧メッセージに残るバンドルボタンの処理。Bot API は本人のストア
+ * しか返さないため、customId の所有者本人以外は取得せず案内だけを
+ * 返す。#1243 でアクセサリー表示は store 本体に合わせて公開投稿に
+ * 揃えた (バンドルはボタン自体を廃止したため、旧ボタン経由の表示は
+ * ephemeral のまま)。
  */
 async function handleValorantStoreButton(interaction: ButtonInteraction): Promise<void> {
   const parsed = parseValorantStoreButton(interaction.customId);
@@ -488,7 +488,7 @@ async function handleValorantStoreButton(interaction: ButtonInteraction): Promis
   if (interaction.user.id !== parsed.ownerId) {
     await interaction.reply({
       content:
-        'このボタンは、ストアを表示した本人だけが使えます。自分のストアは /valorant daily で確認できます。',
+        'このボタンは、ストアを表示した本人だけが使えます。自分のストアは /valorant store で確認できます。',
       flags: MessageFlags.Ephemeral,
     });
     return;
@@ -501,7 +501,10 @@ async function handleValorantStoreButton(interaction: ButtonInteraction): Promis
     });
     return;
   }
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  // #1243: アクセサリー表示は公開投稿、旧バンドルボタン経由は ephemeral のまま
+  await interaction.deferReply(
+    parsed.action === 'accessory' ? {} : { flags: MessageFlags.Ephemeral },
+  );
   const result = await fetchValorantStoreToday(config, {
     discordUserId: interaction.user.id,
     guildId: interaction.guildId!,
@@ -3579,11 +3582,9 @@ export const valorantPlugin = definePlugin<ValorantPluginConfig, unknown, Prisma
           } else if (subcommand === 'myid') {
             await handleMyId(interaction, context.prisma);
           } else if (subcommand === 'store') {
-            await handleStoreLink(interaction);
+            await handleStoreView(interaction, 'daily');
           } else if (subcommand === 'login') {
             await handleValorantMobileLogin(interaction);
-          } else if (subcommand === 'daily') {
-            await handleStoreView(interaction, 'daily');
           } else if (subcommand === 'nightmarket') {
             await handleStoreView(interaction, 'nightmarket');
           } else if (subcommand === 'wallet') {
