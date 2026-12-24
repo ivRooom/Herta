@@ -492,6 +492,23 @@ describe('OnboardingAdminService.listChannels / testSend', () => {
     expect(gateway.lastTestSendChannelId).toBe('555555555555555555');
   });
 
+  it('testSend は明示 channelId の場合、プラグイン無効でも判定を Bot へ委ねる', async () => {
+    // 同じ requestId のリトライでは Bot が保持した送信結果をゲート
+    // より先に返すため、API 側の事前チェックで弾いてはいけない。
+    // 新規送信の可否は Bot の plugin_not_enabled が決める。
+    const prisma = new FakePrisma();
+    prisma.pluginEnabled = false;
+    const { service, gateway } = makeService(prisma);
+    const result = await service.testSend(GUILD_ID, {
+      actorId: 'admin-1',
+      channelId: '555555555555555555',
+      requestId: 'retry-key-replay',
+    });
+    expect(result).toMatchObject({ status: 'sent', channelId: '555555555555555555' });
+    expect(gateway.lastTestSendChannelId).toBe('555555555555555555');
+    expect(gateway.lastTestSendRequestId).toBe('retry-key-replay');
+  });
+
   it('投稿先が未設定なら 400、プラグイン無効なら 400', async () => {
     const prisma = new FakePrisma();
     prisma.pluginConfig = { ...prisma.pluginConfig, welcomeChannelId: null };
@@ -542,6 +559,25 @@ describe('FetchOnboardingBotGateway', () => {
     const gateway = makeGateway('http://bot:3000/', captured);
     await gateway.listChannels(GUILD_ID);
     expect(captured.url).toBe(`http://bot:3000/internal/guilds/${GUILD_ID}/onboarding/channels`);
+  });
+
+  it('Bot の channel_conflict は検証エラーへ写像する', async () => {
+    const fetchFn = async () =>
+      ({
+        ok: false,
+        status: 409,
+        json: async () => ({ status: 'channel_conflict' }),
+      }) as unknown as Response;
+    const gateway = new FetchOnboardingBotGateway({
+      baseUrl: 'http://bot:3000/healthz',
+      secret: SECRET,
+      fetchFn: fetchFn as typeof fetch,
+    });
+    await expectErrorCode(
+      gateway.testSend(GUILD_ID, CHANNEL_ID, 'retry-key-123'),
+      400,
+      'validation_failed',
+    );
   });
 });
 

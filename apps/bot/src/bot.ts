@@ -48,6 +48,7 @@ import {
 import { normalizeMbtiConfig } from './plugins/mbti.js';
 import { normalizeOnboardingConfig } from './plugins/onboarding.js';
 import {
+  findOnboardingWelcomeTestSendReplay,
   listOnboardingWelcomeChannels,
   sendOnboardingWelcomeTestMessage,
   type OnboardingWelcomeChannelItem,
@@ -1894,6 +1895,19 @@ export class HertaBot {
     guildId: string,
     input: { channelId: string; deadlineAt?: number; requestId?: string },
   ): Promise<OnboardingWelcomeTestSendResult> {
+    // 冪等リプレイは保存済み設定のゲートより先に解決する。送信後に
+    // プラグインが無効化されたり DB 読込が失敗したりしても、投稿
+    // 済みメッセージの結果をリトライへ返せるようにするため (ゲート
+    // を先に通すと、投稿済みなのに plugin_not_enabled や 503 が返り、
+    // 呼び出し側の監査に sent が残らない)。
+    if (input.requestId) {
+      const replay = await findOnboardingWelcomeTestSendReplay(
+        guildId,
+        input.requestId,
+        input.channelId,
+      );
+      if (replay) return replay;
+    }
     // テスト送信は「いま保存した設定」で送るのが前提なので、Plugin
     // 設定キャッシュ (TTL 60秒) を経由せず DB から直接読む
     // (xp-level の sweep と同じ方式)。loader 経由だと DB 読込エラーが

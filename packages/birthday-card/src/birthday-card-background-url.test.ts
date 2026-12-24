@@ -180,6 +180,53 @@ describe('fetchBirthdayCardBackgroundImage', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
+    it('DNS解決が共有deadlineを超えたら待たずに拒否する', async () => {
+      const fetchMock = stubFetch(async () => new Response(null, { status: 200 }));
+
+      await expect(
+        fetchBirthdayCardBackgroundImage(BACKGROUND_URL, {
+          // 解決が終わらない resolver でも、signal の期限で打ち切る
+          resolveHost: () => new Promise<string[]>(() => {}),
+          signal: AbortSignal.timeout(50),
+        }),
+      ).resolves.toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('DNS解決には共有deadlineのsignalが渡る', async () => {
+      const png = await createSolidPng(12, 34, 56);
+      stubFetch(async () => new Response(toBody(png), { status: 200 }));
+      const signal = AbortSignal.timeout(5_000);
+      let receivedSignal: AbortSignal | undefined;
+      const result = await fetchBirthdayCardBackgroundImage(BACKGROUND_URL, {
+        resolveHost: async (_hostname, resolveSignal) => {
+          receivedSignal = resolveSignal;
+          return [PUBLIC_IP];
+        },
+        signal,
+      });
+      expect(result?.equals(png)).toBe(true);
+      expect(receivedSignal).toBe(signal);
+    });
+
+    it('特殊用途IPv6リテラル宛先はfetchせずに拒否する', async () => {
+      const fetchMock = stubFetch(async () => new Response(null, { status: 200 }));
+
+      await expect(
+        fetchBirthdayCardBackgroundImage('https://[fec0::1]/bg.png', publicDns),
+      ).resolves.toBeNull();
+      await expect(
+        fetchBirthdayCardBackgroundImage('https://[2002:a00:5::]/bg.png', publicDns),
+      ).resolves.toBeNull();
+      await expect(
+        fetchBirthdayCardBackgroundImage('https://[::a00:5]/bg.png', publicDns),
+      ).resolves.toBeNull();
+      await expect(
+        fetchBirthdayCardBackgroundImage('https://[64:ff9b:1::a00:5]/bg.png', publicDns),
+      ).resolves.toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     it('リダイレクト先がプライベート宛先なら、その先をfetchせずに拒否する', async () => {
       const fetchMock = stubFetch(
         async () =>
@@ -246,6 +293,12 @@ describe('isPublicIpAddress', () => {
     expect(isPublicIpAddress('8.8.8.8')).toBe(true);
     expect(isPublicIpAddress('2606:2800:220:1:248:1893:25c8:1946')).toBe(true);
     expect(isPublicIpAddress('::ffff:8.8.8.8')).toBe(true);
+    // 6to4 (2002::/16) は埋め込み IPv4 が公開なら受け付ける
+    expect(isPublicIpAddress('2002:808:808::')).toBe(true);
+    // IPv4-compatible (::/96) も埋め込み IPv4 が公開なら受け付ける
+    expect(isPublicIpAddress('::808:808')).toBe(true);
+    // NAT64 well-known (64:ff9b::/96) も埋め込み IPv4 が公開なら受け付ける
+    expect(isPublicIpAddress('64:ff9b::808:808')).toBe(true);
   });
 
   it('非公開・特殊用途アドレスを拒否する', () => {
@@ -270,6 +323,13 @@ describe('isPublicIpAddress', () => {
       '::ffff:10.0.0.5',
       '::ffff:127.0.0.1',
       '64:ff9b::a00:5',
+      '64:ff9b:1::a00:5',
+      '64:ff9b:1::808:808',
+      'fec0::1',
+      '2002:a00:5::',
+      '2002:7f00:1::',
+      '::a00:5',
+      '::7f00:1',
       '100::1',
       '2001:db8::1',
       '2001::1',

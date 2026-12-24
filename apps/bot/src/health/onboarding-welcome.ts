@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { ChannelType, PermissionFlagsBits, type Client, type GuildBasedChannel } from 'discord.js';
 import {
   normalizeOnboardingConfig,
@@ -53,6 +54,7 @@ export type OnboardingWelcomeTestSendResult =
   | { status: 'guild_not_found' }
   | { status: 'channel_not_sendable' }
   | { status: 'plugin_not_enabled' }
+  | { status: 'channel_conflict' }
   | { status: 'deadline_exceeded' };
 
 const DISCORD_ID_PATTERN = /^\d+$/;
@@ -163,11 +165,71 @@ export async function listOnboardingWelcomeChannels(
  */
 const TEST_SEND_RESULT_RETENTION_MS = 10 * 60 * 1000;
 
+/**
+ * 保持・実行中エントリは投稿先 channelId と一緒に記録する。冪等
+ * キーは「1つの論理送信」を指すため、同じキーで別のチャンネルが
+ * 指定されたら保持結果を流用せず channel_conflict を返す (別
+ * チャンネルへ投稿されたことにされてしまうのを防ぐ)。
+ */
 const retainedTestSendResults = new Map<
   string,
-  { result: OnboardingWelcomeTestSendResult; expiresAt: number }
+  { channelId: string; result: OnboardingWelcomeTestSendResult; expiresAt: number }
 >();
-const inFlightTestSends = new Map<string, Promise<OnboardingWelcomeTestSendResult>>();
+const inFlightTestSends = new Map<
+  string,
+  { channelId: string; promise: Promise<OnboardingWelcomeTestSendResult> }
+>();
+
+type TestSendLookup =
+  | { kind: 'result'; result: OnboardingWelcomeTestSendResult }
+  | { kind: 'pending'; promise: Promise<OnboardingWelcomeTestSendResult> }
+  | { kind: 'conflict' }
+  | { kind: 'miss' };
+
+function lookupTestSend(key: string, channelId: string): TestSendLookup {
+  const retained = retainedTestSendResults.get(key);
+  if (retained) {
+    if (retained.expiresAt > Date.now()) {
+      return retained.channelId === channelId
+        ? { kind: 'result', result: retained.result }
+        : { kind: 'conflict' };
+    }
+    retainedTestSendResults.delete(key);
+  }
+  const inFlight = inFlightTestSends.get(key);
+  if (inFlight) {
+    return inFlight.channelId === channelId
+      ? { kind: 'pending', promise: inFlight.promise }
+      : { kind: 'conflict' };
+  }
+  return { kind: 'miss' };
+}
+
+/**
+ * 冪等リプレイの事前解決。保持済み・実行中の同一キーがあれば、
+ * その結果 (実行中ならその完了) を返す。呼び出し側 (bot.ts) が
+ * 保存済み設定の読込・有効判定より前にこれを確認することで、
+ * 送信後にプラグインが無効化されたり DB 読込が失敗したりしても、
+ * 投稿済みメッセージの結果をリトライへ返せる。該当が無ければ
+ * null (新規送信として処理する)。
+ */
+export async function findOnboardingWelcomeTestSendReplay(
+  guildId: string,
+  requestId: string,
+  channelId: string,
+): Promise<OnboardingWelcomeTestSendResult | null> {
+  const lookup = lookupTestSend(`${guildId}:${requestId}`, channelId);
+  switch (lookup.kind) {
+    case 'result':
+      return lookup.result;
+    case 'pending':
+      return lookup.promise;
+    case 'conflict':
+      return { status: 'channel_conflict' };
+    case 'miss':
+      return null;
+  }
+}
 
 /**
  * 現在保存されている設定でテスト送信する。requestId が指定された
@@ -188,21 +250,19 @@ export async function sendOnboardingWelcomeTestMessage(
   if (!input.requestId) return executeOnboardingWelcomeTestSend(client, guildId, input);
 
   const key = `${guildId}:${input.requestId}`;
-  const retained = retainedTestSendResults.get(key);
-  if (retained) {
-    if (retained.expiresAt > Date.now()) return retained.result;
-    retainedTestSendResults.delete(key);
-  }
-  const inFlight = inFlightTestSends.get(key);
-  if (inFlight) return inFlight;
+  const lookup = lookupTestSend(key, input.channelId);
+  if (lookup.kind === 'result') return lookup.result;
+  if (lookup.kind === 'pending') return lookup.promise;
+  if (lookup.kind === 'conflict') return { status: 'channel_conflict' };
 
   const promise = executeOnboardingWelcomeTestSend(client, guildId, input);
-  inFlightTestSends.set(key, promise);
+  inFlightTestSends.set(key, { channelId: input.channelId, promise });
   try {
     const result = await promise;
     if (result.status === 'sent') {
       pruneRetainedTestSendResults();
       retainedTestSendResults.set(key, {
+        channelId: input.channelId,
         result,
         expiresAt: Date.now() + TEST_SEND_RESULT_RETENTION_MS,
       });
@@ -230,7 +290,12 @@ function pruneRetainedTestSendResults(): void {
 async function executeOnboardingWelcomeTestSend(
   client: Client,
   guildId: string,
-  input: { channelId: string; config: OnboardingConfig; deadlineAt?: number },
+  input: {
+    channelId: string;
+    config: OnboardingConfig;
+    deadlineAt?: number;
+    requestId?: string;
+  },
 ): Promise<OnboardingWelcomeTestSendResult> {
   const config = normalizeOnboardingConfig(input.config);
   if (!config.enabled) return { status: 'plugin_not_enabled' };
@@ -288,8 +353,21 @@ async function executeOnboardingWelcomeTestSend(
     content,
     allowedMentions: { parse: [] },
     ...(files ? { files } : {}),
+    // requestId がある場合は Discord の nonce で冪等化する。POST が
+    // 開始された後に応答が失われて送信が例外になると、結果が不明な
+    // まま保持対象から外れるが、同じ requestId のリトライは同じ
+    // nonce で送るため、Discord 側が既存メッセージを返して二重
+    // 投稿を防ぐ (enforceNonce)。
+    ...(input.requestId
+      ? { nonce: deriveTestSendNonce(guildId, input.requestId), enforceNonce: true }
+      : {}),
   });
   return { status: 'sent', messageId: message.id, channelId: channel.id, cardAttached };
+}
+
+/** Discord の nonce は25文字以内のため、冪等キーから決定的に導く */
+function deriveTestSendNonce(guildId: string, requestId: string): string {
+  return createHash('sha256').update(`${guildId}:${requestId}`).digest('hex').slice(0, 25);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

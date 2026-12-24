@@ -194,10 +194,6 @@ export class OnboardingAdminService {
     await this.assertGuildExists(guildId);
     const actorId = requireActorId(input.actorId);
     const requestId = resolveTestSendRequestId(input.requestId);
-    const plugin = await this.getPluginConfig(guildId);
-    if (!plugin.enabled) {
-      throw validationError('Onboarding プラグインが有効化されていません');
-    }
 
     let channelId: string;
     if (input.channelId !== undefined && input.channelId !== null) {
@@ -205,10 +201,24 @@ export class OnboardingAdminService {
         throw validationError('channelId は数字文字列で指定してください');
       }
       channelId = input.channelId;
-    } else if (plugin.config.welcomeChannelId) {
-      channelId = plugin.config.welcomeChannelId;
+      // チャンネルが明示された場合は、プラグイン有効判定を Bot 側へ
+      // 委ねる。同じ requestId のリトライでは Bot が保持した送信結果
+      // をゲートより先に返すため、送信後にプラグインが無効化されて
+      // いても投稿済みの結果が返る。新規送信では Bot が
+      // plugin_not_enabled を返し、gateway が同じ検証エラーへ
+      // 写像するので、呼び出し側から見た拒否の形は変わらない。
     } else {
-      throw validationError('投稿先チャンネルが未設定です');
+      // 投稿先が未指定の場合は保存済み設定から決める必要があるため、
+      // ここで設定を読み、有効判定も従来どおり先に行う。
+      const plugin = await this.getPluginConfig(guildId);
+      if (!plugin.enabled) {
+        throw validationError('Onboarding プラグインが有効化されていません');
+      }
+      if (plugin.config.welcomeChannelId) {
+        channelId = plugin.config.welcomeChannelId;
+      } else {
+        throw validationError('投稿先チャンネルが未設定です');
+      }
     }
 
     // 監査は Bot へ依頼する前に attempt として記録する。ここで失敗

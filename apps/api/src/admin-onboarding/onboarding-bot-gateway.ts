@@ -152,6 +152,9 @@ export class FetchOnboardingBotGateway implements OnboardingBotGateway {
     if (status === 'plugin_not_enabled') {
       throw validationError('Onboarding プラグインが有効化されていません');
     }
+    if (status === 'channel_conflict') {
+      throw validationError('requestId が別のチャンネルで使用されています');
+    }
     throw unavailableError();
   }
 }

@@ -1063,6 +1063,10 @@ export class HealthHttpServer {
         this.sendJson(response, 409, { status: 'plugin_not_enabled' });
         return;
       }
+      if (result.status === 'channel_conflict') {
+        this.sendJson(response, 409, { status: 'channel_conflict' });
+        return;
+      }
       this.sendJson(response, 400, { status: 'channel_not_sendable' });
     } catch (error) {
       this.options.logger.warn(

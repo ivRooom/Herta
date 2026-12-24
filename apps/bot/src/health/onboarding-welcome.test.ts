@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { normalizeOnboardingConfig } from '../plugins/onboarding.js';
 import {
   buildOnboardingWelcomeTestContent,
+  findOnboardingWelcomeTestSendReplay,
   parseOnboardingWelcomeTestSendInput,
   sendOnboardingWelcomeTestMessage,
   toOnboardingWelcomeChannelItems,
@@ -88,6 +89,8 @@ interface FakeSendOptions {
   content: string;
   allowedMentions: { parse: [] };
   files?: { attachment: Buffer; name: string }[];
+  nonce?: string;
+  enforceNonce?: boolean;
 }
 
 function fakeClient(options: { channel: unknown | null; guildless?: boolean }): Client {
@@ -331,5 +334,137 @@ describe('sendOnboardingWelcomeTestMessage', () => {
         config,
       }),
     ).rejects.toThrow('discord down');
+  });
+
+  it('同じ requestId で別のチャンネルを指定したら channel_conflict を返し再投稿しない', async () => {
+    const sent: FakeSendOptions[] = [];
+    const channel = fakeTextChannel(async (options) => {
+      sent.push(options);
+      return { id: 'message-bound' };
+    });
+    const config = normalizeOnboardingConfig({ welcomeCardEnabled: false });
+    const first = await sendOnboardingWelcomeTestMessage(fakeClient({ channel }), GUILD_ID, {
+      channelId: CHANNEL_ID,
+      config,
+      requestId: 'dedupe-key-channel-1',
+    });
+    expect(first).toMatchObject({ status: 'sent', messageId: 'message-bound' });
+    const conflict = await sendOnboardingWelcomeTestMessage(fakeClient({ channel }), GUILD_ID, {
+      channelId: '444444444444444444',
+      config,
+      requestId: 'dedupe-key-channel-1',
+    });
+    expect(conflict).toEqual({ status: 'channel_conflict' });
+    expect(sent).toHaveLength(1);
+  });
+
+  it('実行中の requestId に別のチャンネルを指定したら channel_conflict を返す', async () => {
+    const sent: FakeSendOptions[] = [];
+    let releaseSend: ((value: { id: string }) => void) | undefined;
+    const channel = fakeTextChannel((options) => {
+      sent.push(options);
+      return new Promise<{ id: string }>((resolve) => {
+        releaseSend = resolve;
+      });
+    });
+    const config = normalizeOnboardingConfig({ welcomeCardEnabled: false });
+    const firstPromise = sendOnboardingWelcomeTestMessage(fakeClient({ channel }), GUILD_ID, {
+      channelId: CHANNEL_ID,
+      config,
+      requestId: 'dedupe-key-channel-2',
+    });
+    const conflict = await sendOnboardingWelcomeTestMessage(fakeClient({ channel }), GUILD_ID, {
+      channelId: '444444444444444444',
+      config,
+      requestId: 'dedupe-key-channel-2',
+    });
+    expect(conflict).toEqual({ status: 'channel_conflict' });
+    releaseSend?.({ id: 'message-bound-inflight' });
+    await expect(firstPromise).resolves.toMatchObject({
+      status: 'sent',
+      messageId: 'message-bound-inflight',
+    });
+    expect(sent).toHaveLength(1);
+  });
+
+  it('requestId がある場合は Discord nonce で冪等化し、リトライでも同じ nonce を使う', async () => {
+    const sent: FakeSendOptions[] = [];
+    let attempts = 0;
+    const channel = fakeTextChannel(async (options) => {
+      sent.push(options);
+      attempts += 1;
+      // 1回目は POST 後の応答喪失を模して例外にする (結果不明)
+      if (attempts === 1) throw new Error('socket hang up');
+      return { id: 'message-nonce' };
+    });
+    const config = normalizeOnboardingConfig({ welcomeCardEnabled: false });
+    const input = { channelId: CHANNEL_ID, config, requestId: 'dedupe-key-nonce-1' };
+    await expect(
+      sendOnboardingWelcomeTestMessage(fakeClient({ channel }), GUILD_ID, input),
+    ).rejects.toThrow('socket hang up');
+    const retried = await sendOnboardingWelcomeTestMessage(
+      fakeClient({ channel }),
+      GUILD_ID,
+      input,
+    );
+    expect(retried).toMatchObject({ status: 'sent', messageId: 'message-nonce' });
+    expect(sent).toHaveLength(2);
+    expect(sent[0]?.enforceNonce).toBe(true);
+    expect(sent[0]?.nonce).toBeDefined();
+    expect(sent[0]?.nonce?.length).toBeLessThanOrEqual(25);
+    // 同じ nonce で再送されるため、Discord 側で既存メッセージに寄せられる
+    expect(sent[1]?.nonce).toBe(sent[0]?.nonce);
+    expect(sent[1]?.enforceNonce).toBe(true);
+  });
+
+  it('requestId が無い場合は nonce を付けない', async () => {
+    const sent: FakeSendOptions[] = [];
+    const channel = fakeTextChannel(async (options) => {
+      sent.push(options);
+      return { id: 'message-no-nonce' };
+    });
+    const config = normalizeOnboardingConfig({ welcomeCardEnabled: false });
+    await sendOnboardingWelcomeTestMessage(fakeClient({ channel }), GUILD_ID, {
+      channelId: CHANNEL_ID,
+      config,
+    });
+    expect(sent[0]?.nonce).toBeUndefined();
+    expect(sent[0]?.enforceNonce).toBeUndefined();
+  });
+});
+
+describe('findOnboardingWelcomeTestSendReplay', () => {
+  it('送信済みの同一キーは保持した結果を返し、未知のキーは null', async () => {
+    const channel = fakeTextChannel(async () => ({ id: 'message-replay' }));
+    const config = normalizeOnboardingConfig({ welcomeCardEnabled: false });
+    await sendOnboardingWelcomeTestMessage(fakeClient({ channel }), GUILD_ID, {
+      channelId: CHANNEL_ID,
+      config,
+      requestId: 'dedupe-key-replay-1',
+    });
+    await expect(
+      findOnboardingWelcomeTestSendReplay(GUILD_ID, 'dedupe-key-replay-1', CHANNEL_ID),
+    ).resolves.toEqual({
+      status: 'sent',
+      messageId: 'message-replay',
+      channelId: CHANNEL_ID,
+      cardAttached: false,
+    });
+    await expect(
+      findOnboardingWelcomeTestSendReplay(GUILD_ID, 'dedupe-key-unknown', CHANNEL_ID),
+    ).resolves.toBeNull();
+  });
+
+  it('保持結果と別のチャンネルなら channel_conflict を返す', async () => {
+    const channel = fakeTextChannel(async () => ({ id: 'message-replay-2' }));
+    const config = normalizeOnboardingConfig({ welcomeCardEnabled: false });
+    await sendOnboardingWelcomeTestMessage(fakeClient({ channel }), GUILD_ID, {
+      channelId: CHANNEL_ID,
+      config,
+      requestId: 'dedupe-key-replay-2',
+    });
+    await expect(
+      findOnboardingWelcomeTestSendReplay(GUILD_ID, 'dedupe-key-replay-2', '444444444444444444'),
+    ).resolves.toEqual({ status: 'channel_conflict' });
   });
 });

@@ -13,10 +13,13 @@ const BACKGROUND_FETCH_MAX_REDIRECTS = 3;
 /**
  * テスト差し替え用の依存。既定では実 fetch と実 DNS 解決を使う。
  * 宛先検証は接続前に行うため、DNS 解決も差し替え可能にしている。
+ * signal を渡すと、取得全体 (DNS 解決・接続・リダイレクト検証) が
+ * その期限を共有する。渡さない場合は既定のタイムアウトを使う。
  */
 export interface BirthdayCardBackgroundFetchDependencies {
   fetchFn?: typeof fetch;
-  resolveHost?: (hostname: string) => Promise<string[]>;
+  resolveHost?: (hostname: string, signal?: AbortSignal) => Promise<string[]>;
+  signal?: AbortSignal;
 }
 
 async function defaultResolveHost(hostname: string): Promise<string[]> {
@@ -32,7 +35,9 @@ async function defaultResolveHost(hostname: string): Promise<string[]> {
  * and all DNS-resolved addresses must be public, so loopback,
  * private, link-local and other non-global destinations are
  * rejected (SSRF guard). Redirects are followed manually so a
- * hop is never requested before it has been validated. The body
+ * hop is never requested before it has been validated. DNS
+ * resolution waits share the fetch deadline, so a slow resolver
+ * cannot hold the caller past it. The body
  * is read under the shared background byte cap, and the bytes
  * must pass both the header inspection and a real sharp decode
  * before they are trusted as a card background. Every failure
@@ -55,12 +60,12 @@ export async function fetchBirthdayCardBackgroundImage(
     return null;
   }
 
-  const signal = AbortSignal.timeout(BACKGROUND_FETCH_TIMEOUT_MS);
+  const signal = dependencies.signal ?? AbortSignal.timeout(BACKGROUND_FETCH_TIMEOUT_MS);
   let response: Response | null = null;
   let current = url;
   for (let hop = 0; hop <= BACKGROUND_FETCH_MAX_REDIRECTS; hop += 1) {
     if (current.protocol !== 'https:') return null;
-    if (!(await isPublicDestination(current, resolveHost))) return null;
+    if (!(await isPublicDestination(current, resolveHost, signal))) return null;
 
     let candidate: Response;
     try {
@@ -120,11 +125,15 @@ export async function fetchBirthdayCardBackgroundImage(
  * 接続先が公開アドレスだけかどうか。IP リテラルはそのもの、ホスト名は
  * DNS 解決した全アドレスを検査し、1つでも非公開が混ざれば拒否する
  * (ラウンドロビンやリバインディングで内部宛先が混入する経路を塞ぐ)。
- * 解決に失敗した場合も fail-closed で拒否する。
+ * 解決に失敗した場合も fail-closed で拒否する。DNS 解決の待ち時間も
+ * 取得全体の共有 deadline で打ち切る (解決が長引いて signal が
+ * abort しても、ここで待たずに拒否して呼び出し側のフォールバック
+ * へ進めるようにする)。
  */
 async function isPublicDestination(
   url: URL,
-  resolveHost: (hostname: string) => Promise<string[]>,
+  resolveHost: (hostname: string, signal?: AbortSignal) => Promise<string[]>,
+  signal: AbortSignal,
 ): Promise<boolean> {
   let hostname = url.hostname;
   if (hostname.startsWith('[') && hostname.endsWith(']')) {
@@ -135,14 +144,36 @@ async function isPublicDestination(
 
   if (isIP(hostname)) return isPublicIpAddress(hostname);
 
-  let addresses: string[];
-  try {
-    addresses = await resolveHost(hostname);
-  } catch {
-    return false;
-  }
-  if (addresses.length === 0) return false;
+  const addresses = await resolveHostWithinDeadline(resolveHost, hostname, signal);
+  if (!addresses || addresses.length === 0) return false;
   return addresses.every((address) => isPublicIpAddress(address));
+}
+
+/**
+ * DNS 解決を共有 deadline で打ち切る。解決自体は基盤側で続くことが
+ * あるが、呼び出し側の待ちは deadline で終わらせ、期限切れ・解決
+ * 失敗はいずれも null (fail-closed) に倒す。
+ */
+async function resolveHostWithinDeadline(
+  resolveHost: (hostname: string, signal?: AbortSignal) => Promise<string[]>,
+  hostname: string,
+  signal: AbortSignal,
+): Promise<string[] | null> {
+  if (signal.aborted) return null;
+  let onAbort: (() => void) | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    onAbort = () => {
+      reject(new Error('background fetch deadline exceeded during DNS resolution'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([resolveHost(hostname, signal), deadline]);
+  } catch {
+    return null;
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
 }
 
 /** グローバルに到達可能なアドレスだけを true とする (特殊用途レンジは全て拒否) */
@@ -212,11 +243,22 @@ function isPublicIpv6Groups(groups: number[]): boolean {
   if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
     return isPublicIpv4Octets([g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff]);
   }
+  // IPv4-compatible (::/96, 16進表記) も埋め込み IPv4 の規則で判定する
+  // (:: と ::1 は上のチェックで既に拒否済み)
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+    return isPublicIpv4Octets([g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff]);
+  }
+  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0x0001) return false; // 64:ff9b:1::/48 local-use NAT64
+  if (g0 === 0x2002) {
+    // 2002::/16 6to4: g1・g2 に埋め込まれた IPv4 を IPv4 側の規則で判定する
+    return isPublicIpv4Octets([g1 >> 8, g1 & 0xff, g2 >> 8, g2 & 0xff]);
+  }
   if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return false; // 100::/64 discard-only
   if (g0 === 0x2001 && g1 === 0x0db8) return false; // 2001:db8::/32 documentation
   if (g0 === 0x2001 && g1 === 0) return false; // 2001::/32 Teredo (IPv4 を埋め込む)
   if ((g0 & 0xfe00) === 0xfc00) return false; // fc00::/7 unique local
   if ((g0 & 0xffc0) === 0xfe80) return false; // fe80::/10 link-local
+  if ((g0 & 0xffc0) === 0xfec0) return false; // fec0::/10 site-local (deprecated)
   if ((g0 & 0xff00) === 0xff00) return false; // ff00::/8 multicast
   return true;
 }
