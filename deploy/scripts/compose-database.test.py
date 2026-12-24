@@ -95,6 +95,14 @@ with tempfile.TemporaryDirectory(prefix='herta-compose-') as temp:
     # topology change. The API guard stays fail-closed while it is
     # unset; only an explicit env-file value enables the relay.
     assert local['services']['api']['environment'].pop('HERTA_EXTERNAL_GAME_SESSIONS_SECRET') == values.get('HERTA_EXTERNAL_GAME_SESSIONS_SECRET', '')
+    # Welcome admin API settings (S4 #1250) are not a database topology
+    # change. The secret stays empty unless the operator env file
+    # provides it; the API guard stays fail-closed while it is unset.
+    # The bot internal API settings ride along for the channels /
+    # test-send endpoints and fail closed the same way.
+    assert local['services']['api']['environment'].pop('HERTA_WELCOME_ADMIN_SECRET') == values.get('HERTA_WELCOME_ADMIN_SECRET', '')
+    assert local['services']['api']['environment'].pop('BOT_HEALTH_URL') == values.get('BOT_HEALTH_URL', 'http://bot:3000/healthz')
+    assert local['services']['api']['environment'].pop('BOT_INTERNAL_API_SECRET') == values.get('BOT_INTERNAL_API_SECRET', '')
     # Valorant portal API settings (S6) are not a database topology change.
     # The listener stays off by default; only an explicit env-file value
     # enables it. The listen host is fixed to 0.0.0.0 so nginx on the
