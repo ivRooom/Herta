@@ -293,7 +293,9 @@ it('renders the answered view as an image card when the card flag is on', async 
     files?: { name: string }[];
     embeds?: { toJSON: () => { image?: { url: string }; description?: string } }[];
   };
-  expect(sent.content).toBe('回答済み / 獲得 10pt');
+  // Full-text guarantee: the status line is now followed by the full prompt + options in the same message text.
+  expect(sent.content).toContain('回答済み / 獲得 10pt');
+  expect(sent.content).toContain(f.publicQuestion.prompt);
   expect(sent.files).toHaveLength(1);
   expect(sent.files![0]!.name).toBe('daily-question-answered.png');
   expect(sent.embeds![0]!.toJSON().image?.url).toBe('attachment://daily-question-answered.png');
@@ -309,9 +311,9 @@ it('falls back to the prompt embed when the answered card fails to render', asyn
     files?: unknown;
     embeds?: { toJSON: () => { description?: string } }[];
   };
-  expect(sent.content).toBe('回答済み / 獲得 10pt');
+  expect(sent.content).toContain('回答済み / 獲得 10pt');
   expect(sent.files).toBeUndefined();
-  expect(sent.embeds![0]!.toJSON().description).toBe(f.publicQuestion.prompt);
+  expect(sent.content).toContain(f.publicQuestion.prompt);
 });
 it('keeps the embed-only answered view when the card flag is off', async () => {
   mocks.status.mockResolvedValue(answeredStatus);
@@ -323,9 +325,9 @@ it('keeps the embed-only answered view when the card flag is off', async () => {
     files?: unknown;
     embeds?: { toJSON: () => { description?: string } }[];
   };
-  expect(sent.content).toBe('回答済み / 獲得 10pt');
+  expect(sent.content).toContain('回答済み / 獲得 10pt');
   expect(sent.files).toBeUndefined();
-  expect(sent.embeds![0]!.toJSON().description).toBe(f.publicQuestion.prompt);
+  expect(sent.content).toContain(f.publicQuestion.prompt);
 });
 it('keeps a maximum Unicode prompt in an embed within Discord content limits', async () => {
   const prompt = '🎮'.repeat(1000);
@@ -337,7 +339,11 @@ it('keeps a maximum Unicode prompt in an embed within Discord content limits', a
     embeds: { toJSON: () => { description: string } }[];
   };
   expect(sent.content.length).toBeLessThanOrEqual(2000);
-  expect(sent.embeds[0]!.toJSON().description).toBe(prompt);
+  const allText = [
+    sent.content,
+    ...(sent.embeds ?? []).map((e) => e.toJSON().description ?? ''),
+  ].join('\n');
+  expect(allText).toContain(prompt);
 });
 it('roll-only claim completes before question controls and uses canonical receipt', async () => {
   const i = interaction('daily-bonus:2026-10-31');
@@ -467,10 +473,15 @@ it('falls back to a marked embed for the yesterday review when the card flag is 
   await handleDailyParticipation(context(), i);
   expect(mocks.renderCard).not.toHaveBeenCalled();
   const sent = vi.mocked(i.followUp).mock.calls[0]![0] as {
-    embeds: { toJSON: () => { fields?: { name: string }[] } }[];
+    content: string;
+    embeds: { toJSON: () => { description?: string; fields?: { name: string }[] } }[];
   };
-  const names = sent.embeds[0]!.toJSON().fields!.map((field) => field.name);
-  expect(names).toEqual(['選択肢 1（正解）', '選択肢 2（あなたの回答）']);
+  const allText = [
+    sent.content,
+    ...(sent.embeds ?? []).map((e) => e.toJSON().description ?? ''),
+  ].join('\n');
+  expect(allText).toContain('（正解）');
+  expect(allText).toContain('（あなたの回答）');
 });
 it('reports a void yesterday response as invalidated on the card path (#820)', async () => {
   vi.stubEnv('DAILY_QUESTION_CARD_ENABLED', 'true');
@@ -495,16 +506,20 @@ it('reports a void yesterday response as invalidated on the embed fallback (#820
   expect(mocks.renderCard).not.toHaveBeenCalled();
   const sent = vi.mocked(i.followUp).mock.calls[0]![0] as {
     content: string;
-    embeds: { toJSON: () => { fields?: { name: string }[] } }[];
+    embeds: { toJSON: () => { description?: string; fields?: { name: string }[] } }[];
   };
   expect(sent.content).toContain('この回答は無効化されました。');
   expect(sent.content).not.toContain('獲得');
   expect(sent.content).not.toContain('正解でした');
   expect(sent.content).not.toContain('不正解でした');
-  // The embed mirrors the card's factual markers (own answer / correct
-  // option) without turning them into a verdict for the void response.
-  const names = sent.embeds[0]!.toJSON().fields!.map((field) => field.name);
-  expect(names).toEqual(['選択肢 1（正解）', '選択肢 2（あなたの回答）']);
+  // The text presentation mirrors the card's factual markers (own answer /
+  // correct option) without turning them into a verdict for the void response.
+  const allText = [
+    sent.content,
+    ...(sent.embeds ?? []).map((e) => e.toJSON().description ?? ''),
+  ].join('\n');
+  expect(allText).toContain('（正解）');
+  expect(allText).toContain('（あなたの回答）');
 });
 it('reports when there were no questions yesterday (#820)', async () => {
   mocks.yesterday.mockResolvedValue({ ...yesterdayReviewFixture, entries: [] });
