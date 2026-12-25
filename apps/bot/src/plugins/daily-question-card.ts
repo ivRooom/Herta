@@ -92,37 +92,84 @@ function charWidth(codePoint: number, size: number) {
 const textWidth = (value: string, size: number) =>
   [...value].reduce((sum, c) => sum + charWidth(c.codePointAt(0)!, size), 0);
 
-/** Greedy wrap by rendered width; overflow is ellipsized so the card stays bounded. */
-export function wrapCardText(
-  value: string,
-  size: number,
-  maxWidth: number,
-  maxLines: number,
-): string[] {
-  const widthOf = (line: string) =>
-    [...line].reduce((sum, c) => sum + charWidth(c.codePointAt(0)!, size), 0);
-  const all: string[] = [];
-  for (const paragraph of value.split('\n')) {
-    let line = '';
-    let width = 0;
-    for (const ch of paragraph) {
-      const w = charWidth(ch.codePointAt(0)!, size);
-      if (line && width + w > maxWidth) {
-        all.push(line);
-        line = '';
-        width = 0;
-      }
-      line += ch;
-      width += w;
-    }
-    all.push(line);
+/** Notice shown on the card when any rendered text was dropped by wrapping. The full text always lives in the message text (daily-question-presentation). */
+export const DAILY_QUESTION_CARD_FULLTEXT_NOTICE = '問題全文はメッセージをご確認ください';
+
+export interface WrapCardTextResult {
+  lines: string[];
+  /** True when the full wrap produced more lines than fit, i.e. lines were actually dropped. Determined from the wrap result itself, never from whether the source string happens to end with '…'. */
+  truncated: boolean;
+}
+
+const WORD_ATOM = /[A-Za-z0-9]+(?:[.,%][A-Za-z0-9]+)*/g;
+
+/** Split a paragraph into atoms: ASCII words/numbers stay whole; every other character is its own atom; spaces are atoms so lines can break at them. */
+function atomsOf(paragraph: string): string[] {
+  const atoms: string[] = [];
+  let last = 0;
+  for (const m of paragraph.matchAll(WORD_ATOM)) {
+    for (const ch of paragraph.slice(last, m.index)) atoms.push(ch);
+    atoms.push(m[0]);
+    last = m.index + m[0].length;
   }
-  if (all.length <= maxLines) return all.length ? all : [''];
+  for (const ch of paragraph.slice(last)) atoms.push(ch);
+  return atoms;
+}
+
+function wrapParagraph(value: string, size: number, maxWidth: number): string[] {
+  const widthOf = (s: string) => [...s].reduce((sum, c) => sum + charWidth(c.codePointAt(0)!, size), 0);
+  const lines: string[] = [];
+  let line = '';
+  const pushLine = () => { lines.push(line.replace(/ +$/, '')); line = ''; };
+  for (const atom of atomsOf(value)) {
+    if (atom === ' ') { if (line) line += atom; continue; }
+    const w = widthOf(atom);
+    if (w > maxWidth) {
+      // A single word longer than a whole line: split it by character.
+      if (line) pushLine();
+      let chunk = '';
+      for (const ch of atom) {
+        const cw = charWidth(ch.codePointAt(0)!, size);
+        if (chunk && widthOf(chunk) + cw > maxWidth) { lines.push(chunk); chunk = ''; }
+        chunk += ch;
+      }
+      line = chunk;
+      continue;
+    }
+    if (line && widthOf(line) + w > maxWidth) pushLine();
+    line += atom;
+  }
+  lines.push(line.replace(/ +$/, ''));
+  return lines;
+}
+
+/** Word-aware wrap; reports whether lines were actually dropped. No font shrinking is applied at any length. */
+export function wrapCardTextDetailed(value: string, size: number, maxWidth: number, maxLines: number): WrapCardTextResult {
+  const widthOf = (line: string) => [...line].reduce((sum, c) => sum + charWidth(c.codePointAt(0)!, size), 0);
+  const all: string[] = [];
+  for (const paragraph of value.split('\n')) all.push(...wrapParagraph(paragraph, size, maxWidth));
+  if (all.length <= maxLines) return { lines: all.length ? all : [''], truncated: false };
   const bounded = all.slice(0, maxLines);
   let last = bounded[maxLines - 1]!;
   while (last && widthOf(last) + size > maxWidth) last = [...last].slice(0, -1).join('');
   bounded[maxLines - 1] = `${last}…`;
-  return bounded;
+  return { lines: bounded, truncated: true };
+}
+
+/** Greedy wrap by rendered width; overflow is ellipsized so the card stays bounded. */
+export function wrapCardText(value: string, size: number, maxWidth: number, maxLines: number): string[] {
+  return wrapCardTextDetailed(value, size, maxWidth, maxLines).lines;
+}
+
+/** True when the card cannot show the input's full text (prompt, any option label, or the free-text body). */
+export function isDailyQuestionCardTruncated(input: DailyQuestionCardInput): boolean {
+  if (wrapCardTextDetailed(input.prompt, 46, LEFT_WIDTH, 6).truncated) return true;
+  const isFreeText = input.format === 'free_text' || !input.options.length;
+  if (isFreeText) {
+    const body = input.result ? (input.result.selectedText ?? '（回答なし）') : `下のボタンから自由記述で回答してください（最大${input.maxTextLength}文字）`;
+    return wrapCardTextDetailed(body, 34, RIGHT_WIDTH - 96, 7).truncated;
+  }
+  return input.options.slice(0, 4).some((o) => wrapCardTextDetailed(o.label, 38, RIGHT_WIDTH - 190, 2).truncated);
 }
 
 const escapeXml = (value: string) =>
@@ -431,6 +478,12 @@ export function buildDailyQuestionCardSvg(input: DailyQuestionCardInput): string
         parts.push(text('正解', badgeX + 48, rowCy + 10, 28, DARK, bold));
       }
     });
+  }
+
+  // When any text was dropped by wrapping, the card is only a preview:
+  // say so explicitly instead of letting the ellipsis pass as the full text.
+  if (isDailyQuestionCardTruncated(input)) {
+    parts.push(text(DAILY_QUESTION_CARD_FULLTEXT_NOTICE, LEFT_X + 16, FOOTER_LINE_Y - 18, 26, CHALK_YELLOW, bold));
   }
 
   // --- Footer band ---
