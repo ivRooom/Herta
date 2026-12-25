@@ -229,11 +229,28 @@ describe('resolveAiFoundationConfig', () => {
     );
   });
 
-  it('bedrock providerはbalanced profileをglobal推論プロファイルへ解決する', () => {
+  it('bedrock providerはbalanced profileをJP推論プロファイル(Sonnet 4.6)へ解決する', () => {
     const config = resolveAiFoundationConfig({ HERTA_AI_PROVIDER: 'bedrock' });
     expect(config.provider).toBe('bedrock');
     expect(config.modelProfile).toBe('balanced');
-    expect(config.model).toBe('global.anthropic.claude-sonnet-5');
+    expect(config.model).toBe('jp.anthropic.claude-sonnet-4-6');
+  });
+
+  it('bedrock providerはallowlist内の明示モデル指定を受け付ける(Sonnet 4.6 JP / Sonnet 5 Global)', () => {
+    expect(
+      resolveAiFoundationConfig({
+        HERTA_AI_PROVIDER: 'bedrock',
+        HERTA_AI_MODEL: 'jp.anthropic.claude-sonnet-4-6',
+      }).model,
+    ).toBe('jp.anthropic.claude-sonnet-4-6');
+    // Sonnet 5 stays allowlisted for an explicit override so it can be re-enabled without a
+    // code change once the AWS account-side 403 clears; it is not the balanced resolution.
+    expect(
+      resolveAiFoundationConfig({
+        HERTA_AI_PROVIDER: 'bedrock',
+        HERTA_AI_MODEL: 'global.anthropic.claude-sonnet-5',
+      }).model,
+    ).toBe('global.anthropic.claude-sonnet-5');
   });
 
   it('bedrock providerの未登録profile(quality/economy)はinvalid_modelで拒否する', () => {
@@ -971,6 +988,31 @@ describe('BedrockInvokeModelProvider', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it('Sonnet 4.6 JPプロファイルIDでもInvokeModel URLへそのまま置く', async () => {
+    const fetchImpl = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+      expect(String(input)).toBe(
+        'https://bedrock-runtime.ap-northeast-1.amazonaws.com/model/jp.anthropic.claude-sonnet-4-6/invoke',
+      );
+      return Response.json({
+        id: 'msg_1',
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'text', text: 'world' }],
+        model: 'anthropic.claude-sonnet-4-6',
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 12, output_tokens: 7 },
+      });
+    });
+    const provider = new BedrockInvokeModelProvider({ apiKey: 'bedrock-secret', fetchImpl });
+
+    await expect(
+      provider.generate({ ...request, model: 'jp.anthropic.claude-sonnet-4-6' }),
+    ).resolves.toEqual({
+      text: 'world',
+      usage: { inputTokens: 12, outputTokens: 7, totalTokens: 19 },
+    });
+  });
+
   it('400/403/404をprovider_rejected、429/5xxをprovider_unavailableへ変換する', async () => {
     for (const status of [400, 403, 404]) {
       const provider = new BedrockInvokeModelProvider({
@@ -1694,6 +1736,16 @@ describe('cost estimation', () => {
       10_000_000,
     );
     expect(estimateBedrockCostMicroUsd('global.anthropic.claude-sonnet-5', 20, 10)).toBe(140);
+  });
+
+  it('Bedrock Sonnet 4.6 JP(Geo)推論プロファイルのpricingを算出する($3.30/$16.50、Global価格とは別)', () => {
+    expect(estimateBedrockCostMicroUsd('jp.anthropic.claude-sonnet-4-6', 1_000_000, 0)).toBe(
+      3_300_000,
+    );
+    expect(estimateBedrockCostMicroUsd('jp.anthropic.claude-sonnet-4-6', 0, 1_000_000)).toBe(
+      16_500_000,
+    );
+    expect(estimateBedrockCostMicroUsd('jp.anthropic.claude-sonnet-4-6', 20, 10)).toBe(231);
   });
 });
 

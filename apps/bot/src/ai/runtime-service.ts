@@ -1540,7 +1540,7 @@ function withBedrockRuntimePolicy(
     };
     delete next['model'];
     // Mirrors withAnthropicRuntimePolicy's 'none' handling. For the stage-1 pilot's only
-    // bedrock profile (balanced / Sonnet 5), 'none' is not a resolvable effort (see
+    // bedrock profile (balanced / Sonnet 4.6 JP), 'none' is not a resolvable effort (see
     // AI_RUNTIME_POLICY.bedrock in ai-runtime-policy.ts), so this branch is defensive: if a
     // future bedrock model cannot accept output_config at all, 'none' omits the field rather
     // than sending a placeholder.
