@@ -2,7 +2,7 @@ export interface SenryuDetectionConfig {
   enabled: boolean;
   allowedChannelIds: string[];
   blockedChannelIds: string[];
-  /** 短歌 (31 音) も検出対象にするか。S2 では設定だけ用意し、実効化は S3 で行う */
+  /** 短歌 (31 音) も検出対象にするか。S3 で実効化済み (Issue #1217) */
   detectTanka: boolean;
   cooldownSeconds: number;
 }

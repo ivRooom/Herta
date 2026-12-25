@@ -5,8 +5,15 @@ import {
   normalizeSenryuDetectionConfig,
   type SenryuDetectionConfig,
 } from './config.js';
-import { detectVerse, type DetectionResult, type VerseDetection } from './detect.js';
+import {
+  DEFAULT_PATTERNS,
+  TANKA_PATTERN,
+  detectVerse,
+  type DetectionResult,
+  type VerseDetection,
+} from './detect.js';
 import { senryuDetectionManifest } from './manifest.js';
+import { defaultSeasonWordDetector } from './season-words.js';
 
 export const DELETE_BUTTON_CUSTOM_ID_PREFIX = 'senryu-detection:delete:';
 const EPHEMERAL_FLAG = 64;
@@ -63,7 +70,10 @@ interface SenryuComponentInteraction {
 type SenryuRuntimeContext = PluginRuntimeContext<SenryuDetectionConfig, unknown, unknown>;
 
 export interface SenryuDetectionDependencies {
-  /** 検出コアの差し替え (テスト用)。既定は S1 の detectVerse (五七五のみ) */
+  /**
+   * 検出コアの差し替え (テスト用)。既定は config.detectTanka に応じた
+   * パターンと内蔵季語判定器を detectVerse へ渡す実装。
+   */
   detect?: (text: string) => Promise<DetectionResult>;
   now?: () => number;
 }
@@ -128,9 +138,16 @@ export async function handleSenryuMessage(
   // 同一メッセージの再配信・再接続でも二重に返信しない (設計書 §6)
   if (!rememberProcessedMessageId(message.id)) return;
 
-  // 短歌 (31音) の有効化は S3。config.detectTanka は S2 では実効化せず、
-  // 検出コアの既定パターン (五七五のみ) で判定する (Issue #1216)。
-  const detect = dependencies.detect ?? ((text: string) => detectVerse(text));
+  // 短歌 (31音) は config.detectTanka が有効な Guild でのみパターンへ加える
+  // (S3 で実効化、Issue #1217)。季語判定は内蔵リストの判定器を常時渡し、
+  // 結果は文案の推定表示 (俳句っぽい/川柳っぽい) に使う。
+  const detect =
+    dependencies.detect ??
+    ((text: string) =>
+      detectVerse(text, {
+        patterns: config.detectTanka ? [...DEFAULT_PATTERNS, TANKA_PATTERN] : DEFAULT_PATTERNS,
+        seasonWordDetector: defaultSeasonWordDetector,
+      }));
   const result = await detect(message.content);
   if (!result.matched) {
     // 解析基盤 (辞書ロード・トークナイズ) の失敗は無言で握りつぶさず、
@@ -207,12 +224,23 @@ export async function handleSenryuComponent(
 }
 
 /**
- * 検出返信の本文。俳句/川柳の推定表示は S3 で確定するため、S2 では
- * Issue #1216 の受け入れ形 (川柳っぽい側の固定表示) にする。
+ * 検出返信の本文 (設計書 §4、Issue #1217 で文案確定)。
+ * 31 音形は「短歌っぽい」、17 音形は季語の有無で「俳句っぽい」/
+ * 「川柳っぽい」と推定表示する (厳密な区別ではない)。
  */
 export function buildDetectionContent(detection: VerseDetection): string {
   const phrases = detection.phrases.map((phrase) => phrase.text).join('／');
-  return `川柳っぽいのを検出しました！\n${phrases}`;
+  return `${detectionHeadline(detection)}\n${phrases}`;
+}
+
+function detectionHeadline(detection: VerseDetection): string {
+  if (detection.kind === 'tanka') {
+    return '短歌っぽいのを検出しました！';
+  }
+  if (detection.seasonWords.length > 0) {
+    return '俳句っぽいのを検出しました！';
+  }
+  return '川柳っぽいのを検出しました！';
 }
 
 export function buildDeleteButtonRow(originalAuthorId: string): DiscordActionRowPayload {

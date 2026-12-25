@@ -16,9 +16,9 @@ import { getDefaultAnalyzer, type Morpheme, type MorphologicalAnalyzer } from '.
 export const FIVE_SEVEN_FIVE_PATTERN: readonly number[] = [5, 7, 5];
 
 /**
- * 短歌形 (五七五七七・31 音)。Issue #1215 の受け入れ範囲では 31 音形は S3 で
- * 有効化する扱いのため、既定パターンには含めない。コアはパターンを引数で
- * 受け取れる構造にし、S3 はこのパターンを有効化するだけで拡張できる。
+ * 短歌形 (五七五七七・31 音)。コアの既定パターンには含めず、プラグインが
+ * config.detectTanka の有効な Guild でのみ patterns 引数へ追加して有効化する
+ * (S3 で接続。Issue #1217)。
  */
 export const TANKA_PATTERN: readonly number[] = [5, 7, 5, 7, 7];
 
@@ -51,6 +51,8 @@ export interface MorphemeInfo {
   surface: string;
   /** 第一読み (カタカナ)。記号などモーラ 0 の形態素は空文字。 */
   reading: string;
+  /** 辞書の基本形。取得できない形態素は表層形で代用する。季語判定に使う。 */
+  basicForm: string;
   moraCount: number;
 }
 
@@ -79,8 +81,9 @@ export type DetectionResult =
   { matched: true; detection: VerseDetection } | { matched: false; reason: NonMatchReason };
 
 /**
- * 季語判定の差し込み口 (S3 で中身を実装する)。
- * S1 ではインターフェースのみ用意し、検出結果へ結果を載せる配線だけを行う。
+ * 季語判定の差し込み口。
+ * S1 ではインターフェースのみ用意し、S3 で season-words.ts の
+ * ListSeasonWordDetector (内蔵季語リストとの基本形照合) を実装した。
  */
 export interface SeasonWordDetector {
   detectSeasonWords(morphemes: readonly MorphemeInfo[]): string[];
@@ -149,7 +152,12 @@ function preFilter(text: string): NonMatchReason | null {
 
 function toMorphemeInfo(morpheme: Morpheme): MorphemeInfo | null {
   if (ZERO_MORA_SURFACE_PATTERN.test(morpheme.surface)) {
-    return { surface: morpheme.surface, reading: '', moraCount: 0 };
+    return {
+      surface: morpheme.surface,
+      reading: '',
+      basicForm: morpheme.basicForm ?? morpheme.surface,
+      moraCount: 0,
+    };
   }
   let reading = morpheme.reading;
   if (reading === undefined || reading.length === 0) {
@@ -166,7 +174,12 @@ function toMorphemeInfo(morpheme: Morpheme): MorphemeInfo | null {
       return null;
     }
   }
-  return { surface: morpheme.surface, reading, moraCount: countMora(reading) };
+  return {
+    surface: morpheme.surface,
+    reading,
+    basicForm: morpheme.basicForm ?? morpheme.surface,
+    moraCount: countMora(reading),
+  };
 }
 
 function matchPattern(
