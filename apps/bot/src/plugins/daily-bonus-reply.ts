@@ -1,4 +1,5 @@
 import { AttachmentBuilder, EmbedBuilder, type ButtonInteraction } from 'discord.js';
+import sharp from 'sharp';
 import { renderDailyBonusCard } from './daily-bonus-card.js';
 import { dailyQuizResultCardEnabled, type DailyQuizStudioSettings } from './daily-quiz-settings.js';
 import {
@@ -7,12 +8,51 @@ import {
   dailyFirstClaimLabel,
   type ConfirmedDailyBonus,
 } from './daily-bonus-presentation.js';
+import type { DailyBonusCardConfigProvider } from './daily-bonus-card-config.js';
+import { selectDailyBonusCardDesign } from './daily-bonus-card-selector.js';
+
+/**
+ * Optional themed-card dependencies (Phase 2). All optional: with no deps the
+ * reply keeps its exact legacy behaviour (standard card when the Studio
+ * result-card setting is on, otherwise text + Embed).
+ */
+export interface DailyBonusReplyDeps {
+  /** Environment source for DAILY_BONUS_RESULT_CARD_ENABLED. Defaults to process.env. */
+  env?: Record<string, string | undefined>;
+  /**
+   * Internal member key used only as a selection hash input. Never displayed,
+   * never logged, never put into an attachment name. Phase 3 supplies the
+   * wallet member id from the claim context.
+   */
+  memberKey?: string;
+  /** Published-config provider (Phase 3 wires the real fetcher). */
+  configProvider?: DailyBonusCardConfigProvider | null;
+  /** Studio-side resultCardEnabled flag for the bonus card, when known. */
+  studioResultCardEnabled?: boolean;
+}
+
+const envFlagOn = (value: string | undefined): boolean =>
+  value === '1' || value?.toLowerCase() === 'true';
+
+/**
+ * The themed card needs BOTH gates open: the env flag
+ * DAILY_BONUS_RESULT_CARD_ENABLED and the Studio resultCardEnabled setting.
+ * Either one off means: do not fetch assets, keep the current text + Embed /
+ * standard-card behaviour.
+ */
+export function dailyBonusThemedCardEnabled(
+  env: Record<string, string | undefined>,
+  studioResultCardEnabled: boolean,
+): boolean {
+  return envFlagOn(env.DAILY_BONUS_RESULT_CARD_ENABLED) && studioResultCardEnabled;
+}
 
 export async function replyDailyBonusResult(
   interaction: Pick<ButtonInteraction, 'editReply'>,
   result: ConfirmedDailyBonus,
   render = renderDailyBonusCard,
   studioSettings: DailyQuizStudioSettings = {},
+  deps: DailyBonusReplyDeps = {},
 ) {
   const loginTotal = loginBonusEarned(result);
   const fallback = {
@@ -68,6 +108,51 @@ export async function replyDailyBonusResult(
     components: [],
     allowedMentions: { parse: [] as never[] },
   };
+  // Themed card path (Phase 2). Both gates must be open; otherwise assets are
+  // never fetched. Any failure here (no config, zero candidates, corrupt
+  // asset, render congestion) falls through to the standard card below, and
+  // from there to text + Embed. The claim itself is already committed and is
+  // never re-run for presentation.
+  const studioResultCardEnabled =
+    deps.studioResultCardEnabled ??
+    (studioSettings as { resultCardEnabled?: unknown }).resultCardEnabled === true;
+  if (
+    deps.configProvider &&
+    dailyBonusThemedCardEnabled(deps.env ?? process.env, studioResultCardEnabled)
+  ) {
+    try {
+      const config = await deps.configProvider.fetchConfig();
+      if (config?.resultCardEnabled) {
+        const selection = selectDailyBonusCardDesign(config.candidates, {
+          memberKey: deps.memberKey ?? '',
+          claimDateJst: result.receipt.claimDateJst,
+          revision: config.revision,
+          fixedCandidateId: config.fixedCandidateId ?? null,
+        });
+        if (selection) {
+          let characterImage: Buffer | null = null;
+          if (selection.candidate.characterMediaId) {
+            characterImage = await deps.configProvider.fetchCharacterImage(selection.candidate);
+            if (characterImage) {
+              // Corrupt assets must not reach the themed renderer path as a
+              // silent blank layer: undecodable data falls back instead.
+              const meta = await sharp(characterImage).metadata();
+              if (!meta.width || !meta.height) throw new Error('DailyBonusCardAssetCorrupt');
+            }
+          }
+          const card = await render(result, { selection, characterImage });
+          await interaction.editReply({
+            ...fallback,
+            embeds: [],
+            files: [new AttachmentBuilder(card, { name: 'herta-daily-bonus.png' })],
+          });
+          return;
+        }
+      }
+    } catch {
+      // Fall through to the standard card / text + Embed fallback.
+    }
+  }
   if (dailyQuizResultCardEnabled(studioSettings)) {
     try {
       const card = await render(result);
