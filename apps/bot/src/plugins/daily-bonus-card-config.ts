@@ -435,3 +435,42 @@ export function createHertaDailyBonusCardConfigProvider(deps: {
     },
   };
 }
+
+/**
+ * Process-wide shared providers, one per (guildId, userId) pair.
+ *
+ * A provider created per reply starts with an empty config cache and an
+ * empty media cache, so the 60-second TTL and the knownRevision shortcut
+ * would never actually be reused and every claim click would refetch the
+ * config and the character media. Production callers therefore go through
+ * this getter so the caches live across replies. Isolation is preserved:
+ * the cache key includes both ids, each provider only ever talks to the
+ * service as its own (guildId, userId) pair, and creating a provider
+ * performs no I/O — fetches still happen only when the reply path's
+ * env/Studio gates are open and it asks for the config. The map is bounded
+ * (least-recently-used entries are evicted); an evicted provider is simply
+ * recreated on the next reply, which only loses the cache, never data.
+ */
+const sharedProviders = new Map<string, DailyBonusCardConfigProvider>();
+const MAX_SHARED_PROVIDERS = 256;
+
+export function getHertaDailyBonusCardConfigProvider(deps: {
+  guildId: string;
+  userId: string;
+}): DailyBonusCardConfigProvider {
+  const key = `${deps.guildId}:${deps.userId}`;
+  const existing = sharedProviders.get(key);
+  if (existing) {
+    // Refresh LRU order so active members are not evicted first.
+    sharedProviders.delete(key);
+    sharedProviders.set(key, existing);
+    return existing;
+  }
+  const provider = createHertaDailyBonusCardConfigProvider(deps);
+  sharedProviders.set(key, provider);
+  if (sharedProviders.size > MAX_SHARED_PROVIDERS) {
+    const oldest = sharedProviders.keys().next().value;
+    if (oldest !== undefined) sharedProviders.delete(oldest);
+  }
+  return provider;
+}

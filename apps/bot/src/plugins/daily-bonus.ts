@@ -59,7 +59,7 @@ import {
   loadDailyQuizStudioSettings,
 } from './daily-quiz-settings.js';
 import { replyDailyBonusResult } from './daily-bonus-reply.js';
-import { createHertaDailyBonusCardConfigProvider } from './daily-bonus-card-config.js';
+import { getHertaDailyBonusCardConfigProvider } from './daily-bonus-card-config.js';
 import { dailyAnniversaryHeading, dailyBonusFailureMessage } from './daily-bonus-presentation.js';
 import {
   buildDailyBonusMessageContent,
@@ -727,7 +727,9 @@ async function handleDailyBonus(ctx: Context, interaction: ButtonInteraction) {
         // provider performs no I/O until the reply path's env/Studio gates
         // are both on and it actually asks for the config.
         memberKey: interaction.user.id,
-        configProvider: createHertaDailyBonusCardConfigProvider({
+        // Shared provider: its config/media caches (60s TTL, knownRevision)
+        // must survive across replies, so it is not recreated per call.
+        configProvider: getHertaDailyBonusCardConfigProvider({
           guildId: ctx.guildId,
           userId: interaction.user.id,
         }),

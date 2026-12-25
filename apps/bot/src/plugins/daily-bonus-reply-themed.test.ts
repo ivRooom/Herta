@@ -66,6 +66,51 @@ describe('daily bonus themed reply fallbacks', () => {
     expect(dailyBonusThemedCardEnabled(themedEnv, false)).toBe(false);
     expect(dailyBonusThemedCardEnabled({}, true)).toBe(false);
     expect(dailyBonusThemedCardEnabled({ DAILY_BONUS_RESULT_CARD_ENABLED: '0' }, true)).toBe(false);
+    // The env kill switch accepts only the exact string 'true', matching
+    // dailyQuizResultCardEnabled: '1' and 'TRUE' keep both gates closed.
+    expect(dailyBonusThemedCardEnabled({ DAILY_BONUS_RESULT_CARD_ENABLED: '1' }, true)).toBe(false);
+    expect(dailyBonusThemedCardEnabled({ DAILY_BONUS_RESULT_CARD_ENABLED: 'TRUE' }, true)).toBe(
+      false,
+    );
+  });
+
+  it("env flag values other than exact 'true' never fetch assets", async () => {
+    for (const value of ['TRUE', '1']) {
+      const provider = makeProvider(config);
+      const { interaction } = fakeInteraction();
+      await replyDailyBonusResult(
+        interaction as never,
+        result,
+        renderDailyBonusCard,
+        {},
+        {
+          env: { DAILY_BONUS_RESULT_CARD_ENABLED: value },
+          studioResultCardEnabled: true,
+          configProvider: provider,
+          memberKey: 'm-1',
+        },
+      );
+      expect(provider.fetchConfig).not.toHaveBeenCalled();
+    }
+  });
+
+  it('unset Studio setting does not close the themed gate', async () => {
+    // The production caller passes the Studio settings object without a
+    // deps.studioResultCardEnabled override; an unset resultCardEnabled is
+    // no restriction (same semantics as dailyQuizResultCardEnabled), so the
+    // themed path must run. The published config still gates the rollout.
+    const provider = makeProvider(config);
+    const { interaction, calls } = fakeInteraction();
+    await replyDailyBonusResult(
+      interaction as never,
+      result,
+      renderDailyBonusCard,
+      {},
+      { env: themedEnv, configProvider: provider, memberKey: 'm-1' },
+    );
+    expect(provider.fetchConfig).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.files).toHaveLength(1);
   });
 
   it('env off: never fetches assets, replies with text + Embed', async () => {
@@ -181,6 +226,44 @@ describe('daily bonus themed reply fallbacks', () => {
       { resultCardEnabled: true } as never,
       { env: themedEnv, studioResultCardEnabled: true, configProvider: provider, memberKey: 'm-1' },
     );
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.files).toHaveLength(1);
+  });
+
+  it('null character fetch for a candidate with characterMediaId -> standard card fallback', async () => {
+    const charConfig: DailyBonusCardConfig = {
+      ...config,
+      fixedCandidateId: 'h1',
+      candidates: [
+        {
+          id: 'h1',
+          theme: 'herta',
+          designId: 'herta-classic',
+          enabled: true,
+          published: true,
+          characterMediaId: 'media-1',
+        },
+      ],
+    };
+    const provider = makeProvider(charConfig, null);
+    const renderArgs: unknown[][] = [];
+    const renderSpy = async (...args: unknown[]): Promise<Buffer> => {
+      renderArgs.push(args);
+      return Buffer.from('card-bytes');
+    };
+    const { interaction, calls } = fakeInteraction();
+    await replyDailyBonusResult(
+      interaction as never,
+      result,
+      renderSpy as never,
+      { resultCardEnabled: true } as never,
+      { env: themedEnv, studioResultCardEnabled: true, configProvider: provider, memberKey: 'm-1' },
+    );
+    expect(provider.fetchCharacterImage).toHaveBeenCalledTimes(1);
+    // The themed render (which receives a selection option) must not run:
+    // the only render call is the standard-card one, without options.
+    expect(renderArgs).toHaveLength(1);
+    expect(renderArgs[0]![1]).toBeUndefined();
     expect(calls).toHaveLength(1);
     expect(calls[0]!.files).toHaveLength(1);
   });

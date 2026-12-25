@@ -31,14 +31,17 @@ export interface DailyBonusReplyDeps {
   studioResultCardEnabled?: boolean;
 }
 
-const envFlagOn = (value: string | undefined): boolean =>
-  value === '1' || value?.toLowerCase() === 'true';
+const envFlagOn = (value: string | undefined): boolean => value === 'true';
 
 /**
  * The themed card needs BOTH gates open: the env flag
  * DAILY_BONUS_RESULT_CARD_ENABLED and the Studio resultCardEnabled setting.
- * Either one off means: do not fetch assets, keep the current text + Embed /
- * standard-card behaviour.
+ * The semantics mirror dailyQuizResultCardEnabled exactly (one kill-switch
+ * contract for both gates): the env flag is on only for the exact string
+ * 'true', and the Studio setting closes the gate only when it is explicitly
+ * false — an unset Studio value is no restriction. Either gate closed means:
+ * do not fetch assets, keep the current text + Embed / standard-card
+ * behaviour.
  */
 export function dailyBonusThemedCardEnabled(
   env: Record<string, string | undefined>,
@@ -113,9 +116,13 @@ export async function replyDailyBonusResult(
   // asset, render congestion) falls through to the standard card below, and
   // from there to text + Embed. The claim itself is already committed and is
   // never re-run for presentation.
+  // Same semantics as dailyQuizResultCardEnabled: only an explicit Studio
+  // false closes the gate. The production caller passes no
+  // deps.studioResultCardEnabled, so this derivation decides the themed gate
+  // for guilds that have not saved the Studio setting.
   const studioResultCardEnabled =
     deps.studioResultCardEnabled ??
-    (studioSettings as { resultCardEnabled?: unknown }).resultCardEnabled === true;
+    (studioSettings as { resultCardEnabled?: unknown }).resultCardEnabled !== false;
   if (
     deps.configProvider &&
     dailyBonusThemedCardEnabled(deps.env ?? process.env, studioResultCardEnabled)
@@ -133,6 +140,12 @@ export async function replyDailyBonusResult(
           let characterImage: Buffer | null = null;
           if (selection.candidate.characterMediaId) {
             characterImage = await deps.configProvider.fetchCharacterImage(selection.candidate);
+            if (!characterImage) {
+              // A candidate that names a character asset but whose fetch
+              // came back empty is a themed-path failure: fall back instead
+              // of shipping the themed card silently without its character.
+              throw new Error('DailyBonusCardAssetUnavailable');
+            }
             if (characterImage) {
               // Corrupt assets must not reach the themed renderer path as a
               // silent blank layer: undecodable data falls back instead.

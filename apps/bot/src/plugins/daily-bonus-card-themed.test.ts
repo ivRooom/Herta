@@ -109,6 +109,16 @@ describe('themed daily bonus card rendering', () => {
     }
   });
 
+  it('honours an explicit designId from another theme when no theme is given', async () => {
+    const viaDesignId = await renderDailyBonusCard(baseResult, { designId: 'cyrene-petal' });
+    const viaTheme = await renderDailyBonusCard(baseResult, { theme: 'cyrene' });
+    const fallback = await renderDailyBonusCard(baseResult);
+    // Byte-identical to the Cyrene render, and different from the Herta
+    // default: the explicit design must not be rejected as cross-theme.
+    expect(viaDesignId.equals(viaTheme)).toBe(true);
+    expect(viaDesignId.equals(fallback)).toBe(false);
+  });
+
   it('renders max-digit amounts without failing (balance = MAX_SAFE_INTEGER)', async () => {
     const png = await renderDailyBonusCard({
       ...baseResult,

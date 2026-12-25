@@ -416,7 +416,11 @@ export async function renderDailyBonusCard(
   if (activeRenders >= 2) throw new Error('DailyBonusCardBusy');
   activeRenders++;
   try {
-    const theme = options.selection?.theme ?? options.theme ?? 'herta';
+    // Leave the theme unspecified when neither the selection nor the caller
+    // named one: defaulting to 'herta' here would make the resolver reject
+    // an explicit designId from another theme as cross-theme. The resolver
+    // itself falls back to Herta when no design is identified either.
+    const theme = options.selection?.theme ?? options.theme;
     const design = resolveDailyBonusCardDesign(
       options.selection?.designId ?? options.designId,
       theme,

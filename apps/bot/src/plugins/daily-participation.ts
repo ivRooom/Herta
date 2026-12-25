@@ -23,6 +23,7 @@ import {
 import { dailyBonusDate, rejectDailyBonus } from './daily-bonus-policy.js';
 import { dailyBonusFailureMessage } from './daily-bonus-presentation.js';
 import { replyDailyBonusResult } from './daily-bonus-reply.js';
+import { getHertaDailyBonusCardConfigProvider } from './daily-bonus-card-config.js';
 import {
   dailyQuizParticipationEnabled,
   loadDailyQuizStudioSettings,
@@ -807,6 +808,19 @@ export async function handleDailyParticipation(
         },
         undefined,
         studioSettings,
+        {
+          // Same themed-card wiring as the legacy claim path in
+          // daily-bonus.ts: the Discord user id is used solely as the
+          // selection hash input and the signed service-call identity, and
+          // the shared provider performs no I/O unless the reply path's
+          // env/Studio gates are open. The claim above is already committed
+          // and is not repeated for presentation.
+          memberKey: interaction.user.id,
+          configProvider: getHertaDailyBonusCardConfigProvider({
+            guildId: ctx.guildId,
+            userId: interaction.user.id,
+          }),
+        },
       );
       return;
     }

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createHertaDailyBonusCardConfigProvider,
+  getHertaDailyBonusCardConfigProvider,
   parseDailyBonusCardConfig,
   type DailyBonusCardServiceFetch,
 } from './daily-bonus-card-config.js';
@@ -250,6 +251,22 @@ describe('createHertaDailyBonusCardConfigProvider', () => {
     // A candidate without a character never triggers a media call.
     const noChar = config!.candidates.find((c) => c.id === 'design-c1')!;
     expect(await provider.fetchCharacterImage(noChar)).toBeNull();
+  });
+
+  it('shared provider is reused per guild+user so caches survive across replies', () => {
+    const a1 = getHertaDailyBonusCardConfigProvider({ guildId: 'g-shared', userId: 'u-a' });
+    const a2 = getHertaDailyBonusCardConfigProvider({ guildId: 'g-shared', userId: 'u-a' });
+    const b = getHertaDailyBonusCardConfigProvider({ guildId: 'g-shared', userId: 'u-b' });
+    const otherGuild = getHertaDailyBonusCardConfigProvider({
+      guildId: 'g-other',
+      userId: 'u-a',
+    });
+    // Same pair: the identical instance (and therefore its config/media
+    // caches) is returned on the next reply instead of a fresh provider.
+    expect(a2).toBe(a1);
+    // Isolation: a different user or guild never shares a provider.
+    expect(b).not.toBe(a1);
+    expect(otherGuild).not.toBe(a1);
   });
 
   it('fetchCharacterImage rejects a response whose byte size disagrees with the config', async () => {
