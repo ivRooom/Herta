@@ -7,14 +7,16 @@
  * quiz result card and the bonus card never share candidates, revisions or
  * feature flags.
  *
- * Phase 3 wires a real fetcher (Studio / ivrm-web API) into
- * DailyBonusCardConfigProvider. Until then the reply path only ever receives
- * a provider from its caller; with no provider it keeps the legacy behaviour.
- *
- * Nothing in this module may carry a member id, a receipt id or any other
- * identifier into a URL, a file name or a log line. Candidates are addressed
- * only by their opaque config ids.
+ * The real fetcher is createHertaDailyBonusCardConfigProvider below: it talks
+ * to the Phase 3 ivrm-web endpoints (POST /v2/participation/herta/
+ * bonus-card-config and .../bonus-card-media) through dailyServiceFetch, the
+ * same HMAC-signed client the wallet and the result-card config use, so the
+ * caller's guildId / discordUserId travel only in the POST body and the
+ * signature headers — never in a URL, a file name or a log line. Candidates
+ * are addressed only by their opaque config ids.
  */
+
+import { dailyServiceFetch } from './daily-bonus-wallet.js';
 
 export type DailyBonusCardThemeId = 'herta' | 'cyrene';
 
@@ -30,6 +32,18 @@ export interface DailyBonusCardCandidateConfig {
   published: boolean;
   /** Optional opaque media id for a transparent character layer. Never a URL. */
   characterMediaId?: string | null;
+  /**
+   * Optional opaque media id of the design's background image. The current
+   * renderer paints its background from the built-in theme artwork and has
+   * no background-buffer input, so this id is carried for the media contract
+   * (and a future renderer) only; it is not fetched on the reply path.
+   */
+  backgroundMediaId?: string | null;
+  /** Media metadata from the config, used to validate media responses. */
+  characterMimeType?: string | null;
+  characterByteSize?: number | null;
+  backgroundMimeType?: string | null;
+  backgroundByteSize?: number | null;
   /** Focal point of the character layer, 0..1 (0 = left/top edge, 1 = right/bottom edge). */
   focalX?: number;
   focalY?: number;
@@ -83,11 +97,116 @@ function parseCandidate(raw: unknown): DailyBonusCardCandidateConfig | null {
   };
 }
 
+interface BonusCardMediaMeta {
+  mediaId: string;
+  mimeType: string;
+  byteSize: number;
+}
+
+const MAX_BONUS_CARD_MEDIA_BYTES = 10_485_760;
+
+function parseMediaMeta(raw: unknown): BonusCardMediaMeta | null {
+  if (!isRecord(raw)) return null;
+  if (typeof raw.mediaId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(raw.mediaId)) return null;
+  if (typeof raw.mimeType !== 'string' || !raw.mimeType.startsWith('image/')) return null;
+  if (
+    !Number.isSafeInteger(raw.byteSize) ||
+    (raw.byteSize as number) <= 0 ||
+    (raw.byteSize as number) > MAX_BONUS_CARD_MEDIA_BYTES
+  )
+    return null;
+  return {
+    mediaId: raw.mediaId,
+    mimeType: raw.mimeType,
+    byteSize: raw.byteSize as number,
+  };
+}
+
+/**
+ * Map one Phase 3 design entry onto a candidate. The API only returns
+ * designs that are enabled in the published revision and whose assets are
+ * deliverable, so enabled/published are true by construction. The renderer
+ * design id is the published designId: resolveDailyBonusCardDesign falls
+ * back to the theme's built-in design for ids it does not know, so an
+ * Admin-registered design still renders with its own theme, character and
+ * focal point. The layout's character position (percent, 0..100) becomes
+ * the character layer focal point (0..1).
+ */
+function parsePhase3Design(raw: unknown): DailyBonusCardCandidateConfig | null {
+  if (!isRecord(raw)) return null;
+  const theme = asTheme(raw.theme);
+  if (typeof raw.designId !== 'string' || raw.designId.length === 0) return null;
+  if (!theme) return null;
+  const background = parseMediaMeta(raw.background);
+  if (!background) return null;
+  const character =
+    raw.character === null || raw.character === undefined ? null : parseMediaMeta(raw.character);
+  if (raw.character !== null && raw.character !== undefined && !character) return null;
+  const layout = isRecord(raw.layout) ? raw.layout : {};
+  const focal = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value)
+      ? Math.min(1, Math.max(0, value / 100))
+      : undefined;
+  return {
+    id: raw.designId,
+    theme,
+    designId: raw.designId,
+    enabled: true,
+    published: true,
+    characterMediaId: character?.mediaId ?? null,
+    backgroundMediaId: background.mediaId,
+    characterMimeType: character?.mimeType ?? null,
+    characterByteSize: character?.byteSize ?? null,
+    backgroundMimeType: background.mimeType,
+    backgroundByteSize: background.byteSize,
+    focalX: focal(layout.characterX),
+    focalY: focal(layout.characterY),
+  };
+}
+
+/**
+ * Map the Phase 3 Bot-facing config (buildHertaBonusCardConfig in ivrm-web)
+ * onto the Phase 2 config shape:
+ * - revision (number) is stringified so the selection seed stays stable.
+ * - mode 'standard' yields no candidates: the reply path then keeps the
+ *   standard built-in card, exactly as the API's fallback prescribes.
+ * - mode 'fixed' maps fixedDesignId onto fixedCandidateId (candidate ids are
+ *   the designIds), mode 'random' leaves it null for the hashed selection.
+ * - designs outside the published theme list are dropped when the list is
+ *   non-empty (the API already filters, this is defence in depth).
+ */
+function parsePhase3BonusCardConfig(raw: Record<string, unknown>): DailyBonusCardConfig | null {
+  if (raw.contractVersion !== undefined && raw.contractVersion !== 1) return null;
+  if (!Number.isSafeInteger(raw.revision) || (raw.revision as number) < 0) return null;
+  if (raw.mode !== 'standard' && raw.mode !== 'fixed' && raw.mode !== 'random') return null;
+  if (!Array.isArray(raw.designs)) return null;
+  const revision = String(raw.revision);
+  if (raw.mode === 'standard') {
+    return { revision, resultCardEnabled: true, fixedCandidateId: null, candidates: [] };
+  }
+  const themes = Array.isArray(raw.themes)
+    ? raw.themes.filter((t): t is DailyBonusCardThemeId => asTheme(t) !== null)
+    : [];
+  const candidates = raw.designs
+    .map(parsePhase3Design)
+    .filter((c): c is DailyBonusCardCandidateConfig => c !== null)
+    .filter((c) => themes.length === 0 || themes.includes(c.theme));
+  return {
+    revision,
+    resultCardEnabled: true,
+    fixedCandidateId:
+      raw.mode === 'fixed' && typeof raw.fixedDesignId === 'string' ? raw.fixedDesignId : null,
+    candidates,
+  };
+}
+
 /**
  * Validate an unknown payload into a DailyBonusCardConfig.
  *
  * Accepted shapes:
  * - current: { revision, resultCardEnabled, fixedCandidateId?, candidates: [...] }
+ * - Phase 3 API: { contractVersion, purpose: 'login_bonus', revision: number,
+ *   mode, themes, fixedDesignId, designs: [...] } (see parsePhase3BonusCardConfig)
  * - old API shape (pre-revision): { designs: [{ key, theme, design, active }] }
  *   mapped onto candidates with revision 'legacy-0' so selections stay stable
  *   for receipts issued while the old shape was live.
@@ -108,6 +227,12 @@ export function parseDailyBonusCardConfig(raw: unknown): DailyBonusCardConfig | 
       fixedCandidateId: typeof raw.fixedCandidateId === 'string' ? raw.fixedCandidateId : null,
       candidates,
     };
+  }
+
+  // Phase 3 API shape: purpose-tagged, numeric revision, designs carry
+  // deliverable media metadata instead of candidate flags.
+  if (raw.purpose === 'login_bonus' && Array.isArray(raw.designs)) {
+    return parsePhase3BonusCardConfig(raw);
   }
 
   // Old API shape: no revision, designs keyed by `key`, gated by `active`.
@@ -164,6 +289,149 @@ export function createDailyBonusCardConfigProvider(deps: {
       } catch {
         return null;
       }
+    },
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Real provider: Phase 3 ivrm-web endpoints via dailyServiceFetch     */
+/* ------------------------------------------------------------------ */
+
+const BONUS_CARD_CONFIG_PATH = '/v2/participation/herta/bonus-card-config';
+const BONUS_CARD_MEDIA_PATH = '/v2/participation/herta/bonus-card-media';
+export const DAILY_BONUS_CARD_CONFIG_TTL_MS = 60_000;
+
+export type DailyBonusCardServiceFetch = (
+  guildId: string,
+  userId: string,
+  path: string,
+  extra?: Record<string, unknown>,
+) => Promise<Response | null>;
+
+/**
+ * Provider backed by the Phase 3 Bot-facing endpoints, following the
+ * daily-result-card-config.ts pattern:
+ * - Config is cached per provider instance for DAILY_BONUS_CARD_CONFIG_TTL_MS;
+ *   after expiry the cached numeric revision is sent as knownRevision and an
+ *   { unchanged: true } reply simply refreshes the cache timestamp.
+ * - Media bytes are cached per mediaId and invalidated when the config
+ *   revision changes; responses are validated against the config metadata
+ *   (Content-Type / Content-Length) and the private no-store cache headers,
+ *   and read with the same byte cap as the result-card media path.
+ * - Every failure (unconfigured client, HTTP error — including a 404 from an
+ *   older API without these routes — malformed payload) returns null so the
+ *   caller falls back to the standard card / legacy presentation.
+ *
+ * guildId / userId are only ever sent inside the signed POST body built by
+ * dailyServiceFetch; they never appear in a URL, a file name or a log line.
+ */
+export function createHertaDailyBonusCardConfigProvider(deps: {
+  guildId: string;
+  userId: string;
+  /** Injectable for tests; defaults to the signed wallet service client. */
+  serviceFetch?: DailyBonusCardServiceFetch;
+  now?: () => number;
+}): DailyBonusCardConfigProvider {
+  const serviceFetch = deps.serviceFetch ?? dailyServiceFetch;
+  const now = deps.now ?? Date.now;
+  let cached: { config: DailyBonusCardConfig; revision: number; fetchedAt: number } | null = null;
+  const mediaCache = new Map<string, Buffer>();
+
+  async function fetchMediaBytes(
+    mediaId: string,
+    mimeType: string | null,
+    byteSize: number | null,
+  ): Promise<Buffer | null> {
+    const hit = mediaCache.get(mediaId);
+    if (hit) return hit;
+    let response: Response | null;
+    try {
+      response = await serviceFetch(deps.guildId, deps.userId, BONUS_CARD_MEDIA_PATH, { mediaId });
+    } catch {
+      return null;
+    }
+    if (
+      !response?.ok ||
+      (mimeType !== null && response.headers.get('Content-Type') !== mimeType) ||
+      (byteSize !== null && Number(response.headers.get('Content-Length')) !== byteSize) ||
+      !response.headers.get('Cache-Control')?.includes('private') ||
+      !response.headers.get('Cache-Control')?.includes('no-store') ||
+      !response.body
+    ) {
+      return null;
+    }
+    try {
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      while (true) {
+        const part = await reader.read();
+        if (part.done) break;
+        total += part.value.length;
+        if (total > MAX_BONUS_CARD_MEDIA_BYTES) {
+          await reader.cancel();
+          return null;
+        }
+        chunks.push(part.value);
+      }
+      if (byteSize !== null && total !== byteSize) return null;
+      const buffer = Buffer.concat(chunks);
+      mediaCache.set(mediaId, buffer);
+      return buffer;
+    } catch {
+      return null;
+    }
+  }
+
+  return {
+    async fetchConfig() {
+      if (cached && now() - cached.fetchedAt < DAILY_BONUS_CARD_CONFIG_TTL_MS) {
+        return cached.config;
+      }
+      let response: Response | null;
+      try {
+        response = await serviceFetch(
+          deps.guildId,
+          deps.userId,
+          BONUS_CARD_CONFIG_PATH,
+          cached ? { knownRevision: cached.revision } : {},
+        );
+      } catch {
+        return null;
+      }
+      if (!response?.ok) return null;
+      let value: unknown;
+      try {
+        value = await response.json();
+      } catch {
+        return null;
+      }
+      if (!isRecord(value)) return null;
+      if (value.unchanged === true) {
+        if (!cached || value.revision !== cached.revision) return null;
+        cached = { ...cached, fetchedAt: now() };
+        return cached.config;
+      }
+      const config = parseDailyBonusCardConfig(value);
+      if (!config) return null;
+      const revision = Number.isSafeInteger(value.revision)
+        ? (value.revision as number)
+        : Number.parseInt(config.revision, 10);
+      if (!Number.isSafeInteger(revision)) return null;
+      if (!cached || cached.revision !== revision) {
+        // Media bytes are only valid for the revision that listed them.
+        mediaCache.clear();
+      }
+      cached = { config, revision, fetchedAt: now() };
+      return config;
+    },
+    async fetchCharacterImage(candidate) {
+      if (!candidate.characterMediaId) return null;
+      return fetchMediaBytes(
+        candidate.characterMediaId,
+        candidate.characterMimeType ?? null,
+        candidate.characterByteSize ?? null,
+      );
     },
   };
 }

@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
-import {
-  dailyBonusThemedCardEnabled,
-  replyDailyBonusResult,
-} from './daily-bonus-reply.js';
+import { dailyBonusThemedCardEnabled, replyDailyBonusResult } from './daily-bonus-reply.js';
 import { renderDailyBonusCard } from './daily-bonus-card.js';
 import type { ConfirmedDailyBonus } from './daily-bonus-presentation.js';
 import type {
@@ -23,7 +20,7 @@ const result: ConfirmedDailyBonus = {
     quizBonusPoints: 0,
     quizCorrect: null,
     streakDay: 7,
-    streakReward: { points: 30 },
+    streakReward: { points: 30, streakDay: 7 },
     firstClaimReward: { rank: 1, points: 10, scope: 'global' },
     channel: 'discord',
   },
@@ -96,7 +93,12 @@ describe('daily bonus themed reply fallbacks', () => {
       result,
       renderDailyBonusCard,
       {},
-      { env: themedEnv, studioResultCardEnabled: false, configProvider: provider, memberKey: 'm-1' },
+      {
+        env: themedEnv,
+        studioResultCardEnabled: false,
+        configProvider: provider,
+        memberKey: 'm-1',
+      },
     );
     expect(provider.fetchConfig).not.toHaveBeenCalled();
   });
@@ -117,7 +119,10 @@ describe('daily bonus themed reply fallbacks', () => {
     expect(files).toHaveLength(1);
     // Attachment names never leak member/receipt identifiers.
     expect(files[0]!.name).toBe('herta-daily-bonus.png');
-    expect(await sharp(files[0]!.attachment).metadata()).toMatchObject({ width: 1000, height: 730 });
+    expect(await sharp(files[0]!.attachment).metadata()).toMatchObject({
+      width: 1000,
+      height: 730,
+    });
   });
 
   it('config fetch failure -> standard card, never a re-claim', async () => {
@@ -190,7 +195,10 @@ describe('daily bonus themed reply fallbacks', () => {
       result,
       failingRender as never,
       { resultCardEnabled: true } as never,
-      { env: {}, studioResultCardEnabled: false, memberKey: 'm-1' },
+      // env on + Studio settings on opens the standard-card gate (themed path
+      // stays off via studioResultCardEnabled: false), so the render runs
+      // and its failure is what is exercised here.
+      { env: themedEnv, studioResultCardEnabled: false, memberKey: 'm-1' },
     );
     expect(calls).toHaveLength(1);
     expect(calls[0]!.files).toEqual([]);

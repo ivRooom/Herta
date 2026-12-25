@@ -59,6 +59,7 @@ import {
   loadDailyQuizStudioSettings,
 } from './daily-quiz-settings.js';
 import { replyDailyBonusResult } from './daily-bonus-reply.js';
+import { createHertaDailyBonusCardConfigProvider } from './daily-bonus-card-config.js';
 import { dailyAnniversaryHeading, dailyBonusFailureMessage } from './daily-bonus-presentation.js';
 import {
   buildDailyBonusMessageContent,
@@ -718,6 +719,16 @@ async function handleDailyBonus(ctx: Context, interaction: ButtonInteraction) {
       result,
       undefined,
       await loadDailyQuizStudioSettings(ctx.prisma, ctx.guildId),
+      {
+        // The Discord user id is the only member identity the wallet layer
+        // knows: it is used solely as the bonus-card selection hash input
+        // and as the signed service-call identity inside the provider. It
+        // is never displayed, logged or put into an attachment name. The
+        // provider performs no I/O until the reply path's env/Studio gates
+        // are both on and it actually asks for the config.
+        memberKey: interaction.user.id,
+        configProvider: createHertaDailyBonusCardConfigProvider(ctx.guildId, interaction.user.id),
+      },
     );
   } catch {
     const content =

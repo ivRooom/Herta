@@ -1,12 +1,10 @@
-import sharp from 'sharp';
+import sharp, { type OverlayOptions } from 'sharp';
 import {
   loginBonusEarned,
   nextDailyBonusDate,
   type ConfirmedDailyBonus,
 } from './daily-bonus-presentation.js';
-import type {
-  DailyBonusCardThemeId,
-} from './daily-bonus-card-config.js';
+import type { DailyBonusCardThemeId } from './daily-bonus-card-config.js';
 import type { DailyBonusCardSelection } from './daily-bonus-card-selector.js';
 
 /**
@@ -88,32 +86,68 @@ interface ThemePalette {
 const PALETTES: Record<DailyBonusCardThemeId, Record<string, ThemePalette>> = {
   herta: {
     'herta-classic': {
-      bgFrom: '#2a1650', bgTo: '#171029', frame: '#b9a2ff', brand: '#cdbcf7',
-      mainText: '#f2eefc', subText: '#bdb4d9', totalColor: '#f5dfa0',
-      panelFill: '#14101f', panelStroke: '#4a3a75', rowLabel: '#bdb4d9',
-      accent: '#b9a2ff', decorA: '#8f76e8', decorB: '#e7a7d7',
+      bgFrom: '#2a1650',
+      bgTo: '#171029',
+      frame: '#b9a2ff',
+      brand: '#cdbcf7',
+      mainText: '#f2eefc',
+      subText: '#bdb4d9',
+      totalColor: '#f5dfa0',
+      panelFill: '#14101f',
+      panelStroke: '#4a3a75',
+      rowLabel: '#bdb4d9',
+      accent: '#b9a2ff',
+      decorA: '#8f76e8',
+      decorB: '#e7a7d7',
     },
     'herta-sparkle': {
-      bgFrom: '#33195e', bgTo: '#1b0f38', frame: '#d3bfff', brand: '#e0d2ff',
-      mainText: '#f6f2ff', subText: '#c9bde8', totalColor: '#f7e3a1',
-      panelFill: '#171126', panelStroke: '#5a4690', rowLabel: '#c9bde8',
-      accent: '#d3bfff', decorA: '#a68cf0', decorB: '#f2b8e6',
+      bgFrom: '#33195e',
+      bgTo: '#1b0f38',
+      frame: '#d3bfff',
+      brand: '#e0d2ff',
+      mainText: '#f6f2ff',
+      subText: '#c9bde8',
+      totalColor: '#f7e3a1',
+      panelFill: '#171126',
+      panelStroke: '#5a4690',
+      rowLabel: '#c9bde8',
+      accent: '#d3bfff',
+      decorA: '#a68cf0',
+      decorB: '#f2b8e6',
     },
     'herta-midnight': {
-      bgFrom: '#1d0f3d', bgTo: '#0d0819', frame: '#9d86e8', brand: '#b7a4ec',
-      mainText: '#ece7fa', subText: '#a99ccb', totalColor: '#eed894',
-      panelFill: '#0d0a18', panelStroke: '#3d2f66', rowLabel: '#a99ccb',
-      accent: '#9d86e8', decorA: '#7763c4', decorB: '#c98fc0',
+      bgFrom: '#1d0f3d',
+      bgTo: '#0d0819',
+      frame: '#9d86e8',
+      brand: '#b7a4ec',
+      mainText: '#ece7fa',
+      subText: '#a99ccb',
+      totalColor: '#eed894',
+      panelFill: '#0d0a18',
+      panelStroke: '#3d2f66',
+      rowLabel: '#a99ccb',
+      accent: '#9d86e8',
+      decorA: '#7763c4',
+      decorB: '#c98fc0',
     },
   },
   cyrene: {
     'cyrene-petal': {
       // Left side is a dark navy -> purple gradient so text stays readable;
       // the right side carries the pale pink / pearl / ice-blue light.
-      bgFrom: '#1d2440', bgTo: '#3a2a52', frame: '#f3cfdd', brand: '#f6dbe7',
-      mainText: '#fdf6f9', subText: '#d9c8de', totalColor: '#fff3c4',
-      panelFill: '#171a2e', panelStroke: '#5c4a72', rowLabel: '#d9c8de',
-      accent: '#f0b8d2', decorA: '#f4c3da', decorB: '#bcd9f2',
+      bgFrom: '#1d2440',
+      bgTo: '#3a2a52',
+      frame: '#f3cfdd',
+      brand: '#f6dbe7',
+      mainText: '#fdf6f9',
+      subText: '#d9c8de',
+      totalColor: '#fff3c4',
+      panelFill: '#171a2e',
+      panelStroke: '#5c4a72',
+      rowLabel: '#d9c8de',
+      accent: '#f0b8d2',
+      decorA: '#f4c3da',
+      decorB: '#bcd9f2',
     },
   },
 };
@@ -136,7 +170,12 @@ function fitFontSize(text: string, baseSize: number, maxWidth: number): number {
 }
 
 /** Deterministic decoration placement (seeded by design id; no Math.random in renders). */
-function seededPositions(seedText: string, count: number, w: number, h: number): [number, number][] {
+function seededPositions(
+  seedText: string,
+  count: number,
+  w: number,
+  h: number,
+): [number, number][] {
   let state = 2166136261;
   for (const ch of seedText) {
     state ^= ch.codePointAt(0)!;
@@ -165,7 +204,14 @@ function heart(x: number, y: number, s: number, fill: string, opacity: number): 
   return `<path d="M ${x} ${y + s * 0.9} C ${x - s * 1.2} ${y + s * 0.1}, ${x - s * 0.55} ${y - s * 0.8}, ${x} ${y - s * 0.15} C ${x + s * 0.55} ${y - s * 0.8}, ${x + s * 1.2} ${y + s * 0.1}, ${x} ${y + s * 0.9} Z" fill="${fill}" opacity="${opacity}"/>`;
 }
 
-function petal(x: number, y: number, s: number, fill: string, opacity: number, rot: number): string {
+function petal(
+  x: number,
+  y: number,
+  s: number,
+  fill: string,
+  opacity: number,
+  rot: number,
+): string {
   return `<path d="M ${x} ${y} C ${x + s * 0.7} ${y - s * 0.5}, ${x + s * 0.7} ${y + s * 0.5}, ${x} ${y + s} C ${x - s * 0.7} ${y + s * 0.5}, ${x - s * 0.7} ${y - s * 0.5}, ${x} ${y} Z" fill="${fill}" opacity="${opacity}" transform="rotate(${rot} ${x} ${y})"/>`;
 }
 
@@ -177,9 +223,19 @@ function decorations(design: DailyBonusCardDesignDef, p: ThemePalette): string {
       `<defs><pattern id="halftone" width="26" height="26" patternUnits="userSpaceOnUse"><circle cx="6" cy="6" r="3.2" fill="${p.decorA}" opacity="0.35"/></pattern></defs>`,
       `<rect x="600" y="0" width="400" height="730" fill="url(#halftone)"/>`,
     );
-    const stars = seededPositions(design.id + ':stars', design.id === 'herta-sparkle' ? 16 : 11, 940, 640);
+    const stars = seededPositions(
+      design.id + ':stars',
+      design.id === 'herta-sparkle' ? 16 : 11,
+      940,
+      640,
+    );
     for (const [x, y] of stars) parts.push(star(40 + x, 40 + y, 7 + (x % 5), p.decorB, 0.5));
-    const hearts = seededPositions(design.id + ':hearts', design.id === 'herta-classic' ? 3 : 6, 880, 560);
+    const hearts = seededPositions(
+      design.id + ':hearts',
+      design.id === 'herta-classic' ? 3 : 6,
+      880,
+      560,
+    );
     for (const [x, y] of hearts) parts.push(heart(60 + x, 80 + y, 13, p.decorB, 0.4));
     // Hand-drawn style strokes.
     parts.push(
@@ -194,7 +250,9 @@ function decorations(design: DailyBonusCardDesignDef, p: ThemePalette): string {
       `<circle cx="730" cy="560" r="90" fill="#ffffff" opacity="0.10"/>`,
     );
     const petals = seededPositions(design.id + ':petals', 14, 900, 620);
-    petals.forEach(([x, y], i) => parts.push(petal(50 + x, 40 + y, 15, i % 2 ? p.decorA : '#ffffff', 0.4, (x + y) % 70)));
+    petals.forEach(([x, y], i) =>
+      parts.push(petal(50 + x, 40 + y, 15, i % 2 ? p.decorA : '#ffffff', 0.4, (x + y) % 70)),
+    );
     parts.push(
       `<path d="M 590 120 C 720 40, 880 60, 975 160" fill="none" stroke="${p.decorA}" stroke-width="5" stroke-linecap="round" opacity="0.6"/>`,
       `<path d="M 600 660 C 740 590, 880 610, 970 520" fill="none" stroke="${p.decorB}" stroke-width="5" stroke-linecap="round" opacity="0.55"/>`,
@@ -210,7 +268,12 @@ export interface DailyBonusCardTextModel {
   balanceText: string;
   baseRow: { label: string; value: string };
   streakRow: { label: string; value: string };
-  rankRow: { label: string; value: string; rank: number | null; style: 'gold' | 'silver' | 'bronze' | 'plain' | 'none' };
+  rankRow: {
+    label: string;
+    value: string;
+    rank: number | null;
+    style: 'gold' | 'silver' | 'bronze' | 'plain' | 'none';
+  };
   quizRow: { label: string; value: string } | null;
   nextText: string;
 }
@@ -283,11 +346,7 @@ function buildBaseSvg(design: DailyBonusCardDesignDef, p: ThemePalette): string 
 </svg>`;
 }
 
-function buildOverlaySvg(
-  result: ConfirmedDailyBonus,
-  design: DailyBonusCardDesignDef,
-  p: ThemePalette,
-): string {
+function buildOverlaySvg(result: ConfirmedDailyBonus, p: ThemePalette): string {
   const model = dailyBonusCardTextModel(result);
   const { receipt } = result;
   const text = (
@@ -362,11 +421,15 @@ export async function renderDailyBonusCard(
       options.selection?.designId ?? options.designId,
       theme,
     );
-    const palette = PALETTES[design.theme][design.id] ?? PALETTES[design.theme][DAILY_BONUS_CARD_DESIGNS.find((d) => d.theme === design.theme)!.id]!;
+    const palette =
+      PALETTES[design.theme][design.id] ??
+      PALETTES[design.theme][DAILY_BONUS_CARD_DESIGNS.find((d) => d.theme === design.theme)!.id]!;
 
-    const basePng = await sharp(Buffer.from(buildBaseSvg(design, palette))).png().toBuffer();
+    const basePng = await sharp(Buffer.from(buildBaseSvg(design, palette)))
+      .png()
+      .toBuffer();
 
-    const composites: sharp.OverlayOptions[] = [];
+    const composites: OverlayOptions[] = [];
 
     const characterImage = options.characterImage ?? null;
     if (characterImage) {
@@ -392,7 +455,7 @@ export async function renderDailyBonusCard(
     }
 
     // Readability shadow + dynamic text always render above the character.
-    const overlayPng = await sharp(Buffer.from(buildOverlaySvg(result, design, palette)))
+    const overlayPng = await sharp(Buffer.from(buildOverlaySvg(result, palette)))
       .png()
       .toBuffer();
     composites.push({ input: overlayPng, left: 0, top: 0 });

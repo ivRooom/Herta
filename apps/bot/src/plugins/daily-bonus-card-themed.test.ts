@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import sharp from 'sharp';
-import {
-  dailyBonusCardTextModel,
-  renderDailyBonusCard,
-} from './daily-bonus-card.js';
+import { dailyBonusCardTextModel, renderDailyBonusCard } from './daily-bonus-card.js';
 import { nextDailyBonusDate, type ConfirmedDailyBonus } from './daily-bonus-presentation.js';
 
 /** Synthetic spec values: base 80 + streak 30 + rank 10 = 120 pt, balance 12,480 pt. */
@@ -19,7 +16,7 @@ const baseResult: ConfirmedDailyBonus = {
     quizBonusPoints: 0,
     quizCorrect: null,
     streakDay: 7,
-    streakReward: { points: 30 },
+    streakReward: { points: 30, streakDay: 7 },
     firstClaimReward: { rank: 1, points: 10, scope: 'global' },
     channel: 'discord',
   },
@@ -61,19 +58,21 @@ describe('themed daily bonus card text model', () => {
     expect(row(2)).toMatchObject({ style: 'silver' });
     expect(row(3)).toMatchObject({ style: 'bronze' });
     expect(row(4)).toMatchObject({ style: 'plain', label: '受取順位 4位' });
-    expect(row(null)).toMatchObject({ style: 'none', label: '受取順位 記録なし', value: '追加報酬なし' });
+    expect(row(null)).toMatchObject({
+      style: 'none',
+      label: '受取順位 記録なし',
+      value: '追加報酬なし',
+    });
     expect(row(2, 0).value).toBe('追加報酬なし');
   });
 
   it('streak bonus absent is shown as no bonus, not as +0', () => {
-    const model = dailyBonusCardTextModel(withReceipt({ streakReward: null }));
+    const model = dailyBonusCardTextModel(withReceipt({ streakReward: undefined }));
     expect(model.streakRow.value).toBe('ボーナスなし');
   });
 
   it('legacy quiz bonus is a separate frame, never folded into the login total', () => {
-    const model = dailyBonusCardTextModel(
-      withReceipt({ quizCorrect: true, quizBonusPoints: 10 }),
-    );
+    const model = dailyBonusCardTextModel(withReceipt({ quizCorrect: true, quizBonusPoints: 10 }));
     expect(model.quizRow).toEqual({ label: 'クイズ追加（別枠）', value: '+10 pt' });
     expect(model.totalText).toBe('+120 pt');
   });
@@ -81,9 +80,9 @@ describe('themed daily bonus card text model', () => {
   it('next date crosses month-end and year-end', () => {
     expect(nextDailyBonusDate('2026-12-31')).toBe('2027-01-01');
     expect(nextDailyBonusDate('2026-10-31')).toBe('2026-11-01');
-    expect(
-      dailyBonusCardTextModel(withReceipt({ claimDateJst: '2026-12-31' })).nextText,
-    ).toBe('次回受取 2027-01-01 00:00 JST');
+    expect(dailyBonusCardTextModel(withReceipt({ claimDateJst: '2026-12-31' })).nextText).toBe(
+      '次回受取 2027-01-01 00:00 JST',
+    );
   });
 });
 
@@ -92,10 +91,7 @@ describe('themed daily bonus card rendering', () => {
     'renders %s first-claim and already-claimed cards at 1000x730 under 1 MiB',
     async (theme) => {
       for (const alreadyClaimed of [false, true]) {
-        const png = await renderDailyBonusCard(
-          { ...baseResult, alreadyClaimed },
-          { theme },
-        );
+        const png = await renderDailyBonusCard({ ...baseResult, alreadyClaimed }, { theme });
         expect(await sharp(png).metadata()).toMatchObject({
           width: 1000,
           height: 730,
@@ -139,7 +135,12 @@ describe('themed daily bonus card rendering', () => {
 
   it('composites a transparent character layer without stretching (aspect preserved)', async () => {
     const character = await sharp({
-      create: { width: 200, height: 400, channels: 4, background: { r: 255, g: 100, b: 150, alpha: 0.9 } },
+      create: {
+        width: 200,
+        height: 400,
+        channels: 4,
+        background: { r: 255, g: 100, b: 150, alpha: 0.9 },
+      },
     })
       .png()
       .toBuffer();

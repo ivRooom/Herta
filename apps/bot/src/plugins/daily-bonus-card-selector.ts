@@ -100,9 +100,7 @@ export function selectDailyBonusCardDesign(
 
   // Step 1 (separate hash): choose the theme uniformly among themes that
   // actually have candidates. Themes with no candidates are excluded.
-  const themes = DAILY_BONUS_CARD_THEMES.filter((theme) =>
-    eligible.some((c) => c.theme === theme),
-  );
+  const themes = DAILY_BONUS_CARD_THEMES.filter((theme) => eligible.some((c) => c.theme === theme));
   const theme = themes[hashToIndex(seed, 'theme', themes.length)]!;
 
   // Step 2 (separate hash): choose the design uniformly within the theme.

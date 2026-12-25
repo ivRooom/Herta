@@ -153,7 +153,11 @@ export async function replyDailyBonusResult(
       // Fall through to the standard card / text + Embed fallback.
     }
   }
-  if (dailyQuizResultCardEnabled(studioSettings)) {
+  // The real dailyQuizResultCardEnabled takes the env as its second argument
+  // (env is the kill switch, Studio only restricts). Pass the same env source
+  // the themed gate used so both gates agree; it defaults to process.env,
+  // which is exactly the pre-Phase-2 call.
+  if (dailyQuizResultCardEnabled(studioSettings, deps.env ?? process.env)) {
     try {
       const card = await render(result);
       await interaction.editReply({
