@@ -439,7 +439,7 @@ export async function renderDailyBonusCard(
       // Character box: right ~40% of the card. Aspect ratio is preserved.
       const box = { x: 618, y: 118, w: 364, h: 492 };
       const resized = await sharp(characterImage)
-        .resize({ width: box.w, height: box.h, fit: 'inside' })
+        .resize(box.w, box.h, { fit: 'inside' })
         .png()
         .toBuffer();
       const resizedMeta = await sharp(resized).metadata();

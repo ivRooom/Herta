@@ -727,7 +727,10 @@ async function handleDailyBonus(ctx: Context, interaction: ButtonInteraction) {
         // provider performs no I/O until the reply path's env/Studio gates
         // are both on and it actually asks for the config.
         memberKey: interaction.user.id,
-        configProvider: createHertaDailyBonusCardConfigProvider(ctx.guildId, interaction.user.id),
+        configProvider: createHertaDailyBonusCardConfigProvider({
+          guildId: ctx.guildId,
+          userId: interaction.user.id,
+        }),
       },
     );
   } catch {
