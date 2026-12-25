@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory(prefix='herta-compose-') as temp:
     def render(file, changes=None, profiles=()):
         entries = {**values, **(changes or {})}
         envfile.write_text('\n'.join(f'{k}={v}' for k, v in entries.items()), encoding='utf-8')
-        env = {k: v for k, v in os.environ.items() if k not in entries and k not in {'HERTA_DATABASE_MODE', 'HERTA_XP_EMITTER_ENABLED', 'HERTA_ACTIVITY_DAILY_SYNC_ENABLED'}}
+        env = {k: v for k, v in os.environ.items() if k not in entries and k not in {'HERTA_DATABASE_MODE', 'HERTA_XP_EMITTER_ENABLED', 'HERTA_ACTIVITY_DAILY_SYNC_ENABLED', 'HERTA_MODERATION_ADMIN_SECRET', 'SAFE_BROWSING_API_KEY'}}
         profile_args = [arg for name in profiles for arg in ('--profile', name)]
         result = subprocess.run(['docker', 'compose', '--project-directory', str(ROOT), '--project-name', 'herta', '--env-file', str(envfile), '-f', str(file), *profile_args, 'config', '--format', 'json'], env=env, capture_output=True, text=True)
         if result.returncode:
@@ -101,6 +101,14 @@ with tempfile.TemporaryDirectory(prefix='herta-compose-') as temp:
     # The bot internal API settings ride along for the channels /
     # test-send endpoints and fail closed the same way.
     assert local['services']['api']['environment'].pop('HERTA_WELCOME_ADMIN_SECRET') == values.get('HERTA_WELCOME_ADMIN_SECRET', '')
+    # Moderation admin API settings (Epic #1238 S4) are not a database
+    # topology change. The secret stays empty unless the operator env
+    # file provides it; the API guard stays fail-closed while unset.
+    assert local['services']['api']['environment'].pop('HERTA_MODERATION_ADMIN_SECRET') == values.get('HERTA_MODERATION_ADMIN_SECRET', '')
+    # Safe Browsing API key (Epic #1238 S1) is not a database topology
+    # change. The key stays empty unless the operator env file provides
+    # it; URL detection alone stays disabled while unset (fail-soft).
+    assert local['services']['bot']['environment'].pop('SAFE_BROWSING_API_KEY') == values.get('SAFE_BROWSING_API_KEY', '')
     assert local['services']['api']['environment'].pop('BOT_HEALTH_URL') == values.get('BOT_HEALTH_URL', 'http://bot:3000/healthz')
     assert local['services']['api']['environment'].pop('BOT_INTERNAL_API_SECRET') == values.get('BOT_INTERNAL_API_SECRET', '')
     # Valorant portal API settings (S6) are not a database topology change.
