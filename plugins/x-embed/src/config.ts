@@ -22,7 +22,9 @@ export interface XEmbedConfig {
 
 /**
  * ネイティブ埋め込みを保持するプロバイダの ON/OFF。欠けたキーは既定値で補う。
- * - youtube: ネイティブ埋め込みにプレイヤーが付くため既定 ON (保持する)
+ * - youtube: ネイティブ埋め込みにプレイヤーが付くため既定 ON (保持する)。
+ *   ただし YouTube 展開自体が既定 OFF (providers.youtube) のため、この設定は
+ *   YouTube 展開を明示的に ON にした場合にのみ効く (再有効化用にキーは残す)
  * - tiktok: ネイティブ埋め込みで再生できるかが実測で割れているため既定 OFF
  *   (従来どおり抑制し、自前 Embed のみ出す)。キーだけ用意し、実機確認後に切り替える
  */
@@ -31,7 +33,13 @@ export interface XEmbedPreserveNativeEmbedsConfig {
   tiktok: boolean;
 }
 
-/** 対応プロバイダのサービス別 ON/OFF。欠けたキーは既定値 (全て ON) で補う */
+/**
+ * 対応プロバイダのサービス別 ON/OFF。欠けたキーは既定値で補う。
+ * youtube のみ既定 OFF: Discord のネイティブ埋め込みでタイトル・サムネイル・
+ * 動画再生が揃うため、Herta は返信しない (2026-12-25 Kanata 決定)。
+ * Guild 設定で明示的に ON にすれば従来どおり oEmbed 展開する。
+ * 他のプロバイダは既定 ON。
+ */
 export interface XEmbedProvidersConfig {
   youtube: boolean;
   spotify: boolean;
@@ -53,7 +61,7 @@ export const DEFAULT_X_EMBED_CONFIG: XEmbedConfig = {
   showQuotedTweet: true,
   enableReminders: true,
   providers: {
-    youtube: true,
+    youtube: false,
     spotify: true,
     tiktok: true,
     github: true,
