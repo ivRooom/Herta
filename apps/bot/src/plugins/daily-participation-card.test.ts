@@ -228,7 +228,7 @@ describe('question presentation (#851)', () => {
     const payloads = questionPayloads(i);
     expect(payloads).toHaveLength(1);
     expect(payloads[0]!.files).toBeUndefined();
-    expect(payloads[0]!.embeds![0]!.toJSON().description).toBe(f.publicQuestion.prompt);
+    expect(payloads[0]!.content).toContain(f.publicQuestion.prompt);
   });
 });
 
@@ -290,7 +290,9 @@ describe('yesterday review question media (#820)', () => {
     mocks.media.mockResolvedValue(mediaResponse(Buffer.from([1, 2, 3, 4])));
     const i = interaction('daily-participation:yesterday:2026-10-31');
     await handleDailyParticipation(context(), i);
-    const payload = allPayloads(i).find((p) => p.embeds?.[0]?.toJSON().description);
+    const payload = allPayloads(i).find((p) =>
+      p.embeds?.some((e) => e.toJSON().image?.url === 'attachment://heroimg.webp'),
+    );
     expect(payload).toBeDefined();
     expect(payload!.content).toContain('正解でした！');
     expect(payload!.files!.map((file) => file.name)).toEqual(['heroimg.webp']);
