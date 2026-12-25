@@ -26,9 +26,9 @@ describe('X Embed config', () => {
     expect(normalizeXEmbedConfig({ enableReminders: 'no' }).enableReminders).toBe(true);
   });
 
-  it('providers は既定で全プロバイダ ON、欠けたキーは既定値で補う', () => {
+  it('providers は既定で YouTube のみ OFF・他は ON、欠けたキーは既定値で補う', () => {
     expect(normalizeXEmbedConfig({}).providers).toEqual({
-      youtube: true,
+      youtube: false,
       spotify: true,
       tiktok: true,
       github: true,
@@ -38,7 +38,7 @@ describe('X Embed config', () => {
       pixiv: true,
     });
     expect(normalizeXEmbedConfig({ providers: { spotify: false } }).providers).toEqual({
-      youtube: true,
+      youtube: false,
       spotify: false,
       tiktok: true,
       github: true,
@@ -48,7 +48,7 @@ describe('X Embed config', () => {
       pixiv: true,
     });
     expect(normalizeXEmbedConfig({ providers: 'invalid' }).providers).toEqual({
-      youtube: true,
+      youtube: false,
       spotify: true,
       tiktok: true,
       github: true,
@@ -57,7 +57,9 @@ describe('X Embed config', () => {
       booth: true,
       pixiv: true,
     });
-    expect(normalizeXEmbedConfig({ providers: { youtube: 'yes' } }).providers.youtube).toBe(true);
+    // YouTube は明示的な true だけが有効化する (非 boolean は既定 OFF へ倒す)
+    expect(normalizeXEmbedConfig({ providers: { youtube: true } }).providers.youtube).toBe(true);
+    expect(normalizeXEmbedConfig({ providers: { youtube: 'yes' } }).providers.youtube).toBe(false);
     expect(normalizeXEmbedConfig({ providers: { github: false } }).providers.github).toBe(false);
     expect(normalizeXEmbedConfig({ providers: { steam: 'no' } }).providers.steam).toBe(true);
     expect(normalizeXEmbedConfig({ providers: { nicovideo: false } }).providers.nicovideo).toBe(

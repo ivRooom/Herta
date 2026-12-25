@@ -1,6 +1,6 @@
 # X Embed Plugin
 
-X Embed Pluginは、Discord Guild内で投稿されたリンクを投稿内容のEmbedへ自動展開する公式Pluginです。元ネタは ComebackTwitterEmbed (Qiita) で、Herta #1165 の S1 (MVP) として X (旧Twitter) のステータスリンク展開を実装し、#1185 の S2 で X 展開の強化、#1186 の S3 でプロバイダ構造化と YouTube / Spotify / TikTok の展開、#1187 の S4 で GitHub / Steam / ニコニコ動画の展開、#1207 の S5a で Booth の展開、#1205 の S7 で「後で通知」リマインダー、S5b で Pixiv の展開を追加しました。ポータル「あとで見る」連携 (ivrm-web Epic #3228 の S3) で、展開メッセージからポータルへリンクを保存する「あとで見るに保存」ボタンを追加しました。#1257 で、YouTube の動画を Discord 上でその場再生できるよう、ネイティブ埋め込みを保持する「両方出す」方式を追加しました。
+X Embed Pluginは、Discord Guild内で投稿されたリンクを投稿内容のEmbedへ自動展開する公式Pluginです。元ネタは ComebackTwitterEmbed (Qiita) で、Herta #1165 の S1 (MVP) として X (旧Twitter) のステータスリンク展開を実装し、#1185 の S2 で X 展開の強化、#1186 の S3 でプロバイダ構造化と YouTube / Spotify / TikTok の展開、#1187 の S4 で GitHub / Steam / ニコニコ動画の展開、#1207 の S5a で Booth の展開、#1205 の S7 で「後で通知」リマインダー、S5b で Pixiv の展開を追加しました。ポータル「あとで見る」連携 (ivrm-web Epic #3228 の S3) で、展開メッセージからポータルへリンクを保存する「あとで見るに保存」ボタンを追加しました。#1257 で、YouTube の動画を Discord 上でその場再生できるよう、ネイティブ埋め込みを保持する「両方出す」方式を追加しました。その後の実機確認で、YouTube は Discord のネイティブ埋め込みだけでタイトル・サムネイル・動画再生が揃うため Herta の返信自体が不要と判断し、YouTube を既定では展開対象から外しました (`providers.youtube` を Guild 設定で有効にすれば従来どおり展開します)。
 
 ## 有効化
 
@@ -19,8 +19,8 @@ Botには Message Content Intent が必要です (Auto Response 等で有効化�
   - 引用ツイートがある場合は「引用元ポストを見る」ボタンが付きます。引用元は全員へ自動表示せず、ボタンを押した人にだけ ephemeral で表示します (`showQuotedTweet` でボタンごと無効化できます)。
   - 動画/GIFがある場合は、展開メッセージに fixupx リンクを併記し、Discord上でインライン再生できるようにします (`linkVideoWithFixupx` で無効化できます)。
 - 取得は認証不要の公開APIを二重化しています: 主系 FxTwitter API v2、失敗時は VxTwitter API へフォールバックします。両方失敗した場合は何もせず元リンクを残します (fail-soft)。X公式APIキーやSecretは不要です。
-- YouTube / Spotify / TikTok のリンクは各サービスの公式 oEmbed (認証不要) で展開します。サービスごとに `providers` 設定で ON/OFF できます。
-  - YouTube: `youtube.com/watch?v=` / `youtu.be/` / `youtube.com/shorts/` / `youtube.com/live/` / `music.youtube.com/watch?v=` をタイトル・チャンネル名・サムネイル付きで展開します (色: 赤)。Bot の自前 Embed には動画プレイヤーを付けられない (Discord の仕様) ため、既定では元投稿のネイティブ埋め込み (プレイヤー付き) を抑制せず残し、自前 Embed と両方表示します (`preserveNativeEmbeds.youtube` で変更できます)。Shorts / Live は元 URL のネイティブ埋め込みにプレイヤーが付かないため、展開メッセージに watch 形式の URL を併記して Discord に unfurl させ、プレイヤー付きで表示します。
+- YouTube / Spotify / TikTok のリンクは各サービスの公式 oEmbed (認証不要) で展開します。サービスごとに `providers` 設定で ON/OFF できます (YouTube のみ既定 OFF です)。
+  - YouTube: **既定では展開しません**。Discord のネイティブ埋め込みでタイトル・サムネイル・動画再生が表示されるため、Herta は YouTube リンクに返信せず、ネイティブ埋め込みに任せます。そのため YouTube リンクでは「あとで見るに保存」「後で通知」ボタンも付きません。`providers.youtube` を有効にした場合のみ、`youtube.com/watch?v=` / `youtu.be/` / `youtube.com/shorts/` / `youtube.com/live/` / `music.youtube.com/watch?v=` をタイトル・チャンネル名・サムネイル付きで展開します (色: 赤)。Bot の自前 Embed には動画プレイヤーを付けられない (Discord の仕様) ため、展開時は元投稿のネイティブ埋め込み (プレイヤー付き) を抑制せず残し、自前 Embed と両方表示します (`preserveNativeEmbeds.youtube` で変更できます。この設定は YouTube 展開を有効にした場合にのみ効きます)。Shorts / Live は元 URL のネイティブ埋め込みにプレイヤーが付かないため、展開メッセージに watch 形式の URL を併記して Discord に unfurl させ、プレイヤー付きで表示します (こちらも YouTube 展開を有効にした場合のみです)。
   - Spotify: `open.spotify.com` の track / album / playlist / episode / show をタイトル・サムネイル付きで展開します (色: 緑)。Spotify の oEmbed は著者情報を返さないため、著者は表示しません。
   - TikTok: `tiktok.com/@<user>/video/<id>` を展開します (色: 黒)。TikTok の oEmbed はタイトル・著者・サムネイルを返さないため、著者名は URL の @ID から補って表示します。`vm.tiktok.com` 等の短縮URLは oEmbed が解決できないため対象外です。
   - oEmbed の展開にも「削除」ボタンが付きます (押せるのは元投稿者本人かメッセージ管理権限者だけ、X 展開と同じです)。取得に失敗した場合は何もせず元リンクを残します (fail-soft)。
@@ -37,7 +37,7 @@ Botには Message Content Intent が必要です (Auto Response 等で有効化�
   - 「メディアを添付ファイルとして表示」ボタン (Secondary、メディアがある場合だけ): 押せるのは元投稿者本人か、メッセージ管理権限を持つメンバーだけです。メディアを実ファイルとして再投稿します。添付上限 (25MB) を超えるメディアは表示できず、その旨を案内します。動画は上限に収まる最大の解像度を選びます。
   - 「後で通知」ボタン (Secondary、`enableReminders` が有効な場合だけ): 誰でも押せます。後述のリマインダーを設定します。
   - 「あとで見るに保存」ボタン (Secondary、2行目に単独表示。Bot API の env が設定されている場合だけ): 誰でも押せます。押した本人のポータル「あとで見る」ライブラリへ展開元のリンクを保存します。後述します。
-- `suppressOriginal` が有効な場合、展開に成功した元投稿の Discord 公式埋め込みを抑制します (Botにメッセージ管理権限が必要です。失敗しても展開は続行します)。ただし `preserveNativeEmbeds` の対象サービス (既定は YouTube) だけの投稿では抑制せず、元投稿のネイティブ埋め込みを残します。抑制はメッセージ単位でしかできないため、保持対象と抑制対象のリンクが混在する投稿では、抑制対象の展開が成功した時点で元投稿ごと抑制されます (その場合も Shorts / Live は併記した watch URL から再生できます)。なお、展開メッセージの「削除」ボタンは Herta 側の展開メッセージを削除するもので、元投稿に残したネイティブ埋め込みは元投稿側に残ります。
+- `suppressOriginal` が有効な場合、展開に成功した元投稿の Discord 公式埋め込みを抑制します (Botにメッセージ管理権限が必要です。失敗しても展開は続行します)。ただし `preserveNativeEmbeds` の対象サービス (YouTube は展開を有効にした場合、TikTok は設定で有効にした場合) だけの投稿では抑制せず、元投稿のネイティブ埋め込みを残します。抑制はメッセージ単位でしかできないため、保持対象と抑制対象のリンクが混在する投稿では、抑制対象の展開が成功した時点で元投稿ごと抑制されます (その場合も Shorts / Live は併記した watch URL から再生できます)。なお、展開メッセージの「削除」ボタンは Herta 側の展開メッセージを削除するもので、元投稿に残したネイティブ埋め込みは元投稿側に残ります。
 
 ## 後で通知 (リマインダー)
 
@@ -66,26 +66,26 @@ Botには Message Content Intent が必要です (Auto Response 等で有効化�
 
 ## Plugin設定
 
-| 設定                           | 型       | 既定値  | 説明                                                                           |
-| ------------------------------ | -------- | ------- | ------------------------------------------------------------------------------ |
-| `enabled`                      | boolean  | `true`  | 自動展開の有効/無効                                                            |
-| `suppressOriginal`             | boolean  | `true`  | 展開成功時に元投稿の公式埋め込みを抑制します                                   |
-| `allowedChannelIds`            | string[] | `[]`    | 展開対象チャンネル。空配列は全チャンネルです                                   |
-| `blockedChannelIds`            | string[] | `[]`    | 展開除外チャンネル。対象指定より優先されます                                   |
-| `maxEmbedsPerMessage`          | integer  | `2`     | 1メッセージあたりの最大展開数 (1〜3)                                           |
-| `linkVideoWithFixupx`          | boolean  | `true`  | 動画/GIFに fixupx リンクを併記してインライン再生する                           |
-| `showQuotedTweet`              | boolean  | `true`  | 「引用元ポストを見る」ボタンを表示する (押した人だけに表示)                    |
-| `enableReminders`              | boolean  | `true`  | 「後で通知」ボタンと DM リマインダーを有効にする                               |
-| `preserveNativeEmbeds.youtube` | boolean  | `true`  | YouTube 展開時に元投稿のネイティブ埋め込み (プレイヤー) を保持する             |
-| `preserveNativeEmbeds.tiktok`  | boolean  | `false` | TikTok 展開時に元投稿のネイティブ埋め込みを保持する (実機確認後に有効化を判断) |
-| `providers.youtube`            | boolean  | `true`  | YouTube リンクを oEmbed で展開する                                             |
-| `providers.spotify`            | boolean  | `true`  | Spotify リンクを oEmbed で展開する                                             |
-| `providers.tiktok`             | boolean  | `true`  | TikTok リンクを oEmbed で展開する                                              |
-| `providers.github`             | boolean  | `true`  | GitHub リンクを公開 REST API で展開する                                        |
-| `providers.steam`              | boolean  | `true`  | Steam リンクをストア公開 API で展開する                                        |
-| `providers.nicovideo`          | boolean  | `true`  | ニコニコ動画リンクを getthumbinfo で展開する                                   |
-| `providers.booth`              | boolean  | `true`  | Booth 商品リンクを商品 JSON / OGP で展開する                                   |
-| `providers.pixiv`              | boolean  | `true`  | Pixiv 作品リンクを ajax API / OGP で展開する                                   |
+| 設定                           | 型       | 既定値  | 説明                                                                                                              |
+| ------------------------------ | -------- | ------- | ----------------------------------------------------------------------------------------------------------------- |
+| `enabled`                      | boolean  | `true`  | 自動展開の有効/無効                                                                                               |
+| `suppressOriginal`             | boolean  | `true`  | 展開成功時に元投稿の公式埋め込みを抑制します                                                                      |
+| `allowedChannelIds`            | string[] | `[]`    | 展開対象チャンネル。空配列は全チャンネルです                                                                      |
+| `blockedChannelIds`            | string[] | `[]`    | 展開除外チャンネル。対象指定より優先されます                                                                      |
+| `maxEmbedsPerMessage`          | integer  | `2`     | 1メッセージあたりの最大展開数 (1〜3)                                                                              |
+| `linkVideoWithFixupx`          | boolean  | `true`  | 動画/GIFに fixupx リンクを併記してインライン再生する                                                              |
+| `showQuotedTweet`              | boolean  | `true`  | 「引用元ポストを見る」ボタンを表示する (押した人だけに表示)                                                       |
+| `enableReminders`              | boolean  | `true`  | 「後で通知」ボタンと DM リマインダーを有効にする                                                                  |
+| `preserveNativeEmbeds.youtube` | boolean  | `true`  | YouTube 展開時に元投稿のネイティブ埋め込み (プレイヤー) を保持する (`providers.youtube` を有効にした場合のみ効く) |
+| `preserveNativeEmbeds.tiktok`  | boolean  | `false` | TikTok 展開時に元投稿のネイティブ埋め込みを保持する (実機確認後に有効化を判断)                                    |
+| `providers.youtube`            | boolean  | `false` | YouTube リンクを oEmbed で展開する (既定 OFF: Discord のネイティブ埋め込みに任せる)                               |
+| `providers.spotify`            | boolean  | `true`  | Spotify リンクを oEmbed で展開する                                                                                |
+| `providers.tiktok`             | boolean  | `true`  | TikTok リンクを oEmbed で展開する                                                                                 |
+| `providers.github`             | boolean  | `true`  | GitHub リンクを公開 REST API で展開する                                                                           |
+| `providers.steam`              | boolean  | `true`  | Steam リンクをストア公開 API で展開する                                                                           |
+| `providers.nicovideo`          | boolean  | `true`  | ニコニコ動画リンクを getthumbinfo で展開する                                                                      |
+| `providers.booth`              | boolean  | `true`  | Booth 商品リンクを商品 JSON / OGP で展開する                                                                      |
+| `providers.pixiv`              | boolean  | `true`  | Pixiv 作品リンクを ajax API / OGP で展開する                                                                      |
 
 設定はJSON Schemaで検証されます。保存済み設定に新しいキーが無い場合は既定値で補われるため、アップデート時の再保存は不要です。リンク展開自体はステートレスですが、「後で通知」のリマインダーだけは DB (`x_embed_reminders` テーブル) を使用します。
 

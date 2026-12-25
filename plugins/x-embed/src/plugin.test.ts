@@ -276,12 +276,12 @@ describe('handleXEmbedMessage', () => {
       providerName: 'YouTube',
     };
     const fetchOEmbed = vi.fn(async () => oembed);
-    await handleXEmbedMessage(createContext(), message, {
+    await handleXEmbedMessage(createContext({ providers: { youtube: true } }), message, {
       fetchTweet: vi.fn(async () => tweet),
       fetchOEmbed,
     });
     expect(fetchOEmbed).toHaveBeenCalledTimes(1);
-    // 既定では YouTube のネイティブ埋め込み (動画プレイヤー) を保持するため抑制しない
+    // YouTube 展開が有効な場合、ネイティブ埋め込み (動画プレイヤー) を保持するため抑制しない
     expect(message.suppressEmbeds).not.toHaveBeenCalled();
     expect(message.reply).toHaveBeenCalledTimes(1);
     const options = message.reply.mock.calls[0]?.[0] as unknown as {
@@ -301,7 +301,7 @@ describe('handleXEmbedMessage', () => {
   it('preserveNativeEmbeds.youtube=false なら YouTube 展開でも元投稿を抑制する', async () => {
     const message = createMessage({ content: '見て https://youtu.be/dQw4w9WgXcQ' });
     await handleXEmbedMessage(
-      createContext({ preserveNativeEmbeds: { youtube: false } }),
+      createContext({ providers: { youtube: true }, preserveNativeEmbeds: { youtube: false } }),
       message,
       {
         fetchTweet: vi.fn(async () => tweet),
@@ -324,7 +324,7 @@ describe('handleXEmbedMessage', () => {
     const message = createMessage({
       content: '見て https://www.youtube.com/shorts/dQw4w9WgXcQ',
     });
-    await handleXEmbedMessage(createContext(), message, {
+    await handleXEmbedMessage(createContext({ providers: { youtube: true } }), message, {
       fetchTweet: vi.fn(async () => tweet),
       fetchOEmbed: vi.fn(async (): Promise<OEmbedData> => ({
         provider: 'youtube',
@@ -344,7 +344,7 @@ describe('handleXEmbedMessage', () => {
 
   it('YouTube Live も watch 形式URLを併記する', async () => {
     const message = createMessage({ content: 'https://www.youtube.com/live/dQw4w9WgXcQ' });
-    await handleXEmbedMessage(createContext(), message, {
+    await handleXEmbedMessage(createContext({ providers: { youtube: true } }), message, {
       fetchTweet: vi.fn(async () => tweet),
       fetchOEmbed: vi.fn(async (): Promise<OEmbedData> => ({
         provider: 'youtube',
@@ -365,7 +365,7 @@ describe('handleXEmbedMessage', () => {
     const message = createMessage({
       content: 'https://x.com/jack/status/20 https://youtu.be/dQw4w9WgXcQ',
     });
-    await handleXEmbedMessage(createContext(), message, {
+    await handleXEmbedMessage(createContext({ providers: { youtube: true } }), message, {
       fetchTweet: vi.fn(async () => tweet),
       fetchOEmbed: vi.fn(async (): Promise<OEmbedData> => ({
         provider: 'youtube',
@@ -386,7 +386,7 @@ describe('handleXEmbedMessage', () => {
     const message = createMessage({
       content: 'https://youtu.be/dQw4w9WgXcQ https://github.com/ivRooom/Herta',
     });
-    await handleXEmbedMessage(createContext(), message, {
+    await handleXEmbedMessage(createContext({ providers: { youtube: true } }), message, {
       fetchTweet: vi.fn(async () => tweet),
       fetchOEmbed: vi.fn(async (): Promise<OEmbedData> => ({
         provider: 'youtube',
@@ -451,6 +451,25 @@ describe('handleXEmbedMessage', () => {
     );
     expect(preservedMessage.reply).toHaveBeenCalledTimes(1);
     expect(preservedMessage.suppressEmbeds).not.toHaveBeenCalled();
+  });
+
+  it('既定設定では YouTube リンクに返信しない (Discord のネイティブ埋め込みに任せる)', async () => {
+    for (const content of [
+      '見て https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      '見て https://youtu.be/dQw4w9WgXcQ',
+      '見て https://www.youtube.com/shorts/dQw4w9WgXcQ',
+      '見て https://www.youtube.com/live/dQw4w9WgXcQ',
+    ]) {
+      const message = createMessage({ content });
+      const fetchOEmbed = vi.fn(async () => null);
+      await handleXEmbedMessage(createContext(), message, {
+        fetchTweet: vi.fn(async () => tweet),
+        fetchOEmbed,
+      });
+      expect(fetchOEmbed).not.toHaveBeenCalled();
+      expect(message.reply).not.toHaveBeenCalled();
+      expect(message.suppressEmbeds).not.toHaveBeenCalled();
+    }
   });
 
   it('providers で無効化したサービスは展開しない', async () => {
@@ -542,7 +561,7 @@ describe('handleXEmbedMessage', () => {
       providerName: 'GitHub',
       timestamp: null,
     }));
-    await handleXEmbedMessage(createContext(), message, {
+    await handleXEmbedMessage(createContext({ providers: { youtube: true } }), message, {
       fetchTweet: vi.fn(async () => tweet),
       fetchOEmbed: vi.fn(async (): Promise<OEmbedData> => ({
         provider: 'youtube',
@@ -587,7 +606,7 @@ describe('handleXEmbedMessage', () => {
       thumbnailUrl: null,
       providerName: 'YouTube',
     }));
-    await handleXEmbedMessage(createContext(), message, {
+    await handleXEmbedMessage(createContext({ providers: { youtube: true } }), message, {
       fetchTweet: vi.fn(async () => tweet),
       fetchOEmbed,
     });
@@ -1253,7 +1272,7 @@ describe('あとで見るに保存ボタン (S3)', () => {
       thumbnailUrl: null,
       providerName: 'YouTube',
     };
-    await handleXEmbedMessage(createContext(), message, {
+    await handleXEmbedMessage(createContext({ providers: { youtube: true } }), message, {
       fetchOEmbed: vi.fn(async () => oembed),
       savedLinksApiConfig: apiConfig,
     });

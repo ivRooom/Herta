@@ -3,7 +3,7 @@ import type { PluginManifest } from '@herta/shared';
 export const xEmbedManifest: PluginManifest = {
   id: 'x-embed',
   name: 'X Embed',
-  version: '1.7.0',
+  version: '1.8.0',
   description:
     'X (Twitter) のステータスリンクと YouTube / Spotify / TikTok / GitHub / Steam / ニコニコ動画 / Booth / Pixiv のリンクを投稿内容のEmbedへ自動展開します',
   author: { name: 'Herta' },
@@ -32,7 +32,7 @@ export const xEmbedManifest: PluginManifest = {
         type: 'object',
         title: '元投稿のネイティブ埋め込みを保持 (動画プレイヤー用)',
         description:
-          'Botの自前Embedには動画プレイヤーを付けられないため、対象サービスは元投稿のDiscord公式埋め込み (プレイヤー付き) を抑制せず残し、自前Embedと両方表示します。抑制はメッセージ単位のため、対象外サービスのリンクと混在する投稿では対象外側の展開成功時にまとめて抑制されます。TikTokはネイティブ埋め込みで再生できるか実機確認が取れるまで既定で保持しません',
+          'Botの自前Embedには動画プレイヤーを付けられないため、対象サービスは元投稿のDiscord公式埋め込み (プレイヤー付き) を抑制せず残し、自前Embedと両方表示します。抑制はメッセージ単位のため、対象外サービスのリンクと混在する投稿では対象外側の展開成功時にまとめて抑制されます。TikTokはネイティブ埋め込みで再生できるか実機確認が取れるまで既定で保持しません。YouTube分は、YouTube展開 (サービス別リンク展開) を有効にした場合にのみ効きます (YouTube展開は既定で無効のため、通常は無効です)',
         additionalProperties: false,
         properties: {
           youtube: {
@@ -98,13 +98,15 @@ export const xEmbedManifest: PluginManifest = {
         title:
           'サービス別リンク展開 (YouTube / Spotify / TikTok / GitHub / Steam / ニコニコ動画 / Booth / Pixiv)',
         description:
-          'サービスごとにリンク展開を有効/無効化します。YouTube / Spotify / TikTok は公式oEmbed、GitHub / Steam / ニコニコ動画 / Booth / Pixiv は各サービスの公開API等で展開します。X (Twitter) はサービス別設定の対象外で、「リンクの自動展開を有効化」が無効な場合は全サービスの展開が止まります',
+          'サービスごとにリンク展開を有効/無効化します。YouTube / Spotify / TikTok は公式oEmbed、GitHub / Steam / ニコニコ動画 / Booth / Pixiv は各サービスの公開API等で展開します。YouTube は Discord のネイティブ埋め込みでタイトル・サムネイル・動画再生が揃うため既定で無効です (有効にすると従来どおり展開します)。X (Twitter) はサービス別設定の対象外で、「リンクの自動展開を有効化」が無効な場合は全サービスの展開が止まります',
         additionalProperties: false,
         properties: {
           youtube: {
             type: 'boolean',
             title: 'YouTubeリンクを展開',
-            default: true,
+            description:
+              '既定では展開しません。Discord のネイティブ埋め込みでタイトル・サムネイル・動画再生が表示されるため、Herta は YouTube リンクに返信しません。有効にすると oEmbed で展開します',
+            default: false,
           },
           spotify: {
             type: 'boolean',
@@ -153,7 +155,7 @@ export const xEmbedManifest: PluginManifest = {
           'pixiv',
         ],
         default: {
-          youtube: true,
+          youtube: false,
           spotify: true,
           tiktok: true,
           github: true,
