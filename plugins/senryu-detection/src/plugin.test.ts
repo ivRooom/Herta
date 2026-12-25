@@ -6,6 +6,7 @@ import { senryuDetectionManifest } from './manifest.js';
 import {
   DELETE_BUTTON_CUSTOM_ID_PREFIX,
   MAX_PROCESSED_MESSAGE_IDS,
+  buildDetectionContent,
   handleSenryuComponent,
   handleSenryuMessage,
   resetSenryuDetectionState,
@@ -215,6 +216,99 @@ describe('handleSenryuMessage の返信', () => {
     });
     expect(negative.reply).not.toHaveBeenCalled();
   }, 30000);
+});
+
+describe('buildDetectionContent の文案振り分け (S3)', () => {
+  it('17 音＋季語ありは「俳句っぽい」', () => {
+    expect(buildDetectionContent({ ...detection, seasonWords: ['蛙'] })).toBe(
+      '俳句っぽいのを検出しました！\n古池や／蛙飛び込む／水の音',
+    );
+  });
+
+  it('17 音＋季語なしは「川柳っぽい」', () => {
+    expect(buildDetectionContent(detection)).toBe(
+      '川柳っぽいのを検出しました！\n古池や／蛙飛び込む／水の音',
+    );
+  });
+
+  it('31 音は「短歌っぽい」で 5-7-5-7-7 の区切り表示', () => {
+    const tankaDetection: VerseDetection = {
+      kind: 'tanka',
+      pattern: [5, 7, 5, 7, 7],
+      totalMora: 31,
+      reading: '',
+      phrases: [
+        { text: '月が出る', reading: '', moraCount: 5, morphemes: [] },
+        { text: '空を見ながら', reading: '', moraCount: 7, morphemes: [] },
+        { text: '願うのだ', reading: '', moraCount: 5, morphemes: [] },
+        { text: '君の幸せ', reading: '', moraCount: 7, morphemes: [] },
+        { text: 'いつも祈るよ', reading: '', moraCount: 7, morphemes: [] },
+      ],
+      morphemes: [],
+      seasonWords: [],
+    };
+    expect(buildDetectionContent(tankaDetection)).toBe(
+      '短歌っぽいのを検出しました！\n月が出る／空を見ながら／願うのだ／君の幸せ／いつも祈るよ',
+    );
+  });
+});
+
+describe('実検出コア (既定の検出経路) での S3 統合', () => {
+  const TANKA_TEXT = '月が出る空を見ながら願うのだ君の幸せいつも祈るよ';
+
+  it('季語あり 17 音は「俳句っぽい」で返信する (古池や…、季語は蛙)', async () => {
+    const message = createMessage({ id: 'msg-s3-haiku' });
+    await handleSenryuMessage(createContext({ enabled: true }), message);
+    expect(message.reply).toHaveBeenCalledTimes(1);
+    const options = message.reply.mock.calls[0]?.[0] as { content: string };
+    expect(options.content).toBe('俳句っぽいのを検出しました！\n古池や／蛙飛び込む／水の音');
+  }, 30_000);
+
+  it('季語なし 17 音は「川柳っぽい」で返信する (ガチャ回し…)', async () => {
+    const message = createMessage({
+      id: 'msg-s3-senryu',
+      content: 'ガチャ回し推しが出るまで寝不足だ',
+    });
+    await handleSenryuMessage(createContext({ enabled: true }), message);
+    expect(message.reply).toHaveBeenCalledTimes(1);
+    const options = message.reply.mock.calls[0]?.[0] as { content: string };
+    expect(options.content).toBe(
+      '川柳っぽいのを検出しました！\nガチャ回し／推しが出るまで／寝不足だ',
+    );
+  }, 30_000);
+
+  it('短歌は detectTanka 既定 (true) で「短歌っぽい」と返信する', async () => {
+    const message = createMessage({ id: 'msg-s3-tanka', content: TANKA_TEXT });
+    await handleSenryuMessage(createContext({ enabled: true }), message);
+    expect(message.reply).toHaveBeenCalledTimes(1);
+    const options = message.reply.mock.calls[0]?.[0] as { content: string };
+    expect(options.content).toBe(
+      '短歌っぽいのを検出しました！\n月が出る／空を見ながら／願うのだ／君の幸せ／いつも祈るよ',
+    );
+  }, 30_000);
+
+  it('detectTanka: false では短歌に無反応で、17 音形は従来どおり検出する', async () => {
+    const tanka = createMessage({ id: 'msg-s3-tanka-off', content: TANKA_TEXT });
+    await handleSenryuMessage(createContext({ enabled: true, detectTanka: false }), tanka);
+    expect(tanka.reply).not.toHaveBeenCalled();
+
+    const senryu = createMessage({
+      id: 'msg-s3-senryu-off',
+      content: 'ガチャ回し推しが出るまで寝不足だ',
+      author: { id: '444', bot: false },
+    });
+    await handleSenryuMessage(createContext({ enabled: true, detectTanka: false }), senryu);
+    expect(senryu.reply).toHaveBeenCalledTimes(1);
+  }, 30_000);
+
+  it('否定例 (5-7-6) には既定の検出経路でも無反応', async () => {
+    const negative = createMessage({
+      id: 'msg-s3-negative',
+      content: 'ガチャ結果確認したらこんなだった',
+    });
+    await handleSenryuMessage(createContext({ enabled: true }), negative);
+    expect(negative.reply).not.toHaveBeenCalled();
+  }, 30_000);
 });
 
 describe('二重防止とクールダウン', () => {

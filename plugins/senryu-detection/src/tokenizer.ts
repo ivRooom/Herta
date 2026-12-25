@@ -14,6 +14,11 @@ export interface Morpheme {
    * 別読みは返さない (第一読み方針、設計書 §3.3)。
    */
   reading?: string;
+  /**
+   * 辞書の基本形 (kuromoji の basic_form)。季語リストとの突き合わせに使う
+   * (Issue #1217)。未知語 ('*') や取得できない場合は undefined。
+   */
+  basicForm?: string;
   /** 品詞 (kuromoji の pos)。記号判定などに使う。 */
   partOfSpeech?: string;
 }
@@ -25,6 +30,7 @@ export interface MorphologicalAnalyzer {
 interface KuromojiToken {
   surface_form: string;
   reading?: string;
+  basic_form?: string;
   pos?: string;
 }
 
@@ -91,6 +97,9 @@ export class KuromojiMorphologicalAnalyzer implements MorphologicalAnalyzer {
       const morpheme: Morpheme = { surface: token.surface_form };
       if (token.reading !== undefined && token.reading !== '*') {
         morpheme.reading = token.reading;
+      }
+      if (token.basic_form !== undefined && token.basic_form !== '*') {
+        morpheme.basicForm = token.basic_form;
       }
       if (token.pos !== undefined) {
         morpheme.partOfSpeech = token.pos;
