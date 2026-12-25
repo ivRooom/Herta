@@ -117,12 +117,19 @@ function atomsOf(paragraph: string): string[] {
 }
 
 function wrapParagraph(value: string, size: number, maxWidth: number): string[] {
-  const widthOf = (s: string) => [...s].reduce((sum, c) => sum + charWidth(c.codePointAt(0)!, size), 0);
+  const widthOf = (s: string) =>
+    [...s].reduce((sum, c) => sum + charWidth(c.codePointAt(0)!, size), 0);
   const lines: string[] = [];
   let line = '';
-  const pushLine = () => { lines.push(line.replace(/ +$/, '')); line = ''; };
+  const pushLine = () => {
+    lines.push(line.replace(/ +$/, ''));
+    line = '';
+  };
   for (const atom of atomsOf(value)) {
-    if (atom === ' ') { if (line) line += atom; continue; }
+    if (atom === ' ') {
+      if (line) line += atom;
+      continue;
+    }
     const w = widthOf(atom);
     if (w > maxWidth) {
       // A single word longer than a whole line: split it by character.
@@ -130,7 +137,10 @@ function wrapParagraph(value: string, size: number, maxWidth: number): string[] 
       let chunk = '';
       for (const ch of atom) {
         const cw = charWidth(ch.codePointAt(0)!, size);
-        if (chunk && widthOf(chunk) + cw > maxWidth) { lines.push(chunk); chunk = ''; }
+        if (chunk && widthOf(chunk) + cw > maxWidth) {
+          lines.push(chunk);
+          chunk = '';
+        }
         chunk += ch;
       }
       line = chunk;
@@ -144,8 +154,14 @@ function wrapParagraph(value: string, size: number, maxWidth: number): string[] 
 }
 
 /** Word-aware wrap; reports whether lines were actually dropped. No font shrinking is applied at any length. */
-export function wrapCardTextDetailed(value: string, size: number, maxWidth: number, maxLines: number): WrapCardTextResult {
-  const widthOf = (line: string) => [...line].reduce((sum, c) => sum + charWidth(c.codePointAt(0)!, size), 0);
+export function wrapCardTextDetailed(
+  value: string,
+  size: number,
+  maxWidth: number,
+  maxLines: number,
+): WrapCardTextResult {
+  const widthOf = (line: string) =>
+    [...line].reduce((sum, c) => sum + charWidth(c.codePointAt(0)!, size), 0);
   const all: string[] = [];
   for (const paragraph of value.split('\n')) all.push(...wrapParagraph(paragraph, size, maxWidth));
   if (all.length <= maxLines) return { lines: all.length ? all : [''], truncated: false };
@@ -157,7 +173,12 @@ export function wrapCardTextDetailed(value: string, size: number, maxWidth: numb
 }
 
 /** Greedy wrap by rendered width; overflow is ellipsized so the card stays bounded. */
-export function wrapCardText(value: string, size: number, maxWidth: number, maxLines: number): string[] {
+export function wrapCardText(
+  value: string,
+  size: number,
+  maxWidth: number,
+  maxLines: number,
+): string[] {
   return wrapCardTextDetailed(value, size, maxWidth, maxLines).lines;
 }
 
@@ -166,10 +187,14 @@ export function isDailyQuestionCardTruncated(input: DailyQuestionCardInput): boo
   if (wrapCardTextDetailed(input.prompt, 46, LEFT_WIDTH, 6).truncated) return true;
   const isFreeText = input.format === 'free_text' || !input.options.length;
   if (isFreeText) {
-    const body = input.result ? (input.result.selectedText ?? '（回答なし）') : `下のボタンから自由記述で回答してください（最大${input.maxTextLength}文字）`;
+    const body = input.result
+      ? (input.result.selectedText ?? '（回答なし）')
+      : `下のボタンから自由記述で回答してください（最大${input.maxTextLength}文字）`;
     return wrapCardTextDetailed(body, 34, RIGHT_WIDTH - 96, 7).truncated;
   }
-  return input.options.slice(0, 4).some((o) => wrapCardTextDetailed(o.label, 38, RIGHT_WIDTH - 190, 2).truncated);
+  return input.options
+    .slice(0, 4)
+    .some((o) => wrapCardTextDetailed(o.label, 38, RIGHT_WIDTH - 190, 2).truncated);
 }
 
 const escapeXml = (value: string) =>
@@ -483,7 +508,16 @@ export function buildDailyQuestionCardSvg(input: DailyQuestionCardInput): string
   // When any text was dropped by wrapping, the card is only a preview:
   // say so explicitly instead of letting the ellipsis pass as the full text.
   if (isDailyQuestionCardTruncated(input)) {
-    parts.push(text(DAILY_QUESTION_CARD_FULLTEXT_NOTICE, LEFT_X + 16, FOOTER_LINE_Y - 18, 26, CHALK_YELLOW, bold));
+    parts.push(
+      text(
+        DAILY_QUESTION_CARD_FULLTEXT_NOTICE,
+        LEFT_X + 16,
+        FOOTER_LINE_Y - 18,
+        26,
+        CHALK_YELLOW,
+        bold,
+      ),
+    );
   }
 
   // --- Footer band ---

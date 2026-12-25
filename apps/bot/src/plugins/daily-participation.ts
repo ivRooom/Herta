@@ -282,7 +282,7 @@ export async function showParticipationQuestions(
               .setLabel('回答を投稿する')
               .setStyle(ButtonStyle.Primary),
           ]
-        : question.options.map((option, index) =>
+        : question.options.map((_option, index) =>
             new ButtonBuilder()
               .setCustomId(`daily-participation:answer:${session}:${index}`)
               .setLabel(choiceButtonLabel(index))
@@ -558,13 +558,14 @@ export async function showYesterdayReview(ctx: Context, interaction: Interaction
         options: question.options,
         format: question.format,
         maxTextLength: question.maxTextLength,
-        optionSuffixes: question.options.map((_, i) =>
-          [
-            result.selectedOptionIndex === i ? '（あなたの回答）' : '',
-            result.correctOptionIndex === i ? '（正解）' : '',
-          ]
-            .join('')
-            .trim() || null,
+        optionSuffixes: question.options.map(
+          (_, i) =>
+            [
+              result.selectedOptionIndex === i ? '（あなたの回答）' : '',
+              result.correctOptionIndex === i ? '（正解）' : '',
+            ]
+              .join('')
+              .trim() || null,
         ),
         extraUnits:
           question.format === 'free_text' || !question.options.length

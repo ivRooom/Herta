@@ -10,7 +10,11 @@ import {
 } from './daily-question-presentation.js';
 
 const base: DailyQuestionPresentationInput = {
-  headerLines: ['🧠 今日の問題', '締切：<t:1793458740:f>', '最初の回答で確定します。即時採点します。'],
+  headerLines: [
+    '🧠 今日の問題',
+    '締切：<t:1793458740:f>',
+    '最初の回答で確定します。即時採点します。',
+  ],
   prompt: '架空の質問です。答えはどれですか？',
   options: [
     { id: 'a', label: 'りんご' },
@@ -105,7 +109,11 @@ describe('daily question presentation (full-text guarantee)', () => {
       format: 'free_text',
       options: [],
       maxTextLength: 300,
-      headerLines: ['🧠 今日の問題', '締切：<t:1793458740:f>', '最初の回答で確定します。最大300文字。確定後に結果を確認できます。'],
+      headerLines: [
+        '🧠 今日の問題',
+        '締切：<t:1793458740:f>',
+        '最初の回答で確定します。最大300文字。確定後に結果を確認できます。',
+      ],
     });
     expect(p.content).toContain('最大300文字');
     expect(p.content).toContain('回答方法');

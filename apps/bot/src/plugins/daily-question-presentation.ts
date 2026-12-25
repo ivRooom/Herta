@@ -118,13 +118,13 @@ export interface DailyQuestionPresentation {
 export function presentationUnits(input: DailyQuestionPresentationInput): string[] {
   const units: string[] = [`❓ 問題\n${escapeDiscordText(input.prompt)}`];
   if (input.format === 'free_text') {
-    units.push(
-      `✍ 回答方法\n下のボタンから最大${input.maxTextLength}文字で回答してください`,
-    );
+    units.push(`✍ 回答方法\n下のボタンから最大${input.maxTextLength}文字で回答してください`);
   } else {
     input.options.forEach((option, i) => {
       const suffix = input.optionSuffixes?.[i] ? ` ${input.optionSuffixes[i]}` : '';
-      units.push(`${CIRCLED_NUMBERS[i] ?? `${i + 1}.`} ${escapeDiscordText(option.label)}${suffix}`);
+      units.push(
+        `${CIRCLED_NUMBERS[i] ?? `${i + 1}.`} ${escapeDiscordText(option.label)}${suffix}`,
+      );
     });
   }
   for (const extra of input.extraUnits ?? []) {
@@ -147,7 +147,9 @@ function embedTotalLength(embeds: PlainEmbed[]): number {
 /** Validate a FINAL payload against every Discord limit this flow uses. Throws on violation — never truncates. */
 export function validatePresentation(p: DailyQuestionPresentation): void {
   if (p.content.length > DISCORD_CONTENT_LIMIT)
-    throw new Error(`DailyQuestionPresentation: content ${p.content.length} > ${DISCORD_CONTENT_LIMIT}`);
+    throw new Error(
+      `DailyQuestionPresentation: content ${p.content.length} > ${DISCORD_CONTENT_LIMIT}`,
+    );
   for (const e of p.embeds) {
     if (e.description && e.description.length > DISCORD_EMBED_DESCRIPTION_LIMIT)
       throw new Error('DailyQuestionPresentation: embed description too long');

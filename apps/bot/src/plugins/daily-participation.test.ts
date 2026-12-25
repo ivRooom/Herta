@@ -339,7 +339,10 @@ it('keeps a maximum Unicode prompt in an embed within Discord content limits', a
     embeds: { toJSON: () => { description: string } }[];
   };
   expect(sent.content.length).toBeLessThanOrEqual(2000);
-  const allText = [sent.content, ...(sent.embeds ?? []).map((e) => e.toJSON().description ?? '')].join('\n');
+  const allText = [
+    sent.content,
+    ...(sent.embeds ?? []).map((e) => e.toJSON().description ?? ''),
+  ].join('\n');
   expect(allText).toContain(prompt);
 });
 it('roll-only claim completes before question controls and uses canonical receipt', async () => {
@@ -473,7 +476,10 @@ it('falls back to a marked embed for the yesterday review when the card flag is 
     content: string;
     embeds: { toJSON: () => { description?: string; fields?: { name: string }[] } }[];
   };
-  const allText = [sent.content, ...(sent.embeds ?? []).map((e) => e.toJSON().description ?? '')].join('\n');
+  const allText = [
+    sent.content,
+    ...(sent.embeds ?? []).map((e) => e.toJSON().description ?? ''),
+  ].join('\n');
   expect(allText).toContain('（正解）');
   expect(allText).toContain('（あなたの回答）');
 });
@@ -500,7 +506,7 @@ it('reports a void yesterday response as invalidated on the embed fallback (#820
   expect(mocks.renderCard).not.toHaveBeenCalled();
   const sent = vi.mocked(i.followUp).mock.calls[0]![0] as {
     content: string;
-    embeds: { toJSON: () => { fields?: { name: string }[] } }[];
+    embeds: { toJSON: () => { description?: string; fields?: { name: string }[] } }[];
   };
   expect(sent.content).toContain('この回答は無効化されました。');
   expect(sent.content).not.toContain('獲得');
@@ -508,7 +514,10 @@ it('reports a void yesterday response as invalidated on the embed fallback (#820
   expect(sent.content).not.toContain('不正解でした');
   // The text presentation mirrors the card's factual markers (own answer /
   // correct option) without turning them into a verdict for the void response.
-  const allText = [sent.content, ...(sent.embeds ?? []).map((e) => e.toJSON().description ?? '')].join('\n');
+  const allText = [
+    sent.content,
+    ...(sent.embeds ?? []).map((e) => e.toJSON().description ?? ''),
+  ].join('\n');
   expect(allText).toContain('（正解）');
   expect(allText).toContain('（あなたの回答）');
 });
