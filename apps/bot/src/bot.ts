@@ -55,6 +55,15 @@ import {
   type OnboardingWelcomeTestSendResult,
 } from './health/onboarding-welcome.js';
 import {
+  findDailyBonusTestSendReplay,
+  listDailyBonusTestChannels,
+  sendDailyBonusTestMessage,
+  type DailyBonusTestChannelItem,
+  type DailyBonusTestSendInput,
+  type DailyBonusTestSendResult,
+} from './health/daily-bonus-test-send.js';
+import { getHertaDailyBonusCardConfigProvider } from './plugins/daily-bonus-card-config.js';
+import {
   CONSENT_CUSTOM_ID_PREFIX,
   handleConsentButton,
 } from './voice/vc-recap-consent-interaction.js';
@@ -1925,6 +1934,46 @@ export class HertaBot {
       config,
       ...(input.deadlineAt !== undefined ? { deadlineAt: input.deadlineAt } : {}),
       ...(input.requestId !== undefined ? { requestId: input.requestId } : {}),
+    });
+  }
+
+  /**
+   * ログインボーナスカードの Admin テスト送信 (Herta #1273) 用:
+   * Admin のチャンネル picker へ、Bot が閲覧・投稿できる
+   * テキストチャンネル一覧を返す (welcome と同じ規則)。
+   */
+  async getDailyBonusTestChannels(guildId: string): Promise<DailyBonusTestChannelItem[] | null> {
+    return listDailyBonusTestChannels(this.client, guildId);
+  }
+
+  /**
+   * ログインボーナスカードの Admin テスト送信 (Herta #1273) 用:
+   * 呼び出し側 (apps/api) が解決したデザインと合成データで描画し、
+   * 指定チャンネルへ投稿する。実受取・台帳には一切触れない。
+   * キャラ素材は既存の config provider の media 取得経路で引く
+   * (署名主体は Bot 自身)。公開中 revision が参照する素材のみ
+   * 取得できるため、下書きデザインではキャラなしになる場合が
+   * あり、その場合は結果の characterAttached が false になる。
+   */
+  async runDailyBonusTestSend(
+    guildId: string,
+    input: DailyBonusTestSendInput,
+  ): Promise<DailyBonusTestSendResult> {
+    // 冪等リプレイは他のゲートより先に解決する (welcome と同じ理由:
+    // 投稿済みなのに失敗を返すと呼び出し側の監査に sent が残らない)。
+    if (input.requestId) {
+      const replay = await findDailyBonusTestSendReplay(guildId, input.requestId, input.channelId);
+      if (replay) return replay;
+    }
+    const botUserId = this.client.user?.id;
+    return sendDailyBonusTestMessage(this.client, guildId, input, {
+      fetchCharacterImage: botUserId
+        ? (candidate) =>
+            getHertaDailyBonusCardConfigProvider({
+              guildId,
+              userId: botUserId,
+            }).fetchCharacterImage(candidate)
+        : undefined,
     });
   }
 
