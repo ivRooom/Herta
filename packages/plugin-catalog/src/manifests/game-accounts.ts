@@ -80,6 +80,32 @@ export const gameAccountsManifest: PluginManifest = {
               required: true,
               choices: gameChoices,
             },
+            {
+              name: 'formula',
+              description: 'ビルドスコアの計算基準ID（未指定は自動選択）',
+              type: 'string',
+              required: false,
+            },
+            {
+              name: 'view',
+              description: '表示形式（未指定はカード）',
+              type: 'string',
+              required: false,
+              choices: [
+                { name: 'カード', value: 'card' },
+                { name: '詳細', value: 'detail' },
+              ],
+            },
+            {
+              name: 'mode',
+              description: '目標のモード（未指定は通常）',
+              type: 'string',
+              required: false,
+              choices: [
+                { name: '通常', value: 'normal' },
+                { name: 'ガチ', value: 'hard' },
+              ],
+            },
           ],
         },
         {
