@@ -4,9 +4,9 @@ export interface XEmbedConfig {
   allowedChannelIds: string[];
   blockedChannelIds: string[];
   maxEmbedsPerMessage: number;
-  /** 動画/GIF がある場合に fixupx リンクを併記してインライン再生できるようにする */
+  /** 動画/GIF がある場合に o.fixupx リンクを併記してインライン再生できるようにする */
   linkVideoWithFixupx: boolean;
-  /** 引用ツイートの「引用元ポストを見る」ボタンを表示する (引用元表示機能の ON/OFF) */
+  /** 引用ツイートの「引用元を見る」ボタンを表示する (引用元表示機能の ON/OFF) */
   showQuotedTweet: boolean;
   /** 「後で通知」ボタンと DM リマインダーを有効にする (S7) */
   enableReminders: boolean;

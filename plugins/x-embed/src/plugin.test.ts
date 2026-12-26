@@ -188,7 +188,7 @@ describe('handleXEmbedMessage', () => {
     expect(message.reply).not.toHaveBeenCalled();
   });
 
-  it('動画ツイートでは fixupx リンクを併記し、翻訳・メディア添付ボタンが付く', async () => {
+  it('動画ツイートでは o.fixupx リンクを併記し、ボタンは1行目=常時表示系・2行目=後で通知になる', async () => {
     const message = createMessage();
     await handleXEmbedMessage(createContext(), message, {
       fetchTweet: vi.fn(async () => videoTweet),
@@ -197,11 +197,13 @@ describe('handleXEmbedMessage', () => {
       content?: string;
       components: ReturnType<typeof buildDeleteButtonRow>[];
     };
-    expect(options.content).toBe('🎬 https://fixupx.com/jack/status/20');
+    expect(options.content).toBe('🎬 https://o.fixupx.com/jack/status/20');
     expect(options.components[0]?.components.map((component) => component.custom_id)).toEqual([
       'x-embed:delete:333',
       'x-embed:translate:333:jack:20',
       'x-embed:media:333:jack:20',
+    ]);
+    expect(options.components[1]?.components.map((component) => component.custom_id)).toEqual([
       'x-embed:remind:333:jack:20:900',
     ]);
   });
@@ -220,7 +222,7 @@ describe('handleXEmbedMessage', () => {
     ]);
   });
 
-  it('引用ツイートでは引用をインライン表示せず「引用元ポストを見る」ボタンが付く', async () => {
+  it('引用ツイートでは引用をインライン表示せず「引用元を見る」ボタンが2行目に付く', async () => {
     const message = createMessage();
     await handleXEmbedMessage(createContext(), message, {
       fetchTweet: vi.fn(async () => quotedTweet),
@@ -235,12 +237,14 @@ describe('handleXEmbedMessage', () => {
     expect(options.components[0]?.components.map((component) => component.custom_id)).toEqual([
       'x-embed:delete:333',
       'x-embed:translate:333:jack:20',
+    ]);
+    expect(options.components[1]?.components.map((component) => component.custom_id)).toEqual([
       'x-embed:quote:333:someone:30',
       'x-embed:remind:333:jack:20:900',
     ]);
   });
 
-  it('showQuotedTweet=false なら引用元ポストを見るボタンは付かない', async () => {
+  it('showQuotedTweet=false なら引用元を見るボタンは付かない', async () => {
     const message = createMessage();
     await handleXEmbedMessage(createContext({ showQuotedTweet: false }), message, {
       fetchTweet: vi.fn(async () => quotedTweet),
@@ -251,6 +255,8 @@ describe('handleXEmbedMessage', () => {
     expect(options.components[0]?.components.map((component) => component.custom_id)).toEqual([
       'x-embed:delete:333',
       'x-embed:translate:333:jack:20',
+    ]);
+    expect(options.components[1]?.components.map((component) => component.custom_id)).toEqual([
       'x-embed:remind:333:jack:20:900',
     ]);
   });
@@ -859,7 +865,7 @@ describe('handleXEmbedComponent', () => {
     expect(options.content).toContain('少し時間を空けて');
   });
 
-  it('引用元ポストを見るボタンは第三者でも押せて、引用元が ephemeral で返る', async () => {
+  it('引用元を見るボタンは第三者でも押せて、引用元が ephemeral で返る', async () => {
     const interaction = createInteraction({
       customId: 'x-embed:quote:333:someone:30',
       user: { id: '999' },
@@ -887,7 +893,7 @@ describe('handleXEmbedComponent', () => {
     expect(options.embeds[0]?.footer.text).toContain('❤️ 10');
   });
 
-  it('引用元ポストを見るボタンは defer 済みなら followUp で返す', async () => {
+  it('引用元を見るボタンは defer 済みなら followUp で返す', async () => {
     const interaction = createInteraction({
       customId: 'x-embed:quote:333:someone:30',
       user: { id: '999' },
@@ -923,7 +929,7 @@ describe('handleXEmbedComponent', () => {
     expect(options.content).toContain('引用元ポストを取得できませんでした');
   });
 
-  it('引用元ポストを見るボタンの連打はクールダウンで抑止される', async () => {
+  it('引用元を見るボタンの連打はクールダウンで抑止される', async () => {
     const fetchTweet = vi.fn(async () => quoteSourceTweet);
     const dependencies = { fetchTweet, now: () => 1_000_000 };
     await handleXEmbedComponent(
@@ -1223,7 +1229,7 @@ describe('後で通知ボタン (S7)', () => {
   });
 });
 
-describe('あとで見るに保存ボタン (S3)', () => {
+describe('あとで見る保存ボタン (S3)', () => {
   const apiConfig: SavedLinksApiConfig = {
     apiBaseUrl: 'https://api.ivrm.jp',
     secret: 'test-secret',
@@ -1235,7 +1241,7 @@ describe('あとで見るに保存ボタン (S3)', () => {
     );
   }
 
-  it('Bot API の設定がある場合だけ、X 展開の2行目に保存ボタンが付く', async () => {
+  it('Bot API の設定がある場合だけ、X 展開の1行目に保存ボタンが付く', async () => {
     const withConfig = createMessage();
     await handleXEmbedMessage(createContext(), withConfig, {
       fetchTweet: vi.fn(async () => tweet),
@@ -1245,10 +1251,19 @@ describe('あとで見るに保存ボタン (S3)', () => {
       components: ReturnType<typeof buildDeleteButtonRow>[];
     };
     expect(enabledOptions.components).toHaveLength(2);
-    expect(enabledOptions.components[1]?.components.map((c) => c.custom_id)).toEqual([
+    expect(enabledOptions.components[0]?.components.map((c) => c.custom_id)).toEqual([
+      'x-embed:delete:333',
+      'x-embed:translate:333:jack:20',
       'x-embed:save:333:900',
     ]);
-    expect(enabledOptions.components[1]?.components[0]?.label).toBe('あとで見るに保存');
+    expect(
+      enabledOptions.components[0]?.components.find((c) => c.custom_id === 'x-embed:save:333:900')
+        ?.label,
+    ).toBe('あとで見る');
+    // 2行目は後で通知だけ
+    expect(enabledOptions.components[1]?.components.map((c) => c.custom_id)).toEqual([
+      'x-embed:remind:333:jack:20:900',
+    ]);
 
     const withoutConfig = createMessage();
     await handleXEmbedMessage(createContext(), withoutConfig, {
@@ -1258,7 +1273,9 @@ describe('あとで見るに保存ボタン (S3)', () => {
     const disabledOptions = withoutConfig.reply.mock.calls[0]?.[0] as unknown as {
       components: ReturnType<typeof buildDeleteButtonRow>[];
     };
-    expect(disabledOptions.components).toHaveLength(1);
+    expect(
+      disabledOptions.components.flatMap((row) => row.components.map((c) => c.custom_id)),
+    ).not.toContain('x-embed:save:333:900');
   });
 
   it('oEmbed 展開にも保存ボタンが付く', async () => {

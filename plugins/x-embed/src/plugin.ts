@@ -16,6 +16,7 @@ import {
   buildTweetEmbeds,
   buildVideoPlaybackContent,
   buildXEmbedButtonRow,
+  buildXEmbedSecondaryButtonRow,
   canDeleteExpansion,
   parseReminderChoiceCustomId,
   parseReminderModalCustomId,
@@ -271,26 +272,31 @@ export async function handleXEmbedMessage(
     remaining -= 1;
 
     const videoContent = config.linkVideoWithFixupx ? buildVideoPlaybackContent(tweet) : null;
+    // ボタン配置 (#1280): 1行目は常時表示系 (削除/翻訳/メディア添付/あとで見る) を固定し、
+    // 2行目は条件付き (引用元を見る/後で通知) だけにする。2行目が空なら行自体を付けない
+    const buttonParams = {
+      originalAuthorId: message.author.id,
+      screenName: tweet.authorScreenName,
+      tweetId: tweet.id,
+      hasMedia: tweet.media.length > 0,
+      // 引用はインライン表示せず、ボタンから押した人だけが見られるようにする (S6)。
+      // showQuotedTweet は「引用元表示機能の ON/OFF」としてボタン表示を制御する
+      quote:
+        config.showQuotedTweet && tweet.quote
+          ? { screenName: tweet.quote.authorScreenName, tweetId: tweet.quote.id }
+          : null,
+      sourceMessageId: message.id,
+      enableReminders: config.enableReminders,
+      showSaveButton: saveButtonRows.length > 0,
+    };
+    const secondaryButtonRow = buildXEmbedSecondaryButtonRow(buttonParams);
     try {
       await message.reply({
         ...(videoContent ? { content: videoContent } : {}),
         embeds: buildTweetEmbeds(tweet),
         components: [
-          buildXEmbedButtonRow({
-            originalAuthorId: message.author.id,
-            screenName: tweet.authorScreenName,
-            tweetId: tweet.id,
-            hasMedia: tweet.media.length > 0,
-            // 引用はインライン表示せず、ボタンから押した人だけが見られるようにする (S6)。
-            // showQuotedTweet は「引用元表示機能の ON/OFF」としてボタン表示を制御する
-            quote:
-              config.showQuotedTweet && tweet.quote
-                ? { screenName: tweet.quote.authorScreenName, tweetId: tweet.quote.id }
-                : null,
-            sourceMessageId: message.id,
-            enableReminders: config.enableReminders,
-          }),
-          ...saveButtonRows,
+          buildXEmbedButtonRow(buttonParams),
+          ...(secondaryButtonRow ? [secondaryButtonRow] : []),
         ],
         allowedMentions: { parse: [] },
       });
