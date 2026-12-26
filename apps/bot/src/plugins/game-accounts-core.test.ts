@@ -32,8 +32,19 @@ import {
   isProgressSupported,
   isScoreFormula,
   isShowcaseSupported,
+  buildBuildScoreField,
+  buildScoreCharacterFields,
+  buildScoreDetailEmbed,
+  buildScoreFormulaOptions,
+  isBuildScoreFormulaValue,
+  parseScoreViewStateToken,
   scoreCardRequestInput,
   scoreFormulaLabel,
+  scoreTargetProfiles,
+  scoreViewStateToken,
+  selectedTargetProfile,
+  SCORE_VIEW_DEFAULT_STATE,
+  type ScoreViewState,
   scoreLabel,
   scorePieceLabel,
   scoreRollLegend,
@@ -1211,5 +1222,210 @@ describe('ranking helpers (#1196 R3)', () => {
       { axis: 'piece', characterId: null, slot: null, formula: 'cv' },
     );
     expect(embed.fields?.[1]?.value).toContain('(砂)');
+  });
+});
+
+describe('build score view state (#3385 S6)', () => {
+  const catalogue = [
+    { id: 'genshin_atk_pct', labelJa: '攻撃%簡易', version: 1, family: 'jabrek' },
+    { id: 'genshin_def_pct', labelJa: '防御%簡易', version: 1, family: 'jabrek' },
+  ];
+  const buildScore = {
+    kind: 'score',
+    selection: {
+      state: 'auto',
+      formulaId: 'genshin_def_pct',
+      version: 1,
+      reason: 'role_profile',
+      provisional: false,
+    },
+    settingsVersion: 2,
+    formula: {
+      id: 'genshin_def_pct',
+      version: 1,
+      labelJa: '防御%簡易',
+      family: 'jabrek',
+      sourceUrl: 'https://example.com/guide',
+      descriptionJa: '防御%で評価する',
+    },
+    availableFormulaIds: ['genshin_atk_pct', 'genshin_def_pct'],
+    total: 47.6,
+    perPiece: [
+      { score: 7.3, contributions: [] },
+      { score: 6.2, contributions: [] },
+    ],
+    scoredPieceCount: 2,
+    historySupported: false,
+  };
+  const targetProfile = {
+    buildId: 'b1',
+    buildName: '標準ビルド',
+    isDefaultBuild: true,
+    mode: 'normal',
+    weaponConditionKind: 'any',
+    weaponId: '',
+    weaponMatch: 'not_applicable',
+    levelRequirement: null,
+    conditionNote: null,
+    gameVersion: null,
+    source: { kind: 'guide', name: '攻略ガイド', url: null, timestamp: null, checkedOn: '2026-12-20' },
+    targets: [
+      {
+        statId: 'critRate',
+        targetBasis: 'final',
+        unit: 'percent',
+        comparator: 'gte',
+        value: 60,
+        valueHigh: null,
+        sortOrder: 0,
+        currentValue: 58.2,
+        comparison: { status: 'short', diff: 1.8, diffUnit: 'pt' },
+        source: { kind: 'guide', name: '攻略ガイド', url: null, timestamp: null, checkedOn: '2026-12-20' },
+      },
+    ],
+  };
+  const character = {
+    id: '10000098',
+    name: 'クロリンデ',
+    level: 80,
+    artifactScore: { total: 160.8, version: 1, perPiece: [{ cv: 34.9, rolls: { critRate: 3 } }] },
+    buildScore,
+    targetProfiles: [targetProfile],
+  };
+  const result: ScoreResult = {
+    status: 'ok',
+    action: 'score',
+    gameCode: 'genshin',
+    uid: '812468719',
+    showcaseStatus: 'ok',
+    fetchedAt,
+    hasSnapshot: true,
+    buildScoreFormulas: catalogue,
+    characters: [character],
+  };
+
+  it('round-trips the state token and rejects unknown indices', () => {
+    const state: ScoreViewState = {
+      buildFormula: 'genshin_def_pct',
+      view: 'detail',
+      mode: 'hard',
+      buildIndex: 2,
+      headline: 'build',
+    };
+    const token = scoreViewStateToken(state, catalogue);
+    expect(token).toBe('x2dh2b');
+    expect(parseScoreViewStateToken(token, catalogue)).toEqual(state);
+    expect(parseScoreViewStateToken('x0cn0l', catalogue)).toEqual(SCORE_VIEW_DEFAULT_STATE);
+    expect(parseScoreViewStateToken('x9cn0l', catalogue)).toBeNull();
+    expect(parseScoreViewStateToken('garbage', catalogue)).toBeNull();
+  });
+
+  it('builds formula options from the API catalogue only', () => {
+    const options = buildScoreFormulaOptions(result);
+    expect(options.map((option) => option.value)).toEqual([
+      'auto',
+      'genshin_atk_pct',
+      'genshin_def_pct',
+    ]);
+    expect(isBuildScoreFormulaValue(result, 'genshin_def_pct')).toBe(true);
+    expect(isBuildScoreFormulaValue(result, 'starrail_hp')).toBe(false);
+  });
+
+  it('formats the build-score field from the API block', () => {
+    const field = buildBuildScoreField('genshin', character);
+    expect(field?.name).toContain('ビルドスコア 47.6');
+    expect(field?.name).toContain('防御%簡易');
+    expect(field?.value).toContain('ロール・プロファイル');
+    expect(field?.value).toContain('花 7.3');
+    expect(buildBuildScoreField('genshin', { ...character, buildScore: null })).toBeNull();
+    const contribution = buildBuildScoreField('endfield', {
+      ...character,
+      buildScore: { ...buildScore, kind: 'contribution_only', total: null, perPiece: null },
+    });
+    expect(contribution?.name).toContain('装備寄与');
+  });
+
+  it('formats the selected target profile with status and source', () => {
+    const fields = buildScoreCharacterFields('genshin', character, SCORE_VIEW_DEFAULT_STATE);
+    const target = fields.find((field) => field.name.startsWith('目標'));
+    expect(target?.name).toContain('達成 0/1');
+    expect(target?.value).toContain('会心率 58.2pt / 目標 60pt ・ 不足（あと 1.8pt）');
+    expect(target?.value).toContain('出典：攻略ガイド（2026-12-20確認）');
+    expect(selectedTargetProfile(character, SCORE_VIEW_DEFAULT_STATE)?.buildId).toBe('b1');
+    expect(scoreTargetProfiles(character, 'hard')).toEqual([]);
+    // No published profiles means no target field at all (fail-closed).
+    expect(
+      buildScoreCharacterFields(
+        'genshin',
+        { ...character, targetProfiles: [] },
+        SCORE_VIEW_DEFAULT_STATE,
+      ).some((field) => field.name.startsWith('目標')),
+    ).toBe(false);
+  });
+
+  it('uses cardAvailable for the switcher when the API provides it', () => {
+    const mixed: ScoreResult = {
+      ...result,
+      characters: [
+        { id: '1', name: 'A', level: 80, artifactScore: null, cardAvailable: true },
+        {
+          id: '2',
+          name: 'B',
+          level: 80,
+          artifactScore: { total: 10, version: 1, perPiece: [] },
+          cardAvailable: false,
+        },
+        { id: '3', name: 'C', level: 80, artifactScore: null },
+      ],
+    };
+    expect(scoreSwitcherCharacters(mixed).map((entry) => entry.id)).toEqual(['1']);
+  });
+
+  it('renders the detail embed with build-score fields for every character', () => {
+    const embed = buildScoreDetailEmbed(result, {
+      ...SCORE_VIEW_DEFAULT_STATE,
+      view: 'detail',
+      headline: 'build',
+    });
+    expect(JSON.stringify(embed.fields)).toContain('ビルドスコア 47.6');
+    expect(embed.footer?.text).toContain('表示：詳細');
+  });
+
+  it('extends the card request only for a non-default state', () => {
+    expect(scoreCardRequestInput('genshin', '10000098', 'cv')).toEqual({
+      action: 'card',
+      gameCode: 'genshin',
+      characterId: '10000098',
+      formula: 'cv',
+    });
+    expect(
+      scoreCardRequestInput(
+        'genshin',
+        '10000098',
+        'cv',
+        { ...SCORE_VIEW_DEFAULT_STATE, headline: 'build' },
+        'b1',
+      ),
+    ).toEqual({
+      action: 'card',
+      gameCode: 'genshin',
+      characterId: '10000098',
+      formula: 'cv',
+      buildFormula: 'auto',
+      buildScoreMode: 'normal',
+      buildScoreBuild: 'b1',
+    });
+    expect(
+      scoreCardRequestInput('genshin', '10000098', 'cv', {
+        ...SCORE_VIEW_DEFAULT_STATE,
+        buildFormula: 'genshin_def_pct',
+      }),
+    ).toEqual({
+      action: 'card',
+      gameCode: 'genshin',
+      characterId: '10000098',
+      formula: 'cv',
+      buildFormula: 'genshin_def_pct',
+    });
   });
 });
