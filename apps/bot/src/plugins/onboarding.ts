@@ -30,9 +30,13 @@ export interface OnboardingConfig {
   autoRoleIds: string[];
   mentionNewMember: boolean;
   welcomeCardEnabled: boolean;
+  welcomeCardTagline: string;
   welcomeCardBackgroundPreset: WelcomeCardBackgroundPreset;
   welcomeCardBackgroundUrl: string | null;
 }
+
+export const MAX_WELCOME_CARD_TAGLINE_LENGTH = 60;
+export const DEFAULT_WELCOME_CARD_TAGLINE = 'ゲーム好きがゆるく集まるコミュニティへようこそ！';
 
 export interface OnboardingTemplateContext {
   userId: string;
@@ -83,6 +87,8 @@ interface OnboardingGuild {
 interface OnboardingMember {
   id: string;
   user: { id: string; username: string; bot?: boolean };
+  /** discord.js GuildMember.joinedAt。カードの参加日行に使う。 */
+  joinedAt?: Date | null;
   guild: OnboardingGuild;
   roles: {
     add(roleIds: string[]): Promise<unknown>;
@@ -174,6 +180,7 @@ export function normalizeOnboardingConfig(value: unknown): OnboardingConfig {
     mentionNewMember:
       source.mentionNewMember === undefined ? true : source.mentionNewMember === true,
     welcomeCardEnabled: source.welcomeCardEnabled === true,
+    welcomeCardTagline: normalizedTagline(source.welcomeCardTagline),
     welcomeCardBackgroundPreset: normalizedBackgroundPreset(source.welcomeCardBackgroundPreset),
     welcomeCardBackgroundUrl: normalizedBackgroundUrl(source.welcomeCardBackgroundUrl),
   };
@@ -311,6 +318,7 @@ async function sendConfiguredMessage(
           username: member.user.username,
           memberCount: member.guild.memberCount,
           avatarUrl: resolveMemberAvatarUrl(member),
+          joinedDate: member.joinedAt ?? new Date(),
         })
       : undefined;
     await channel.send({
@@ -339,7 +347,12 @@ async function buildWelcomeCardFiles(
   context: OnboardingRuntimeContext,
   guildId: string,
   config: OnboardingConfig,
-  input: { username: string; memberCount: number; avatarUrl: string | null },
+  input: {
+    username: string;
+    memberCount: number;
+    avatarUrl: string | null;
+    joinedDate?: Date | null;
+  },
 ): Promise<OnboardingMessageFile[] | undefined> {
   if (!config.welcomeCardEnabled) return undefined;
   if (activeWelcomeCardRenders >= MAX_CONCURRENT_WELCOME_CARD_RENDERS) {
@@ -357,6 +370,8 @@ async function buildWelcomeCardFiles(
       avatarUrl: input.avatarUrl,
       backgroundPreset: config.welcomeCardBackgroundPreset,
       backgroundUrl: config.welcomeCardBackgroundUrl,
+      tagline: config.welcomeCardTagline,
+      joinedDate: input.joinedDate ?? null,
     });
     return [{ attachment: card, name: 'welcome-card.png' }];
   } catch (error) {
@@ -439,6 +454,7 @@ async function executeWelcomeCommand(
       username: interaction.user.username,
       memberCount: interaction.guild.memberCount,
       avatarUrl: resolveUserAvatarUrl(interaction.user),
+      joinedDate: new Date(),
     });
     await interaction.channel.send({
       content: welcome,
@@ -458,6 +474,19 @@ async function executeWelcomeCommand(
     flags: EPHEMERAL_FLAG,
     allowedMentions: { parse: [] },
   });
+}
+
+/**
+ * タグラインの正規化。未設定・非文字列は既定文案、文字列は trim して
+ * 上限で切り詰める。空文字は「行を出さない」指定として保持する。
+ * 上限は Unicode code points で数える (絵文字等のサロゲートペアを
+ * 途中で切断しないため)。API 側
+ * (apps/api/src/admin-onboarding/onboarding-config.ts) と規則を
+ * 一致させる。
+ */
+function normalizedTagline(value: unknown): string {
+  if (typeof value !== 'string') return DEFAULT_WELCOME_CARD_TAGLINE;
+  return Array.from(value.trim()).slice(0, MAX_WELCOME_CARD_TAGLINE_LENGTH).join('');
 }
 
 function normalizedBackgroundPreset(value: unknown): WelcomeCardBackgroundPreset {
