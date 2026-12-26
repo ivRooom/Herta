@@ -1268,7 +1268,13 @@ describe('build score view state (#3385 S6)', () => {
     levelRequirement: null,
     conditionNote: null,
     gameVersion: null,
-    source: { kind: 'guide', name: '攻略ガイド', url: null, timestamp: null, checkedOn: '2026-12-20' },
+    source: {
+      kind: 'guide',
+      name: '攻略ガイド',
+      url: null,
+      timestamp: null,
+      checkedOn: '2026-12-20',
+    },
     targets: [
       {
         statId: 'critRate',
@@ -1280,7 +1286,13 @@ describe('build score view state (#3385 S6)', () => {
         sortOrder: 0,
         currentValue: 58.2,
         comparison: { status: 'short', diff: 1.8, diffUnit: 'pt' },
-        source: { kind: 'guide', name: '攻略ガイド', url: null, timestamp: null, checkedOn: '2026-12-20' },
+        source: {
+          kind: 'guide',
+          name: '攻略ガイド',
+          url: null,
+          timestamp: null,
+          checkedOn: '2026-12-20',
+        },
       },
     ],
   };

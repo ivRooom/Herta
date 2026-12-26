@@ -1419,7 +1419,10 @@ describe('score build-score blocks (#3385 S6)', () => {
     availableFormulaIds: ['genshin_def_pct'],
     total: 47.6,
     perPiece: [
-      { score: 7.3, contributions: [{ key: 'defPercent', value: 5.8, coefficient: 1, points: 5.8 }] },
+      {
+        score: 7.3,
+        contributions: [{ key: 'defPercent', value: 5.8, coefficient: 1, points: 5.8 }],
+      },
     ],
     scoredPieceCount: 1,
     historySupported: false,
@@ -1457,7 +1460,13 @@ describe('score build-score blocks (#3385 S6)', () => {
                 levelRequirement: null,
                 conditionNote: null,
                 gameVersion: null,
-                source: { kind: 'guide', name: '攻略ガイド', url: null, timestamp: null, checkedOn: '2026-12-20' },
+                source: {
+                  kind: 'guide',
+                  name: '攻略ガイド',
+                  url: null,
+                  timestamp: null,
+                  checkedOn: '2026-12-20',
+                },
                 targets: [
                   {
                     statId: 'critRate',
@@ -1469,7 +1478,13 @@ describe('score build-score blocks (#3385 S6)', () => {
                     sortOrder: 0,
                     currentValue: 58.2,
                     comparison: { status: 'short', diff: 1.8, diffUnit: 'pt' },
-                    source: { kind: 'guide', name: '攻略ガイド', url: null, timestamp: null, checkedOn: '2026-12-20' },
+                    source: {
+                      kind: 'guide',
+                      name: '攻略ガイド',
+                      url: null,
+                      timestamp: null,
+                      checkedOn: '2026-12-20',
+                    },
                   },
                 ],
               },
@@ -1547,9 +1562,9 @@ describe('score build-score blocks (#3385 S6)', () => {
         buildScoreBuild: 'b1',
       },
       'req-s6',
-      1_700_000_000_000,
+      '2023-11-14T22:13:20.000Z',
     );
-    const body = JSON.parse(request.body) as Record<string, unknown>;
+    const body = JSON.parse(request.init.body) as Record<string, unknown>;
     expect(body.buildFormula).toBe('genshin_def_pct');
     expect(body.buildScoreMode).toBe('hard');
     expect(body.buildScoreBuild).toBe('b1');

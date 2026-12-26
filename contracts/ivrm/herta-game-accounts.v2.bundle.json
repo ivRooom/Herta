@@ -51,25 +51,12 @@
   "request": {
     "actions": {
       "card": {
-        "optional": [
-          "characterId",
-          "formula",
-          "buildFormula",
-          "buildScoreMode",
-          "buildScoreBuild"
-        ],
-        "required": [
-          "gameCode"
-        ]
+        "optional": ["characterId", "formula", "buildFormula", "buildScoreMode", "buildScoreBuild"],
+        "required": ["gameCode"]
       },
       "link": {
-        "optional": [
-          "region"
-        ],
-        "required": [
-          "gameCode",
-          "uid"
-        ]
+        "optional": ["region"],
+        "required": ["gameCode", "uid"]
       },
       "list": {
         "optional": [],
@@ -77,65 +64,32 @@
       },
       "progress": {
         "optional": [],
-        "required": [
-          "gameCode"
-        ]
+        "required": ["gameCode"]
       },
       "ranking": {
-        "optional": [
-          "axis",
-          "characterId",
-          "slot",
-          "formula",
-          "limit"
-        ],
-        "required": [
-          "gameCode"
-        ]
+        "optional": ["axis", "characterId", "slot", "formula", "limit"],
+        "required": ["gameCode"]
       },
       "ranking_card": {
-        "optional": [
-          "axis",
-          "characterId",
-          "slot",
-          "formula"
-        ],
-        "required": [
-          "gameCode"
-        ]
+        "optional": ["axis", "characterId", "slot", "formula"],
+        "required": ["gameCode"]
       },
       "score": {
-        "optional": [
-          "buildFormula"
-        ],
-        "required": [
-          "gameCode"
-        ]
+        "optional": ["buildFormula"],
+        "required": ["gameCode"]
       },
       "unlink": {
         "optional": [],
-        "required": [
-          "gameCode"
-        ]
+        "required": ["gameCode"]
       }
     },
     "additionalProperties": false,
-    "required": [
-      "schemaVersion",
-      "requestId",
-      "guildId",
-      "discordUserId",
-      "action"
-    ],
+    "required": ["schemaVersion", "requestId", "guildId", "discordUserId", "action"],
     "type": "object"
   },
-  "requestMediaTypes": [
-    "application/json"
-  ],
+  "requestMediaTypes": ["application/json"],
   "responseMediaTypes": {
-    "200": [
-      "application/json"
-    ],
+    "200": ["application/json"],
     "400": [],
     "401": [],
     "403": [],
@@ -144,16 +98,7 @@
     "502": [],
     "503": []
   },
-  "responseStatusCodes": [
-    "200",
-    "400",
-    "401",
-    "403",
-    "404",
-    "422",
-    "502",
-    "503"
-  ],
+  "responseStatusCodes": ["200", "400", "401", "403", "404", "422", "502", "503"],
   "security": [
     {
       "hertaGameAccountsHmac": []

@@ -851,10 +851,7 @@ export function buildScoreFormulaOptions(
 }
 
 export function isBuildScoreFormulaValue(result: ScoreResultData, value: string): boolean {
-  return (
-    value === 'auto' ||
-    (result.buildScoreFormulas ?? []).some((entry) => entry.id === value)
-  );
+  return value === 'auto' || (result.buildScoreFormulas ?? []).some((entry) => entry.id === value);
 }
 
 const BUILD_SCORE_REASON_LABELS: Record<string, string> = {
@@ -899,8 +896,7 @@ export function targetStatLabel(statId: string): string {
 
 function formatTargetValue(value: number | null, unit: string): string {
   if (value === null) return '—';
-  if (unit === 'percent')
-    return `${Number.isInteger(value) ? value : value.toFixed(1)}pt`;
+  if (unit === 'percent') return `${Number.isInteger(value) ? value : value.toFixed(1)}pt`;
   return Math.round(value).toLocaleString('ja-JP');
 }
 
@@ -920,9 +916,7 @@ export function scoreTargetProfiles(
   return (character.targetProfiles ?? []).filter((profile) => profile.mode === mode);
 }
 
-function autoTargetProfile(
-  candidates: BuildScoreTargetProfile[],
-): BuildScoreTargetProfile | null {
+function autoTargetProfile(candidates: BuildScoreTargetProfile[]): BuildScoreTargetProfile | null {
   if (candidates.length === 0) return null;
   const weaponRank = (profile: BuildScoreTargetProfile): number =>
     profile.weaponMatch === 'matched' ? 0 : profile.weaponMatch === 'unknown' ? 1 : 2;
@@ -1018,9 +1012,7 @@ export function buildTargetProfileField(
 ): GameEmbedField | null {
   const profile = selectedTargetProfile(character, state);
   if (!profile) return null;
-  const achieved = profile.targets.filter(
-    (row) => row.comparison.status === 'achieved',
-  ).length;
+  const achieved = profile.targets.filter((row) => row.comparison.status === 'achieved').length;
   const lines = profile.targets.map((row) => {
     const status = TARGET_STATUS_LABELS[row.comparison.status] ?? row.comparison.status;
     const diff =
@@ -1063,10 +1055,7 @@ export function buildScoreCharacterFields(
  * 従来スコア + ビルドスコア + 目標を並べる。Embed の文字数
  * 予算に収まらない分は「ほか N 件」で落とす (一覧 Embed と同じ)。
  */
-export function buildScoreDetailEmbed(
-  result: ScoreResultData,
-  state: ScoreViewState,
-): GameEmbed {
+export function buildScoreDetailEmbed(result: ScoreResultData, state: ScoreViewState): GameEmbed {
   const name = gameName(result.gameCode);
   const title = truncate(`🎮 ${name}の${scoreLabel(result.gameCode)}`, MAX_EMBED_TITLE_CHARS);
   if (!result.hasSnapshot || result.characters.length === 0) return buildScoreEmbed(result);

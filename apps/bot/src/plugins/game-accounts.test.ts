@@ -1590,8 +1590,12 @@ describe('score build-score controls (#3385 S6)', () => {
     const ids = componentsJson(view.components).flatMap((row) =>
       ((row.components as Array<Record<string, unknown>>) ?? []).map((c) => c.custom_id),
     );
-    expect(ids.some((id) => typeof id === 'string' && id.startsWith('game-accounts:score-build:'))).toBe(true);
-    expect(ids.some((id) => typeof id === 'string' && id.startsWith('game-accounts:score-view:'))).toBe(true);
+    expect(
+      ids.some((id) => typeof id === 'string' && id.startsWith('game-accounts:score-build:')),
+    ).toBe(true);
+    expect(
+      ids.some((id) => typeof id === 'string' && id.startsWith('game-accounts:score-view:')),
+    ).toBe(true);
     expect(JSON.stringify(view.embeds)).toContain('ビルドスコア 47.6');
   });
 
@@ -1640,11 +1644,7 @@ describe('score build-score controls (#3385 S6)', () => {
       },
     };
 
-    await handleGameAccountsScoreViewButton(
-      makeContext(),
-      withFollowUp as never,
-      api,
-    );
+    await handleGameAccountsScoreViewButton(makeContext(), withFollowUp as never, api);
 
     const edit = calls.filter((call) => call.method === 'editReply').at(-1);
     expect(JSON.stringify(edit?.options?.embeds)).toContain('表示：詳細');

@@ -366,10 +366,7 @@ function buildScoreBuildCustomId(
   return withToken(`${prefix}${userId}:${gameCode}:${characterId}:${formula}`, token);
 }
 
-function parsePrefixedScoreCustomId(
-  prefix: string,
-  customId: string,
-): ScoreCustomIdParts | null {
+function parsePrefixedScoreCustomId(prefix: string, customId: string): ScoreCustomIdParts | null {
   const parts = customId.slice(prefix.length).split(':');
   if (parts.length !== 4 && parts.length !== 5) return null;
   const [userId, gameCode, characterId, formula] = parts as [string, string, string, string];
@@ -434,8 +431,7 @@ function parseScoreViewCustomId(
 function resolveScoreViewState(result: ScoreResult, token?: string): ScoreViewState {
   if (!token) return SCORE_VIEW_DEFAULT_STATE;
   return (
-    parseScoreViewStateToken(token, result.buildScoreFormulas ?? []) ??
-    SCORE_VIEW_DEFAULT_STATE
+    parseScoreViewStateToken(token, result.buildScoreFormulas ?? []) ?? SCORE_VIEW_DEFAULT_STATE
   );
 }
 
@@ -592,9 +588,7 @@ function scoreProfileSelectRow(
           .setLabel(option.label)
           .setDescription(option.description)
           .setValue(option.value)
-          .setDefault(
-            selected !== null && option.value === `${selected.mode}:${selected.buildId}`,
-          ),
+          .setDefault(selected !== null && option.value === `${selected.mode}:${selected.buildId}`),
       ),
     );
   return new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu);
@@ -674,9 +668,7 @@ export async function buildScoreViewReply(
   // keys). A non-default state rides in a short token appended
   // to every control id.
   const catalogue = result.buildScoreFormulas ?? [];
-  const token = isScoreViewDefaultState(state)
-    ? undefined
-    : scoreViewStateToken(state, catalogue);
+  const token = isScoreViewDefaultState(state) ? undefined : scoreViewStateToken(state, catalogue);
   const switcherRows = scoreSwitcherRows(
     userId,
     result.gameCode,
@@ -1179,10 +1171,7 @@ export async function handleGameAccountsScoreViewButton(
   interaction: (GameButtonInteraction & GameScoreSelectInteraction) | undefined,
   callApi: typeof callIvrmGameAccounts = callIvrmGameAccounts,
 ): Promise<void> {
-  if (
-    !interaction?.isButton?.() ||
-    !interaction.customId?.startsWith(SCORE_VIEW_CUSTOM_ID_PREFIX)
-  )
+  if (!interaction?.isButton?.() || !interaction.customId?.startsWith(SCORE_VIEW_CUSTOM_ID_PREFIX))
     return;
   const parsed = parseScoreViewCustomId(interaction.customId);
   if (!parsed) return;
@@ -1846,8 +1835,7 @@ export const gameAccountsPlugin = definePlugin<GameAccountsConfig, unknown, Pris
                 ...SCORE_VIEW_DEFAULT_STATE,
                 view: viewOption === 'detail' ? 'detail' : 'card',
                 mode: modeOption === 'hard' ? 'hard' : 'normal',
-                headline:
-                  formulaOption || viewOption || modeOption ? 'build' : 'legacy',
+                headline: formulaOption || viewOption || modeOption ? 'build' : 'legacy',
               };
               let result = await callIvrmGameAccounts(guildId, userId, {
                 action: 'score',
@@ -1861,10 +1849,7 @@ export const gameAccountsPlugin = definePlugin<GameAccountsConfig, unknown, Pris
               ) {
                 await interaction.editReply({
                   embeds: [
-                    buildNoticeEmbed(
-                      '指定された計算基準はそのゲームでは使えません。',
-                      'error',
-                    ),
+                    buildNoticeEmbed('指定された計算基準はそのゲームでは使えません。', 'error'),
                   ],
                 });
                 return;
