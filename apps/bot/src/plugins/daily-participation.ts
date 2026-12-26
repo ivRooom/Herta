@@ -23,6 +23,7 @@ import {
 import { dailyBonusDate, rejectDailyBonus } from './daily-bonus-policy.js';
 import { dailyBonusFailureMessage } from './daily-bonus-presentation.js';
 import { replyDailyBonusResult } from './daily-bonus-reply.js';
+import { getHertaDailyBonusCardConfigProvider } from './daily-bonus-card-config.js';
 import {
   dailyQuizParticipationEnabled,
   loadDailyQuizStudioSettings,
@@ -38,6 +39,13 @@ import {
   type YesterdayReview,
 } from './daily-participation-client.js';
 import { renderDailyQuestionCard, type DailyQuestionCardResult } from './daily-question-card.js';
+import {
+  buildDailyQuestionPresentation,
+  choiceButtonLabel,
+  escapeDiscordText,
+  questionHeaderLines,
+  type PlainEmbed,
+} from './daily-question-presentation.js';
 import { replyDailyParticipationAnswer } from './daily-result-card-reply.js';
 import { dailySupportActionRow, type DailySupportReference } from './daily-support.js';
 import type { PluginRuntimeContext } from '@herta/plugin-sdk';
@@ -106,6 +114,19 @@ async function admission(ctx: Context, interaction: Interaction) {
 }
 
 type QuestionMedia = ParticipationQuestion['media'][number];
+
+/** Convert the shared presentation builder's plain embeds to discord.js builders. */
+function embedsFrom(plain: PlainEmbed[]): EmbedBuilder[] {
+  return plain.map((e) => {
+    const b = new EmbedBuilder();
+    if (e.color !== undefined) b.setColor(e.color);
+    if (e.title) b.setTitle(e.title);
+    if (e.description) b.setDescription(e.description);
+    if (e.fields?.length) b.addFields(e.fields);
+    if (e.image) b.setImage(e.image.url);
+    return b;
+  });
+}
 
 // Attachment file names follow the media's actual MIME type (#988 review):
 // the media schema accepts six types, so the fetch guard and the file name
@@ -184,13 +205,25 @@ export async function showParticipationQuestions(
     const response = state.responses.find((r) => r.questionId === question.id);
     if (response) {
       shown = true;
-      const content =
+      const statusLine =
         response.state === 'pending'
           ? '回答済みです。結果確定をお待ちください。'
           : `回答済み / 獲得 ${response.rewardPoints}pt`;
+      const selectedIndex = question.options.findIndex((o) => o.id === response.optionId);
+      // Full-text guarantee: the re-display carries the full prompt and all
+      // option labels in its text, with or without the card image.
+      const presentation = buildDailyQuestionPresentation({
+        headerLines: [statusLine],
+        prompt: question.prompt,
+        options: question.options,
+        format: question.format,
+        maxTextLength: question.maxTextLength,
+        optionSuffixes: question.options.map((_, i) =>
+          i === selectedIndex ? '（あなたの回答）' : null,
+        ),
+      });
       if (process.env.DAILY_QUESTION_CARD_ENABLED === 'true') {
         try {
-          const selectedIndex = question.options.findIndex((o) => o.id === response.optionId);
           const card = await renderDailyQuestionCard({
             slot: question.slot,
             prompt: question.prompt,
@@ -208,8 +241,9 @@ export async function showParticipationQuestions(
           await interaction.followUp({
             flags: MessageFlags.Ephemeral,
             allowedMentions: { parse: [] },
-            content,
+            content: presentation.content,
             embeds: [
+              ...embedsFrom(presentation.embeds),
               new EmbedBuilder()
                 .setColor(0xb9a2ff)
                 .setImage('attachment://daily-question-answered.png'),
@@ -218,14 +252,14 @@ export async function showParticipationQuestions(
           });
           continue;
         } catch {
-          // Card rendering is presentation only; fall back to the Embed below.
+          // Card rendering is presentation only; fall back to the text presentation below.
         }
       }
       await interaction.followUp({
         flags: MessageFlags.Ephemeral,
         allowedMentions: { parse: [] },
-        content,
-        embeds: [new EmbedBuilder().setColor(0xb9a2ff).setDescription(question.prompt)],
+        content: presentation.content,
+        embeds: embedsFrom(presentation.embeds),
       });
       continue;
     }
@@ -249,17 +283,22 @@ export async function showParticipationQuestions(
               .setLabel('回答を投稿する')
               .setStyle(ButtonStyle.Primary),
           ]
-        : question.options.map((option, index) =>
+        : question.options.map((_option, index) =>
             new ButtonBuilder()
               .setCustomId(`daily-participation:answer:${session}:${index}`)
-              .setLabel(option.label.slice(0, 80))
+              .setLabel(choiceButtonLabel(index))
               .setStyle(ButtonStyle.Primary),
           );
     if (!buttons.length) continue;
     shown = true;
-    const header = `${question.slot === 'bonus' ? '🎭 ボーナス問題' : question.slot === 'rescue' ? '🆘 追加問題' : '🧠 今日の問題'}
-締切：<t:${Math.floor(Date.parse(question.closesAt) / 1000)}:f>
-最初の回答で確定します。${question.format === 'free_text' ? `最大${question.maxTextLength}文字。` : ''}${question.scoring === 'instant' ? '即時採点します。' : '確定後に結果を確認できます。'}`;
+    const headerLines = questionHeaderLines(question);
+    const presentation = buildDailyQuestionPresentation({
+      headerLines,
+      prompt: question.prompt,
+      options: question.options,
+      format: question.format,
+      maxTextLength: question.maxTextLength,
+    });
     const components = [new ActionRowBuilder<ButtonBuilder>().addComponents(buttons)];
     const hero = questionHeroImage(question);
     // Option media (image_choice artwork, audio) stays attached to its option.
@@ -271,10 +310,12 @@ export async function showParticipationQuestions(
           flags: MessageFlags.Ephemeral,
           allowedMentions: { parse: [] },
           content:
-            question.options
-              .filter((o) => o.mediaId === media.id)
-              .map((o) => o.label)
-              .join(' / ') || '問題の素材',
+            escapeDiscordText(
+              question.options
+                .filter((o) => o.mediaId === media.id)
+                .map((o) => o.label)
+                .join(' / '),
+            ) || '問題の素材',
           files: [
             new AttachmentBuilder(buffer, {
               name: mediaFileName(media),
@@ -294,29 +335,19 @@ export async function showParticipationQuestions(
       try {
         const buffer = await fetchQuestionMedia(ctx, interaction.user.id, hero);
         const name = mediaFileName(hero);
+        const heroPresentation = buildDailyQuestionPresentation({
+          headerLines,
+          prompt: question.prompt,
+          options: question.options,
+          format: question.format,
+          maxTextLength: question.maxTextLength,
+          imageAttachmentName: name,
+        });
         await interaction.followUp({
           flags: MessageFlags.Ephemeral,
           allowedMentions: { parse: [] },
-          content: header,
-          embeds: [
-            new EmbedBuilder()
-              .setColor(0xb9a2ff)
-              .setImage(`attachment://${name}`)
-              .addFields(
-                { name: '❓ 問題', value: question.prompt.slice(0, 1024) },
-                ...(question.format === 'free_text'
-                  ? [
-                      {
-                        name: '✍ 回答方法',
-                        value: `下のボタンから最大${question.maxTextLength}文字で回答してください`,
-                      },
-                    ]
-                  : question.options.map((o, i) => ({
-                      name: `選択肢 ${i + 1}`,
-                      value: o.label,
-                    }))),
-              ),
-          ],
+          content: heroPresentation.content,
+          embeds: embedsFrom(heroPresentation.embeds),
           files: [new AttachmentBuilder(buffer, { name })],
           components,
         });
@@ -337,7 +368,8 @@ export async function showParticipationQuestions(
         await interaction.followUp({
           flags: MessageFlags.Ephemeral,
           allowedMentions: { parse: [] },
-          content: header,
+          content: presentation.content,
+          embeds: embedsFrom(presentation.embeds),
           files: [new AttachmentBuilder(card, { name: 'herta-daily-question.png' })],
           components,
         });
@@ -349,13 +381,8 @@ export async function showParticipationQuestions(
     await interaction.followUp({
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
-      content: header,
-      embeds: [
-        new EmbedBuilder()
-          .setColor(0xb9a2ff)
-          .setDescription(question.prompt)
-          .addFields(question.options.map((o, i) => ({ name: `選択肢 ${i + 1}`, value: o.label }))),
-      ],
+      content: presentation.content,
+      embeds: embedsFrom(presentation.embeds),
       components,
     });
   }
@@ -459,10 +486,12 @@ export async function showYesterdayReview(ctx: Context, interaction: Interaction
           flags: MessageFlags.Ephemeral,
           allowedMentions: { parse: [] },
           content:
-            question.options
-              .filter((o) => o.mediaId === media.id)
-              .map((o) => o.label)
-              .join(' / ') || '問題の素材',
+            escapeDiscordText(
+              question.options
+                .filter((o) => o.mediaId === media.id)
+                .map((o) => o.label)
+                .join(' / '),
+            ) || '問題の素材',
           files: [
             new AttachmentBuilder(buffer, {
               name: mediaFileName(media),
@@ -518,9 +547,33 @@ export async function showYesterdayReview(ctx: Context, interaction: Interaction
         }`
       : '';
     const explanation = entry.explanation
-      ? `\n💡 解説：${Array.from(entry.explanation).slice(0, 500).join('')}`
+      ? `\n💡 解説：${escapeDiscordText(Array.from(entry.explanation).slice(0, 500).join(''))}`
       : '';
     const content = verdict + stats + explanation;
+    // Full-text guarantee for the review: full prompt + all options (with
+    // your-answer / correct markers) in the message text, card or not.
+    const reviewPresentation = (heroName: string | null) =>
+      buildDailyQuestionPresentation({
+        headerLines: [heading, content],
+        prompt: question.prompt,
+        options: question.options,
+        format: question.format,
+        maxTextLength: question.maxTextLength,
+        optionSuffixes: question.options.map(
+          (_, i) =>
+            [
+              result.selectedOptionIndex === i ? '（あなたの回答）' : '',
+              result.correctOptionIndex === i ? '（正解）' : '',
+            ]
+              .join('')
+              .trim() || null,
+        ),
+        extraUnits:
+          question.format === 'free_text' || !question.options.length
+            ? [{ heading: 'あなたの回答', text: userResponse?.text ?? '（未回答）' }]
+            : [],
+        imageAttachmentName: heroName,
+      });
     let reviewSent = false;
     if (process.env.DAILY_QUESTION_CARD_ENABLED === 'true') {
       try {
@@ -533,17 +586,16 @@ export async function showYesterdayReview(ctx: Context, interaction: Interaction
           maxTextLength: question.maxTextLength,
           result,
         });
+        const pres = reviewPresentation(heroName);
         await interaction.followUp({
           flags: MessageFlags.Ephemeral,
           allowedMentions: { parse: [] },
-          content,
+          content: pres.content,
           embeds: [
             new EmbedBuilder()
               .setColor(0xb9a2ff)
               .setImage('attachment://daily-question-yesterday.png'),
-            ...(heroName
-              ? [new EmbedBuilder().setColor(0xb9a2ff).setImage(`attachment://${heroName}`)]
-              : []),
+            ...embedsFrom(pres.embeds),
           ],
           files: [
             new AttachmentBuilder(card, { name: 'daily-question-yesterday.png' }),
@@ -556,34 +608,13 @@ export async function showYesterdayReview(ctx: Context, interaction: Interaction
       }
     }
     if (!reviewSent) {
-      const fallbackEmbed = new EmbedBuilder()
-        .setColor(0xb9a2ff)
-        .setTitle(heading)
-        .setDescription(question.prompt);
-      if (heroName) fallbackEmbed.setImage(`attachment://${heroName}`);
+      const pres = reviewPresentation(heroName);
       await interaction.followUp({
         flags: MessageFlags.Ephemeral,
         allowedMentions: { parse: [] },
-        content,
+        content: pres.content,
         ...(heroFile ? { files: [heroFile] } : {}),
-        embeds: [
-          fallbackEmbed.addFields(
-            question.format === 'free_text' || !question.options.length
-              ? [
-                  {
-                    name: 'あなたの回答',
-                    value: (userResponse?.text ?? '（未回答）').slice(0, 1024),
-                  },
-                ]
-              : question.options.map((o, i) => ({
-                  name:
-                    `選択肢 ${i + 1}` +
-                    (result.selectedOptionIndex === i ? '（あなたの回答）' : '') +
-                    (result.correctOptionIndex === i ? '（正解）' : ''),
-                  value: o.label,
-                })),
-          ),
-        ],
+        embeds: embedsFrom(pres.embeds),
       });
     }
     // Explanation attachments (#988) follow the review message, fetched the
@@ -777,6 +808,19 @@ export async function handleDailyParticipation(
         },
         undefined,
         studioSettings,
+        {
+          // Same themed-card wiring as the legacy claim path in
+          // daily-bonus.ts: the Discord user id is used solely as the
+          // selection hash input and the signed service-call identity, and
+          // the shared provider performs no I/O unless the reply path's
+          // env/Studio gates are open. The claim above is already committed
+          // and is not repeated for presentation.
+          memberKey: interaction.user.id,
+          configProvider: getHertaDailyBonusCardConfigProvider({
+            guildId: ctx.guildId,
+            userId: interaction.user.id,
+          }),
+        },
       );
       return;
     }

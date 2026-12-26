@@ -27,6 +27,12 @@ import {
   type OnboardingWelcomeChannelItem,
   type OnboardingWelcomeTestSendResult,
 } from './onboarding-welcome.js';
+import {
+  parseDailyBonusTestSendInput,
+  type DailyBonusTestChannelItem,
+  type DailyBonusTestSendInput,
+  type DailyBonusTestSendResult,
+} from './daily-bonus-test-send.js';
 import { parseMbtiRoleReconciliationInput } from './mbti-role-reconciliation-input.js';
 import type { ManualBirthdayDeliveryResult } from '../plugins/birthday-role.js';
 import type { MbtiRoleReconciliationResult } from '../plugins/mbti-roles.js';
@@ -74,6 +80,11 @@ export interface HealthHttpServerOptions {
     guildId: string,
     input: { channelId: string; deadlineAt?: number; requestId?: string },
   ) => Promise<OnboardingWelcomeTestSendResult>;
+  getDailyBonusTestChannels?: (guildId: string) => Promise<DailyBonusTestChannelItem[] | null>;
+  runDailyBonusTestSend?: (
+    guildId: string,
+    input: DailyBonusTestSendInput,
+  ) => Promise<DailyBonusTestSendResult>;
   internalApiSecret?: string;
   releaseNotifyEnabled?: boolean;
   releaseNotifySecret?: string;
@@ -93,6 +104,8 @@ const MAX_INTERNAL_JSON_BODY_BYTES = 1_500_000;
 
 /** Onboarding テスト送信の Bot 側期限。呼び出し側 gateway の打ち切り (30秒) より短く置く */
 const ONBOARDING_WELCOME_TEST_SEND_DEADLINE_MS = 25_000;
+/** ボーナスカード テスト送信の Bot 側期限 (welcome と同じ考え方) */
+const DAILY_BONUS_TEST_SEND_DEADLINE_MS = 25_000;
 const MAX_MESSAGE_STUDIO_INTERNAL_BODY_BYTES = 30_000_000;
 const MAX_GUILD_ROLE_MUTATION_BODY_BYTES = 8 * 1024;
 
@@ -361,6 +374,32 @@ export class HealthHttpServer {
         response,
         method,
         onboardingTestSendMatch[1]!,
+      );
+      return;
+    }
+
+    const dailyBonusChannelsMatch = /^\/internal\/guilds\/(\d+)\/daily-bonus\/channels$/u.exec(
+      pathname,
+    );
+    if (dailyBonusChannelsMatch) {
+      await this.handleDailyBonusTestChannelsRequest(
+        request,
+        response,
+        method,
+        dailyBonusChannelsMatch[1]!,
+      );
+      return;
+    }
+
+    const dailyBonusTestSendMatch = /^\/internal\/guilds\/(\d+)\/daily-bonus\/test-send$/u.exec(
+      pathname,
+    );
+    if (dailyBonusTestSendMatch) {
+      await this.handleDailyBonusTestSendRequest(
+        request,
+        response,
+        method,
+        dailyBonusTestSendMatch[1]!,
       );
       return;
     }
@@ -1072,6 +1111,133 @@ export class HealthHttpServer {
       this.options.logger.warn(
         { err: error, guildId },
         'Onboarding Welcomeテスト送信(内部API)に失敗しました',
+      );
+      this.sendJson(response, 503, { status: 'unavailable' });
+    }
+  }
+
+  private async handleDailyBonusTestChannelsRequest(
+    request: IncomingMessage,
+    response: import('node:http').ServerResponse,
+    method: string,
+    guildId: string,
+  ): Promise<void> {
+    const internalApiSecret = this.options.internalApiSecret;
+    if (!isConfiguredInternalApiSecret(internalApiSecret)) {
+      this.sendJson(response, 503, { status: 'internal_api_not_configured' });
+      return;
+    }
+    if (!isAuthorizedInternalApiRequest(request.headers.authorization, internalApiSecret)) {
+      this.sendJson(response, 401, { status: 'unauthorized' });
+      return;
+    }
+    if (method !== 'GET') {
+      response.setHeader('Allow', 'GET');
+      this.sendJson(response, 405, { status: 'method_not_allowed' });
+      return;
+    }
+    if (!this.options.getDailyBonusTestChannels) {
+      this.sendJson(response, 404, { status: 'not_found' });
+      return;
+    }
+
+    try {
+      const items = await withTimeout(
+        this.options.getDailyBonusTestChannels(guildId),
+        this.options.config.checkTimeoutMs + 5_000,
+      );
+      if (!items) {
+        this.sendJson(response, 404, { status: 'guild_not_found' });
+        return;
+      }
+      this.sendJson(response, 200, { items });
+    } catch (error) {
+      this.options.logger.warn(
+        { err: error, guildId },
+        'Daily Bonusチャンネル一覧(内部API)の取得に失敗しました',
+      );
+      this.sendJson(response, 503, { status: 'unavailable' });
+    }
+  }
+
+  private async handleDailyBonusTestSendRequest(
+    request: IncomingMessage,
+    response: import('node:http').ServerResponse,
+    method: string,
+    guildId: string,
+  ): Promise<void> {
+    const internalApiSecret = this.options.internalApiSecret;
+    if (!isConfiguredInternalApiSecret(internalApiSecret)) {
+      this.sendJson(response, 503, { status: 'internal_api_not_configured' });
+      return;
+    }
+    if (!isAuthorizedInternalApiRequest(request.headers.authorization, internalApiSecret)) {
+      this.sendJson(response, 401, { status: 'unauthorized' });
+      return;
+    }
+    if (method !== 'POST') {
+      response.setHeader('Allow', 'POST');
+      this.sendJson(response, 405, { status: 'method_not_allowed' });
+      return;
+    }
+    if (!this.options.runDailyBonusTestSend) {
+      this.sendJson(response, 404, { status: 'not_found' });
+      return;
+    }
+
+    let rawBody: unknown;
+    try {
+      rawBody = await readJsonBody(request, MAX_INTERNAL_JSON_BODY_BYTES);
+    } catch (error) {
+      if (error instanceof RequestBodyTooLargeError) {
+        this.sendJson(response, 413, { status: 'payload_too_large' });
+        return;
+      }
+      this.sendJson(response, 400, { status: 'invalid_json' });
+      return;
+    }
+
+    const input = parseDailyBonusTestSendInput(rawBody);
+    if (!input) {
+      this.sendJson(response, 400, { status: 'invalid_test_send_input' });
+      return;
+    }
+
+    try {
+      // 投稿可否などの拒否は結果内の status で返り、呼び出し側
+      // (apps/api) が契約のエラーコードへ写像する。gateway の打ち切り
+      // (30秒) より前に Bot 側の送信期限を置く (welcome と同じ方式)。
+      const result = await this.options.runDailyBonusTestSend(guildId, {
+        ...input,
+        deadlineAt: Date.now() + DAILY_BONUS_TEST_SEND_DEADLINE_MS,
+      });
+      if (result.status === 'deadline_exceeded') {
+        this.sendJson(response, 503, { status: 'unavailable' });
+        return;
+      }
+      if (result.status === 'sent') {
+        this.sendJson(response, 201, {
+          result: {
+            messageId: result.messageId,
+            channelId: result.channelId,
+            characterAttached: result.characterAttached,
+          },
+        });
+        return;
+      }
+      if (result.status === 'guild_not_found') {
+        this.sendJson(response, 404, { status: 'guild_not_found' });
+        return;
+      }
+      if (result.status === 'channel_conflict') {
+        this.sendJson(response, 409, { status: 'channel_conflict' });
+        return;
+      }
+      this.sendJson(response, 400, { status: 'channel_not_sendable' });
+    } catch (error) {
+      this.options.logger.warn(
+        { err: error, guildId },
+        'Daily Bonusテスト送信(内部API)に失敗しました',
       );
       this.sendJson(response, 503, { status: 'unavailable' });
     }

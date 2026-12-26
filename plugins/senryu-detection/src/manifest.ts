@@ -5,7 +5,7 @@ export const senryuDetectionManifest: PluginManifest = {
   name: '川柳・俳句・短歌検出',
   version: '1.0.0',
   description:
-    'メッセージ全体が五七五 (17音) にぴったり一致したときに、区切り表示付きで返信して知らせます。短歌 (31音) の検出は後続スライスで有効化します',
+    'メッセージ全体が五七五 (17音) や五七五七七 (31音) にぴったり一致したときに、区切り表示付きで返信して知らせます。17音は季語の有無で俳句/川柳を推定表示します',
   author: { name: 'Herta' },
   category: 'fun',
   permissions: [],
@@ -40,8 +40,7 @@ export const senryuDetectionManifest: PluginManifest = {
       detectTanka: {
         type: 'boolean',
         title: '短歌 (31音) も検出対象にする',
-        description:
-          '五七五七七 (31音) の短歌形も検出対象にします。この設定の実効化は後続スライスで行います',
+        description: '五七五七七 (31音) の短歌形も検出対象にします',
         default: true,
       },
       cooldownSeconds: {

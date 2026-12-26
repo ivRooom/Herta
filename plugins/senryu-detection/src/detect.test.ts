@@ -132,6 +132,38 @@ describe('detectVerse 短歌形 (31 音) の扱い', () => {
     ]);
     expect(result.detection.phrases.map((p) => p.moraCount)).toEqual([5, 7, 5, 7, 7]);
   }, 30_000);
+
+  it('短歌肯定例から 1 音増やした文 (32 音) は検出しない', async () => {
+    const result = await detectVerse('月が出る空を見ながら願うのだ君の幸せいつも祈るよね', {
+      patterns: [FIVE_SEVEN_FIVE_PATTERN, TANKA_PATTERN],
+    });
+    expect(result).toEqual({ matched: false, reason: 'mora-mismatch' });
+  }, 30_000);
+
+  it('短歌肯定例から 1 音減らした文 (30 音) は検出しない', async () => {
+    const result = await detectVerse('月が出る空を見ながら願うのだ君の幸せいつも祈る', {
+      patterns: [FIVE_SEVEN_FIVE_PATTERN, TANKA_PATTERN],
+    });
+    expect(result).toEqual({ matched: false, reason: 'mora-mismatch' });
+  }, 30_000);
+
+  it('総音数 31 でも区切りが形態素の途中なら検出しない (スタブ: 6/6/5/7/7 は 5 音目が境界にならない)', async () => {
+    const analyzer = stubAnalyzer([
+      { surface: 'ああああああ', reading: 'アアアアアア' },
+      { surface: 'いいいいいい', reading: 'イイイイイイ' },
+      { surface: 'ううううう', reading: 'ウウウウウ' },
+      { surface: 'えええええええ', reading: 'エエエエエエエ' },
+      { surface: 'おおおおおおお', reading: 'オオオオオオオ' },
+    ]);
+    const result = await detectVerse(
+      'ああああああいいいいいいうううううえええええええおおおおおおお',
+      {
+        analyzer,
+        patterns: [FIVE_SEVEN_FIVE_PATTERN, TANKA_PATTERN],
+      },
+    );
+    expect(result).toEqual({ matched: false, reason: 'boundary-mismatch' });
+  });
 });
 
 describe('detectVerse 除外条件 (設計書 §3.5 のうちコア判定分)', () => {

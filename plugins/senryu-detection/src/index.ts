@@ -39,6 +39,8 @@ export type {
   SeasonWordDetector,
   VerseDetection,
 } from './detect.js';
+export { ListSeasonWordDetector, SEASON_WORDS, defaultSeasonWordDetector } from './season-words.js';
+export type { Season, SeasonWordEntry } from './season-words.js';
 export { countMora, isKatakanaReadingChar, SMALL_KANA } from './mora.js';
 export { KuromojiMorphologicalAnalyzer, getDefaultAnalyzer } from './tokenizer.js';
 export type { KuromojiAnalyzerOptions, Morpheme, MorphologicalAnalyzer } from './tokenizer.js';

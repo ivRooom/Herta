@@ -455,3 +455,51 @@ describe('daily question card (#851, 1920x1080 chalkboard redesign)', () => {
     expect(svg).toContain('a &amp; b');
   });
 });
+
+describe('daily question card full-text preview notice', () => {
+  it('shows the full-text notice only when wrapping actually drops lines', async () => {
+    const {
+      buildDailyQuestionCardSvg,
+      wrapCardTextDetailed,
+      isDailyQuestionCardTruncated,
+      DAILY_QUESTION_CARD_FULLTEXT_NOTICE,
+    } = await import('./daily-question-card.js');
+    const long = { ...choice4, prompt: 'あ'.repeat(1000) };
+    expect(wrapCardTextDetailed(long.prompt, 46, 830, 6).truncated).toBe(true);
+    expect(isDailyQuestionCardTruncated(long)).toBe(true);
+    expect(buildDailyQuestionCardSvg(long)).toContain(DAILY_QUESTION_CARD_FULLTEXT_NOTICE);
+    // Short text: full text on the card, no notice.
+    expect(isDailyQuestionCardTruncated(choice4)).toBe(false);
+    expect(buildDailyQuestionCardSvg(choice4)).not.toContain(DAILY_QUESTION_CARD_FULLTEXT_NOTICE);
+  });
+
+  it('does not treat a prompt that merely ends with … as truncated', async () => {
+    const {
+      wrapCardTextDetailed,
+      isDailyQuestionCardTruncated,
+      buildDailyQuestionCardSvg,
+      DAILY_QUESTION_CARD_FULLTEXT_NOTICE,
+    } = await import('./daily-question-card.js');
+    const input = { ...choice4, prompt: '続きはどうなる…' };
+    expect(wrapCardTextDetailed(input.prompt, 46, 830, 6)).toEqual({
+      lines: ['続きはどうなる…'],
+      truncated: false,
+    });
+    expect(isDailyQuestionCardTruncated(input)).toBe(false);
+    expect(buildDailyQuestionCardSvg(input)).not.toContain(DAILY_QUESTION_CARD_FULLTEXT_NOTICE);
+  });
+
+  it('keeps English words and numbers intact when wrapping', async () => {
+    const { wrapCardText } = await import('./daily-question-card.js');
+    const lines = wrapCardText('hello world 12345 example', 38, 160, 5);
+    for (const line of lines) {
+      expect(line).not.toContain('hel lo');
+      expect(line.split(' ')).not.toContain('wor');
+    }
+    expect(lines.join(' ').replace(/\s+/g, ' ')).toContain('hello');
+    expect(lines.join(' ')).toContain('12345');
+    // Every word survives whole on some line.
+    for (const word of ['hello', 'world', '12345', 'example'])
+      expect(lines.some((l) => l.includes(word))).toBe(true);
+  });
+});

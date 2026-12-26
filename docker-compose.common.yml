@@ -60,6 +60,12 @@ services:
       HERTA_EXTERNAL_GAME_SESSIONS_SECRET: ${HERTA_EXTERNAL_GAME_SESSIONS_SECRET:-}
       # ウェルカム設定 Admin 連携 (S4 #1250)。未設定なら guard が全拒否 (503) する fail-closed。
       HERTA_WELCOME_ADMIN_SECRET: ${HERTA_WELCOME_ADMIN_SECRET:-}
+      # モデレーション Admin 連携 (Epic #1238 S4)。未設定なら guard が全拒否 (503) する fail-closed。
+      HERTA_MODERATION_ADMIN_SECRET: ${HERTA_MODERATION_ADMIN_SECRET:-}
+      # ログインボーナスカードのテスト送信 Admin 連携 (#1273)。新規シークレットは
+      # 発行せず、Bot が使う既存の HERTA_POINTS_SECRET を API へも渡す
+      # (dailyServiceFetch と同一の HMAC 認証)。未設定なら guard が全拒否 (503)。
+      HERTA_POINTS_SECRET: ${HERTA_POINTS_SECRET:-}
       # Bot 内部 API (Admin 連携の channels / test-send 用)。未設定なら Bot が
       # 必要なエンドポイントだけが 503 になる fail-closed (config 取得・更新は DB のみで動作)。
       BOT_HEALTH_URL: ${BOT_HEALTH_URL:-http://bot:3000/healthz}
@@ -215,6 +221,9 @@ services:
       HERTA_POINTS_SECRET: ${HERTA_POINTS_SECRET:-}
       HERTA_TICKET_SECRET: ${HERTA_TICKET_SECRET:-}
       HENRIKDEV_API_KEY: ${HENRIKDEV_API_KEY:-}
+      # モデレーションの悪性URL検知 (Epic #1238 S1)。Google Safe Browsing APIキー。
+      # 未設定なら URL 検知だけ無効のまま動作する (fail-soft)。
+      SAFE_BROWSING_API_KEY: ${SAFE_BROWSING_API_KEY:-}
       STUDIO_PUBLIC_BASE_URL: ${STUDIO_PUBLIC_BASE_URL:-}
       # VC要約のAWS Transcribe Streaming。認証情報はRuntime Secret Store優先、未設定時のみenvを使う。
       # regionが無いと認証情報があっても文字起こしがスキップされるため、既定でTokyoを渡す。
