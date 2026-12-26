@@ -14,8 +14,15 @@ import {
 } from './detect.js';
 import { senryuDetectionManifest } from './manifest.js';
 import { defaultSeasonWordDetector } from './season-words.js';
+import {
+  createSenryuVoteStore,
+  type SenryuVoteCounts,
+  type SenryuVoteKind,
+  type SenryuVoteStore,
+} from './votes.js';
 
 export const DELETE_BUTTON_CUSTOM_ID_PREFIX = 'senryu-detection:delete:';
+export const VOTE_BUTTON_CUSTOM_ID_PREFIX = 'senryu-detection:vote:';
 const EPHEMERAL_FLAG = 64;
 const MANAGE_MESSAGES_PERMISSION = 8192n;
 /** 処理済みメッセージIDの保持上限 (設計書 §6。プロセス内メモリのみ、永続化しない) */
@@ -56,15 +63,21 @@ interface SenryuInteractionReplyOptions {
   allowedMentions: { parse: [] };
 }
 
+interface SenryuInteractionUpdateOptions {
+  components: DiscordActionRowPayload[];
+}
+
 interface SenryuComponentInteraction {
   guildId: string | null;
   customId?: string;
-  user: { id: string };
+  user: { id: string; bot?: boolean };
   memberPermissions?: { has(permission: bigint): boolean } | null;
   member?: { permissions?: { has(permission: bigint): boolean } | null } | null;
   message: { delete(): Promise<unknown> };
   isButton?(): boolean;
   reply(options: SenryuInteractionReplyOptions): Promise<unknown>;
+  /** 投票後のボタン表示更新 (discord.js の MessageComponentInteraction.update) */
+  update?(options: SenryuInteractionUpdateOptions): Promise<unknown>;
 }
 
 type SenryuRuntimeContext = PluginRuntimeContext<SenryuDetectionConfig, unknown, unknown>;
@@ -76,6 +89,12 @@ export interface SenryuDetectionDependencies {
    */
   detect?: (text: string) => Promise<DetectionResult>;
   now?: () => number;
+  /**
+   * 投票ストアの差し替え (テスト用)。既定は context.prisma から組み立てる。
+   * delegate が無い環境 (migration 未適用など) では undefined になり、
+   * 検出記録と投票だけが fail-soft で無効化される。
+   */
+  votes?: SenryuVoteStore;
 }
 
 const processedMessageIds = new Set<string>();
@@ -175,34 +194,76 @@ export async function handleSenryuMessage(
   // クールダウンは消費される (その旨は plugin.test.ts で明示している)。
   lastDetectionAtByGuildUser.set(cooldownKey, claimedAt);
 
+  let replyMessageId: string | null = null;
   try {
-    await message.reply({
+    const replyResult = await message.reply({
       content: buildDetectionContent(result.detection),
-      components: [buildDeleteButtonRow(message.author.id)],
+      components: [
+        buildDetectionButtonRow({
+          originalAuthorId: message.author.id,
+          sourceMessageId: message.id,
+          counts: { like: 0, meh: 0 },
+        }),
+      ],
       allowedMentions: { parse: [] },
     });
+    replyMessageId = extractMessageId(replyResult);
   } catch (error) {
     context.logger.warn(
       { err: error, guildId: context.guildId },
       '川柳・俳句検出の返信に失敗しました',
     );
+    return;
+  }
+
+  // 検出を永続化する (S5、投票の集計キーと精度の振り返り用)。
+  // 記録に失敗しても検出返信は成立済みとして扱う (fail-soft)。
+  const voteStore = dependencies.votes ?? createSenryuVoteStore(context.prisma);
+  if (voteStore) {
+    try {
+      await voteStore.recordDetection({
+        guildId: context.guildId,
+        channelId: message.channelId,
+        sourceMessageId: message.id,
+        replyMessageId,
+        sourceAuthorId: message.author.id,
+        sourceText: message.content,
+        verseKind: result.detection.kind,
+        seasonWords: result.detection.seasonWords,
+      });
+    } catch (error) {
+      context.logger.warn(
+        { err: error, guildId: context.guildId },
+        '川柳・俳句検出の記録に失敗しました',
+      );
+    }
   }
 }
 
 export async function handleSenryuComponent(
   context: SenryuRuntimeContext,
   interaction: SenryuComponentInteraction | undefined,
+  dependencies: SenryuDetectionDependencies = {},
 ): Promise<void> {
   if (!interaction?.isButton?.() || !interaction.customId) return;
-  const originalAuthorId = parseDeleteButtonCustomId(interaction.customId);
-  if (!originalAuthorId) return;
   if (!interaction.guildId || interaction.guildId !== context.guildId) return;
+
+  const voteButton = parseVoteButtonCustomId(interaction.customId);
+  const originalAuthorId = voteButton ? null : parseDeleteButtonCustomId(interaction.customId);
+  if (!voteButton && !originalAuthorId) return;
 
   const config = normalizeSenryuDetectionConfig(context.config);
   if (!config.enabled) {
     await replyEphemeral(interaction, '川柳・俳句・短歌検出 Pluginは現在無効です。');
     return;
   }
+
+  if (voteButton) {
+    await handleSenryuVote(context, interaction, voteButton, dependencies);
+    return;
+  }
+  // ここからは削除ボタン (originalAuthorId は確定済み)
+  if (!originalAuthorId) return;
 
   if (!canDeleteDetectionForInteraction(interaction, originalAuthorId)) {
     await replyEphemeral(
@@ -220,6 +281,72 @@ export async function handleSenryuComponent(
       '川柳・俳句検出の削除に失敗しました',
     );
     await replyEphemeral(interaction, '検出の削除に失敗しました。');
+  }
+}
+
+/**
+ * フィードバック投票 (いいね／微妙) の処理 (S5、Issue #1275)。
+ * 誰でも押せる (投稿者本人でなくても可)。1人1票で、別種別は変更、
+ * 同じ種別の再押下は取り消し (votes.ts のトグル仕様)。
+ * 投票が記録できたら interaction.update でボタン表示を即時更新する。
+ */
+async function handleSenryuVote(
+  context: SenryuRuntimeContext,
+  interaction: SenryuComponentInteraction,
+  button: ParsedSenryuVoteButton,
+  dependencies: SenryuDetectionDependencies,
+): Promise<void> {
+  if (interaction.user.bot) return;
+
+  const voteStore = dependencies.votes ?? createSenryuVoteStore(context.prisma);
+  if (!voteStore) {
+    context.logger.warn(
+      { guildId: context.guildId },
+      '川柳・俳句検出の投票ストアが利用できないため投票を受け付けられませんでした',
+    );
+    await replyEphemeral(interaction, '投票の保存に失敗しました。');
+    return;
+  }
+
+  let counts: SenryuVoteCounts;
+  try {
+    const result = await voteStore.toggleVote({
+      guildId: context.guildId,
+      sourceMessageId: button.sourceMessageId,
+      voterId: interaction.user.id,
+      vote: button.vote,
+    });
+    counts = result.counts;
+  } catch (error) {
+    context.logger.warn(
+      { err: error, guildId: context.guildId },
+      '川柳・俳句検出の投票に失敗しました',
+    );
+    await replyEphemeral(interaction, '投票に失敗しました。');
+    return;
+  }
+
+  if (!interaction.update) {
+    await replyEphemeral(interaction, '投票を受け付けました。');
+    return;
+  }
+  try {
+    await interaction.update({
+      components: [
+        buildDetectionButtonRow({
+          originalAuthorId: button.originalAuthorId,
+          sourceMessageId: button.sourceMessageId,
+          counts,
+        }),
+      ],
+    });
+  } catch (error) {
+    // 投票自体は記録済み。表示更新の失敗だけを伝える。
+    context.logger.warn(
+      { err: error, guildId: context.guildId },
+      '川柳・俳句検出の投票表示の更新に失敗しました',
+    );
+    await replyEphemeral(interaction, '投票を受け付けました（表示の更新に失敗しました）。');
   }
 }
 
@@ -257,6 +384,70 @@ export function buildDeleteButtonRow(originalAuthorId: string): DiscordActionRow
   };
 }
 
+/**
+ * 検出返信のボタン行 (S5)。削除ボタンは従来どおり先頭に置き、
+ * フィードバック (いいね／微妙) を票数ラベル付きで並べる。
+ */
+export function buildDetectionButtonRow(input: {
+  originalAuthorId: string;
+  sourceMessageId: string;
+  counts: SenryuVoteCounts;
+}): DiscordActionRowPayload {
+  return {
+    type: 1,
+    components: [
+      {
+        type: 2,
+        style: 4,
+        label: '削除',
+        custom_id: `${DELETE_BUTTON_CUSTOM_ID_PREFIX}${input.originalAuthorId}`,
+      },
+      {
+        type: 2,
+        style: 2,
+        label: formatVoteButtonLabel('いいね', input.counts.like),
+        custom_id: buildVoteButtonCustomId('like', input.sourceMessageId, input.originalAuthorId),
+      },
+      {
+        type: 2,
+        style: 2,
+        label: formatVoteButtonLabel('微妙', input.counts.meh),
+        custom_id: buildVoteButtonCustomId('meh', input.sourceMessageId, input.originalAuthorId),
+      },
+    ],
+  };
+}
+
+/** 票数ラベル。0票のときは数字を付けない (例: 「いいね（3）」) */
+export function formatVoteButtonLabel(baseLabel: string, count: number): string {
+  return count > 0 ? `${baseLabel}（${count}）` : baseLabel;
+}
+
+export function buildVoteButtonCustomId(
+  vote: SenryuVoteKind,
+  sourceMessageId: string,
+  originalAuthorId: string,
+): string {
+  return `${VOTE_BUTTON_CUSTOM_ID_PREFIX}${vote}:${sourceMessageId}:${originalAuthorId}`;
+}
+
+export interface ParsedSenryuVoteButton {
+  vote: SenryuVoteKind;
+  sourceMessageId: string;
+  originalAuthorId: string;
+}
+
+/** 投票ボタンの customId を解析する。形式が違えば null */
+export function parseVoteButtonCustomId(customId: string): ParsedSenryuVoteButton | null {
+  if (!customId.startsWith(VOTE_BUTTON_CUSTOM_ID_PREFIX)) return null;
+  const parts = customId.slice(VOTE_BUTTON_CUSTOM_ID_PREFIX.length).split(':');
+  if (parts.length !== 3) return null;
+  const [vote, sourceMessageId, originalAuthorId] = parts as [string, string, string];
+  if (vote !== 'like' && vote !== 'meh') return null;
+  if (!/^\d{1,20}$/.test(sourceMessageId) || !/^\d{1,20}$/.test(originalAuthorId)) return null;
+  return { vote, sourceMessageId, originalAuthorId };
+}
+
 /** customId から元投稿者のIDを取り出す。形式が違えば null */
 export function parseDeleteButtonCustomId(customId: string): string | null {
   if (!customId.startsWith(DELETE_BUTTON_CUSTOM_ID_PREFIX)) return null;
@@ -286,6 +477,13 @@ function canDeleteDetectionForInteraction(
     originalAuthorId,
     canManageMessages,
   });
+}
+
+/** reply の戻り値 (discord.js の Message 想定) からメッセージIDを取り出す。取れなければ null */
+function extractMessageId(replyResult: unknown): string | null {
+  if (typeof replyResult !== 'object' || replyResult === null) return null;
+  const id = (replyResult as { id?: unknown }).id;
+  return typeof id === 'string' && id.length > 0 ? id : null;
 }
 
 function rememberProcessedMessageId(messageId: string): boolean {

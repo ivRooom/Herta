@@ -28,6 +28,10 @@
     "./runtime": {
       "default": "./dist/plugin.js",
       "types": "./src/plugin.ts"
+    },
+    "./votes": {
+      "default": "./dist/votes.js",
+      "types": "./src/votes.ts"
     }
   },
   "main": "./dist/index.js",
