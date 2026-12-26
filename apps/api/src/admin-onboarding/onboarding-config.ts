@@ -53,11 +53,13 @@ export function normalizeOnboardingWelcomeConfig(value: unknown): OnboardingWelc
 /**
  * タグラインの正規化 (bot 側 normalizedTagline と同規則)。未設定・
  * 非文字列は既定文案、文字列は trim して上限で切り詰める。空文字は
- * 「カードのタグライン行を出さない」指定として保持する。
+ * 「カードのタグライン行を出さない」指定として保持する。上限は
+ * Unicode code points で数える (絵文字等のサロゲートペアを途中で
+ * 切断しないため)。
  */
 function normalizedTagline(value: unknown): string {
   if (typeof value !== 'string') return DEFAULT_WELCOME_CARD_TAGLINE;
-  return value.trim().slice(0, MAX_WELCOME_CARD_TAGLINE_LENGTH);
+  return Array.from(value.trim()).slice(0, MAX_WELCOME_CARD_TAGLINE_LENGTH).join('');
 }
 
 function normalizedMessage(value: unknown): string {

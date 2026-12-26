@@ -2,10 +2,15 @@ import sharp from 'sharp';
 import { describe, expect, it, vi } from 'vitest';
 import {
   WELCOME_CARD_HEIGHT,
+  WELCOME_CARD_TAGLINE_FONT_SIZE,
+  WELCOME_CARD_TAGLINE_MAX_WIDTH,
   WELCOME_CARD_WIDTH,
   renderWelcomeCard,
+  welcomeCardForegroundSvg,
   welcomeCardJoinDateLabel,
+  welcomeCardTaglineFontSize,
   welcomeCardTaglineText,
+  welcomeCardTextWidthEstimate,
   welcomeCardTitle,
   type WelcomeCardInput,
 } from './welcome-card.js';
@@ -151,6 +156,58 @@ describe('welcome card タグライン・参加日 (#1277)', () => {
     await expectWelcomeCardPng(withTagline);
     const legacy = await renderWelcomeCard(baseInput);
     expect(withTagline.equals(legacy)).toBe(false);
+  });
+
+  it('タグライン無しは従来レイアウトの固定寸法で描画する (独立した期待値)', () => {
+    // 期待値はレンダラの出力同士の比較ではなく、承認済みモックの
+    // 固定レイアウト (タイトル y=452 / メンバー数 y=518) で検証する。
+    for (const tagline of [undefined, '', '  ']) {
+      const svg = welcomeCardForegroundSvg({ ...baseInput, tagline }, null);
+      expect(svg).toContain(
+        '<text x="600" y="452" font-size="54" font-weight="700" fill="#ffffff">kouki0394がサーバーに参加しました</text>',
+      );
+      expect(svg).toContain(
+        '<text x="600" y="518" font-size="33" fill="#e0e7ff">65人目のメンバー</text>',
+      );
+      // タグライン行 (28px 基準・y=505) は出ない
+      expect(svg).not.toContain('y="505"');
+    }
+  });
+
+  it('タグライン有りは固定寸法でタグライン行を描き、メンバー数行が下がる', () => {
+    const svg = welcomeCardForegroundSvg(
+      { ...baseInput, tagline: 'ゲーム好きがゆるく集まるコミュニティへようこそ！' },
+      null,
+    );
+    expect(svg).toContain(
+      '<text x="600" y="505" font-size="28" fill="#f1f5f9">ゲーム好きがゆるく集まるコミュニティへようこそ！</text>',
+    );
+    expect(svg).toContain(
+      '<text x="600" y="556" font-size="33" fill="#e0e7ff">65人目のメンバー</text>',
+    );
+  });
+
+  it('タグラインの描画テキスト自体を検証する (エスケープ後の文字列)', () => {
+    const svg = welcomeCardForegroundSvg({ ...baseInput, tagline: 'a<b>&"c' }, null);
+    expect(svg).toContain('>a&lt;b&gt;&amp;&quot;c</text>');
+    expect(svg).not.toContain('>a<b>&"c</text>');
+  });
+
+  it('上限60文字の日本語タグラインはフォント縮小でカード幅に収まる', () => {
+    const longTagline = 'あ'.repeat(60);
+    const fontSize = welcomeCardTaglineFontSize(longTagline);
+    expect(fontSize).toBeLessThan(WELCOME_CARD_TAGLINE_FONT_SIZE);
+    expect(welcomeCardTextWidthEstimate(longTagline, fontSize)).toBeLessThanOrEqual(
+      WELCOME_CARD_TAGLINE_MAX_WIDTH,
+    );
+    // 基準サイズでははみ出すこともあわせて確認する (縮小が効いている証跡)
+    expect(
+      welcomeCardTextWidthEstimate(longTagline, WELCOME_CARD_TAGLINE_FONT_SIZE),
+    ).toBeGreaterThan(WELCOME_CARD_TAGLINE_MAX_WIDTH);
+    const svg = welcomeCardForegroundSvg({ ...baseInput, tagline: longTagline }, null);
+    expect(svg).toContain(`font-size="${fontSize}"`);
+    // 短いタグラインは基準サイズのまま
+    expect(welcomeCardTaglineFontSize('ようこそ！')).toBe(WELCOME_CARD_TAGLINE_FONT_SIZE);
   });
 
   it('タグラインの XML 特殊文字をエスケープする', async () => {

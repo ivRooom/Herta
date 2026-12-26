@@ -367,7 +367,8 @@ function validateConfigUpdates(input: UpdateWelcomeConfigInput): Partial<Onboard
       throw validationError('welcomeCardTagline は文字列で指定してください');
     }
     const trimmed = input.welcomeCardTagline.trim();
-    if (trimmed.length > MAX_WELCOME_CARD_TAGLINE_LENGTH) {
+    // 上限は Unicode code points で数える (bot 側 normalize と同規則)
+    if (Array.from(trimmed).length > MAX_WELCOME_CARD_TAGLINE_LENGTH) {
       throw validationError(
         `welcomeCardTagline は${MAX_WELCOME_CARD_TAGLINE_LENGTH}文字以内で指定してください`,
       );

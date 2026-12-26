@@ -64,6 +64,52 @@ export function welcomeCardTaglineText(tagline: string | null | undefined): stri
   return typeof tagline === 'string' ? tagline.trim() : '';
 }
 
+export const WELCOME_CARD_TAGLINE_FONT_SIZE = 28;
+/** タグライン行の最大描画幅 (カード幅から左右 60px の余白を除いた値)。 */
+export const WELCOME_CARD_TAGLINE_MAX_WIDTH = WELCOME_CARD_WIDTH - 120;
+const TAGLINE_MIN_FONT_SIZE = 12;
+
+/**
+ * 1文字の概算幅 (フォントサイズに対する比率)。全角文字は 1.0、
+ * 半角文字は 0.55 とみなす概算で、フォントメトリクスに依存せず
+ * 決定的に計算できる (テストで再現可能にするため)。
+ */
+function charWidthRatio(char: string): number {
+  const codePoint = char.codePointAt(0) ?? 0;
+  const fullWidth =
+    (codePoint >= 0x1100 && codePoint <= 0x115f) || // Hangul Jamo
+    (codePoint >= 0x2e80 && codePoint <= 0xa4cf) || // CJK Radicals 〜 Yi
+    (codePoint >= 0xac00 && codePoint <= 0xd7a3) || // Hangul Syllables
+    (codePoint >= 0xf900 && codePoint <= 0xfaff) || // CJK Compatibility Ideographs
+    (codePoint >= 0xfe30 && codePoint <= 0xfe4f) || // CJK Compatibility Forms
+    (codePoint >= 0xff00 && codePoint <= 0xff60) || // Fullwidth Forms
+    (codePoint >= 0xffe0 && codePoint <= 0xffe6) || // Fullwidth signs
+    (codePoint >= 0x1f300 && codePoint <= 0x1faff) || // 絵文字
+    codePoint >= 0x20000; // CJK Extension B 以降
+  return fullWidth ? 1 : 0.55;
+}
+
+/** テキストの概算描画幅 (px)。charWidthRatio の合計 × フォントサイズ。 */
+export function welcomeCardTextWidthEstimate(text: string, fontSize: number): number {
+  let width = 0;
+  for (const char of text) width += fontSize * charWidthRatio(char);
+  return width;
+}
+
+/**
+ * タグラインのフォントサイズ。基準サイズで概算幅が最大幅を超える
+ * 場合は、収まるように縮小する (下限あり)。60文字の日本語タグライン
+ * (上限いっぱい) でもカード幅からはみ出さないための調整 (#1277)。
+ */
+export function welcomeCardTaglineFontSize(tagline: string): number {
+  const estimated = welcomeCardTextWidthEstimate(tagline, WELCOME_CARD_TAGLINE_FONT_SIZE);
+  if (estimated <= WELCOME_CARD_TAGLINE_MAX_WIDTH) return WELCOME_CARD_TAGLINE_FONT_SIZE;
+  const scaled = Math.floor(
+    (WELCOME_CARD_TAGLINE_FONT_SIZE * WELCOME_CARD_TAGLINE_MAX_WIDTH) / estimated,
+  );
+  return Math.max(TAGLINE_MIN_FONT_SIZE, scaled);
+}
+
 const JOIN_DATE_FORMATTER = new Intl.DateTimeFormat('ja-JP', {
   timeZone: 'Asia/Tokyo',
   year: 'numeric',
@@ -102,7 +148,7 @@ export async function renderWelcomeCard(
       ? fetchBackgroundImage(input.backgroundUrl).catch(() => null)
       : Promise.resolve(null),
   ]);
-  const foreground = foregroundLayer(input, avatarDataUri);
+  const foreground = welcomeCardForegroundSvg(input, avatarDataUri);
 
   if (backgroundImage) {
     try {
@@ -195,7 +241,14 @@ function cloud(x: number, y: number, scale: number): string {
   );
 }
 
-function foregroundLayer(input: WelcomeCardInput, avatarDataUri: string | null): string {
+/**
+ * 前景 (暗幕・アバター・テキスト行) の SVG。描画するテキストと
+ * レイアウト寸法をテストから直接検証できるよう公開する。
+ */
+export function welcomeCardForegroundSvg(
+  input: WelcomeCardInput,
+  avatarDataUri: string | null,
+): string {
   const memberCount = Math.max(0, Math.trunc(input.memberCount));
   const tagline = welcomeCardTaglineText(input.tagline);
   const joinDateLabel = welcomeCardJoinDateLabel(input.joinedDate);
@@ -204,7 +257,7 @@ function foregroundLayer(input: WelcomeCardInput, avatarDataUri: string | null):
   const memberCountY = tagline ? 556 : 518;
   let texts = `<text x="${WELCOME_CARD_WIDTH / 2}" y="452" font-size="54" font-weight="700" fill="#ffffff">${escapeXml(welcomeCardTitle(input.username))}</text>`;
   if (tagline) {
-    texts += `<text x="${WELCOME_CARD_WIDTH / 2}" y="505" font-size="28" fill="#f1f5f9">${escapeXml(tagline)}</text>`;
+    texts += `<text x="${WELCOME_CARD_WIDTH / 2}" y="505" font-size="${welcomeCardTaglineFontSize(tagline)}" fill="#f1f5f9">${escapeXml(tagline)}</text>`;
   }
   texts += `<text x="${WELCOME_CARD_WIDTH / 2}" y="${memberCountY}" font-size="33" fill="#e0e7ff">${memberCount}人目のメンバー</text>`;
   if (joinDateLabel) {

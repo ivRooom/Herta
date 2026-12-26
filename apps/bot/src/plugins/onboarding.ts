@@ -479,12 +479,14 @@ async function executeWelcomeCommand(
 /**
  * タグラインの正規化。未設定・非文字列は既定文案、文字列は trim して
  * 上限で切り詰める。空文字は「行を出さない」指定として保持する。
- * API 側 (apps/api/src/admin-onboarding/onboarding-config.ts) と
- * 規則を一致させる。
+ * 上限は Unicode code points で数える (絵文字等のサロゲートペアを
+ * 途中で切断しないため)。API 側
+ * (apps/api/src/admin-onboarding/onboarding-config.ts) と規則を
+ * 一致させる。
  */
 function normalizedTagline(value: unknown): string {
   if (typeof value !== 'string') return DEFAULT_WELCOME_CARD_TAGLINE;
-  return value.trim().slice(0, MAX_WELCOME_CARD_TAGLINE_LENGTH);
+  return Array.from(value.trim()).slice(0, MAX_WELCOME_CARD_TAGLINE_LENGTH).join('');
 }
 
 function normalizedBackgroundPreset(value: unknown): WelcomeCardBackgroundPreset {

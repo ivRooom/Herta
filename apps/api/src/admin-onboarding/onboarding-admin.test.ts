@@ -371,6 +371,34 @@ describe('OnboardingAdminService.updateConfig', () => {
     );
   });
 
+  it('タグラインの上限は Unicode code points で数える (#1277)', async () => {
+    const { service, prisma } = makeService();
+    // 絵文字60個 (UTF-16 では120単位) は上限以内として保存できる
+    const result = await service.updateConfig(GUILD_ID, {
+      actorId: 'admin-1',
+      welcomeCardTagline: '🎮'.repeat(60),
+    });
+    expect(result.config.welcomeCardTagline).toBe('🎮'.repeat(60));
+    expect(prisma.pluginConfig.welcomeCardTagline).toBe('🎮'.repeat(60));
+    // 絵文字61個は上限超で検証エラー
+    await expectErrorCode(
+      service.updateConfig(GUILD_ID, {
+        actorId: 'admin-1',
+        welcomeCardTagline: '🎮'.repeat(61),
+      }),
+      400,
+      'validation_failed',
+    );
+  });
+
+  it('保存済みタグラインの切り詰めも code points で行う (#1277)', async () => {
+    const prisma = new FakePrisma();
+    prisma.pluginConfig.welcomeCardTagline = '🎮'.repeat(80);
+    const { service } = makeService(prisma);
+    const result = await service.getConfig(GUILD_ID);
+    expect(result.config.welcomeCardTagline).toBe('🎮'.repeat(60));
+  });
+
   it('welcomeChannelId と背景 URL は null で解除できる', async () => {
     const { service, prisma } = makeService();
     const result = await service.updateConfig(GUILD_ID, {

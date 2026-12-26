@@ -66,6 +66,14 @@ describe('Onboarding v1', () => {
     expect(
       normalizeOnboardingConfig({ welcomeCardTagline: 'あ'.repeat(80) }).welcomeCardTagline,
     ).toBe('あ'.repeat(60));
+    // 上限は Unicode code points で数える: 絵文字 (サロゲートペア) を
+    // 途中で切断せず、60 code points ちょうどに切り詰める
+    expect(
+      normalizeOnboardingConfig({ welcomeCardTagline: '🎮'.repeat(80) }).welcomeCardTagline,
+    ).toBe('🎮'.repeat(60));
+    expect(
+      normalizeOnboardingConfig({ welcomeCardTagline: '🎮'.repeat(60) }).welcomeCardTagline,
+    ).toBe('🎮'.repeat(60));
   });
 
   it('不正な背景プリセットとURLを安全な値へ戻す', () => {
