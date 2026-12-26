@@ -261,10 +261,22 @@ describe('OnboardingAdminService.getConfig', () => {
         welcomeChannelId: CHANNEL_ID,
         welcomeMessage: 'ようこそ {username} さん',
         welcomeCardEnabled: true,
+        welcomeCardTagline: 'ゲーム好きがゆるく集まるコミュニティへようこそ！',
         welcomeCardBackgroundPreset: 'sunset',
         welcomeCardBackgroundUrl: null,
       },
     });
+  });
+
+  it('保存済みタグラインを正規化して返す (#1277)', async () => {
+    const prisma = new FakePrisma();
+    prisma.pluginConfig.welcomeCardTagline = '  ゆるく集まろう  ';
+    const { service } = makeService(prisma);
+    const result = await service.getConfig(GUILD_ID);
+    expect(result.config.welcomeCardTagline).toBe('ゆるく集まろう');
+    prisma.pluginConfig.welcomeCardTagline = '';
+    const cleared = await service.getConfig(GUILD_ID);
+    expect(cleared.config.welcomeCardTagline).toBe('');
   });
 
   it('プラグイン行が無ければ enabled=false と既定値を返す', async () => {
@@ -323,6 +335,40 @@ describe('OnboardingAdminService.updateConfig', () => {
     expect(prisma.pluginRowExists).toBe(true);
     expect(prisma.pluginConfig.welcomeMessage).toBe('はじめまして {username} さん');
     expect(prisma.auditEntries).toHaveLength(1);
+  });
+
+  it('タグラインを更新でき、空文字で「行を出さない」指定にできる (#1277)', async () => {
+    const { service, prisma } = makeService();
+    const result = await service.updateConfig(GUILD_ID, {
+      actorId: 'admin-1',
+      welcomeCardTagline: '  ゲーム好き集まれ！  ',
+    });
+    expect(result.config.welcomeCardTagline).toBe('ゲーム好き集まれ！');
+    expect(prisma.pluginConfig.welcomeCardTagline).toBe('ゲーム好き集まれ！');
+
+    const cleared = await service.updateConfig(GUILD_ID, {
+      actorId: 'admin-1',
+      welcomeCardTagline: '',
+    });
+    expect(cleared.config.welcomeCardTagline).toBe('');
+    expect(prisma.pluginConfig.welcomeCardTagline).toBe('');
+  });
+
+  it('タグラインの検証エラー: 61文字超と非文字列', async () => {
+    const { service } = makeService();
+    await expectErrorCode(
+      service.updateConfig(GUILD_ID, {
+        actorId: 'admin-1',
+        welcomeCardTagline: 'あ'.repeat(61),
+      }),
+      400,
+      'validation_failed',
+    );
+    await expectErrorCode(
+      service.updateConfig(GUILD_ID, { actorId: 'admin-1', welcomeCardTagline: 42 }),
+      400,
+      'validation_failed',
+    );
   });
 
   it('welcomeChannelId と背景 URL は null で解除できる', async () => {

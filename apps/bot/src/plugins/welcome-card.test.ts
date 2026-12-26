@@ -4,6 +4,8 @@ import {
   WELCOME_CARD_HEIGHT,
   WELCOME_CARD_WIDTH,
   renderWelcomeCard,
+  welcomeCardJoinDateLabel,
+  welcomeCardTaglineText,
   welcomeCardTitle,
   type WelcomeCardInput,
 } from './welcome-card.js';
@@ -127,5 +129,58 @@ describe('welcome card (#511 S1)', () => {
     expect(welcomeCardTitle('short')).toBe('shortがサーバーに参加しました');
     const title = welcomeCardTitle('a'.repeat(30));
     expect(title).toBe(`${'a'.repeat(20)}…がサーバーに参加しました`);
+  });
+});
+
+describe('welcome card タグライン・参加日 (#1277)', () => {
+  it('タグライン未指定・空は従来描画と同一になる', async () => {
+    const legacy = await renderWelcomeCard(baseInput);
+    const omitted = await renderWelcomeCard({ ...baseInput, tagline: undefined, joinedDate: null });
+    const empty = await renderWelcomeCard({ ...baseInput, tagline: '', joinedDate: undefined });
+    const blank = await renderWelcomeCard({ ...baseInput, tagline: '  ' });
+    expect(omitted.equals(legacy)).toBe(true);
+    expect(empty.equals(legacy)).toBe(true);
+    expect(blank.equals(legacy)).toBe(true);
+  });
+
+  it('タグラインを指定すると描画が変わる', async () => {
+    const withTagline = await renderWelcomeCard({
+      ...baseInput,
+      tagline: 'ゲーム好きがゆるく集まるコミュニティへようこそ！',
+    });
+    await expectWelcomeCardPng(withTagline);
+    const legacy = await renderWelcomeCard(baseInput);
+    expect(withTagline.equals(legacy)).toBe(false);
+  });
+
+  it('タグラインの XML 特殊文字をエスケープする', async () => {
+    const card = await renderWelcomeCard({ ...baseInput, tagline: 'a<b>&"c' });
+    await expectWelcomeCardPng(card);
+  });
+
+  it('参加日を指定すると描画が変わり、未指定は従来描画と同一になる', async () => {
+    const joined = new Date('2026-12-26T03:00:00.000Z');
+    const withDate = await renderWelcomeCard({ ...baseInput, joinedDate: joined });
+    await expectWelcomeCardPng(withDate);
+    const legacy = await renderWelcomeCard(baseInput);
+    expect(withDate.equals(legacy)).toBe(false);
+    const invalid = await renderWelcomeCard({ ...baseInput, joinedDate: new Date('invalid') });
+    expect(invalid.equals(legacy)).toBe(true);
+  });
+
+  it('タグライン文字列は trim して空を判定する', () => {
+    expect(welcomeCardTaglineText(undefined)).toBe('');
+    expect(welcomeCardTaglineText(null)).toBe('');
+    expect(welcomeCardTaglineText('')).toBe('');
+    expect(welcomeCardTaglineText('  ようこそ！  ')).toBe('ようこそ！');
+  });
+
+  it('参加日ラベルは Asia/Tokyo の暦日で整形する', () => {
+    expect(welcomeCardJoinDateLabel(new Date('2026-12-26T03:00:00.000Z'))).toBe('2026/12/26 参加');
+    // UTC 15:30 は JST では翌日 00:30
+    expect(welcomeCardJoinDateLabel(new Date('2026-12-26T15:30:00.000Z'))).toBe('2026/12/27 参加');
+    expect(welcomeCardJoinDateLabel(null)).toBeNull();
+    expect(welcomeCardJoinDateLabel(undefined)).toBeNull();
+    expect(welcomeCardJoinDateLabel(new Date('invalid'))).toBeNull();
   });
 });

@@ -7,7 +7,8 @@ import { loadProgressAvatarDataUri } from './game-progress-avatar.js';
  * (#511 S1). The layout follows the approved mock: a background
  * (built-in SVG preset or a custom image) under a dark overlay, the
  * new member's circular avatar in the center, then
- * "<username>がサーバーに参加しました" and "<N>人目のメンバー".
+ * "<username>がサーバーに参加しました", an optional tagline line
+ * (#1277), "<N>人目のメンバー" and an optional join-date line.
  *
  * Everything except the final rasterize is fail-soft: a missing or
  * broken avatar becomes an initial-letter tile, and a custom
@@ -29,6 +30,16 @@ export interface WelcomeCardInput {
   avatarUrl: string | null;
   backgroundPreset: WelcomeCardBackgroundPreset;
   backgroundUrl: string | null;
+  /**
+   * サーバーの一言紹介 (タグライン行)。空文字・未指定なら行自体を
+   * 出さず、従来レイアウトのまま描画する (#1277)。
+   */
+  tagline?: string | null;
+  /**
+   * 参加日行の元になる日時。null・未指定・不正な日時は行を出さない。
+   * 実参加時はメンバーの参加日時、テスト送信時は送信日時を渡す。
+   */
+  joinedDate?: Date | null;
 }
 
 export interface WelcomeCardDependencies {
@@ -47,6 +58,26 @@ const AVATAR_CENTER_X = WELCOME_CARD_WIDTH / 2;
 const AVATAR_CENTER_Y = 246;
 const MAX_USERNAME_LENGTH = 20;
 const FONT_FAMILY = 'Noto Sans CJK JP, Noto Sans JP, Yu Gothic, sans-serif';
+
+/** タグライン行に出す文字列。前後空白を取り、空なら空文字 (行を出さない)。 */
+export function welcomeCardTaglineText(tagline: string | null | undefined): string {
+  return typeof tagline === 'string' ? tagline.trim() : '';
+}
+
+const JOIN_DATE_FORMATTER = new Intl.DateTimeFormat('ja-JP', {
+  timeZone: 'Asia/Tokyo',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+/** "2026/12/26 参加" (Asia/Tokyo の暦日)。不正な日時なら null。 */
+export function welcomeCardJoinDateLabel(date: Date | null | undefined): string | null {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) return null;
+  const parts = JOIN_DATE_FORMATTER.formatToParts(date);
+  const pick = (type: string): string => parts.find((part) => part.type === type)?.value ?? '';
+  return `${pick('year')}/${pick('month')}/${pick('day')} 参加`;
+}
 
 /** "<username>がサーバーに参加しました" with an over-long name truncated. */
 export function welcomeCardTitle(username: string): string {
@@ -166,12 +197,24 @@ function cloud(x: number, y: number, scale: number): string {
 
 function foregroundLayer(input: WelcomeCardInput, avatarDataUri: string | null): string {
   const memberCount = Math.max(0, Math.trunc(input.memberCount));
+  const tagline = welcomeCardTaglineText(input.tagline);
+  const joinDateLabel = welcomeCardJoinDateLabel(input.joinedDate);
+  // タグラインが無い場合は従来レイアウト (タイトル 452 / メンバー数
+  // 518) をそのまま維持し、ある場合だけメンバー数行を下へずらす。
+  const memberCountY = tagline ? 556 : 518;
+  let texts = `<text x="${WELCOME_CARD_WIDTH / 2}" y="452" font-size="54" font-weight="700" fill="#ffffff">${escapeXml(welcomeCardTitle(input.username))}</text>`;
+  if (tagline) {
+    texts += `<text x="${WELCOME_CARD_WIDTH / 2}" y="505" font-size="28" fill="#f1f5f9">${escapeXml(tagline)}</text>`;
+  }
+  texts += `<text x="${WELCOME_CARD_WIDTH / 2}" y="${memberCountY}" font-size="33" fill="#e0e7ff">${memberCount}人目のメンバー</text>`;
+  if (joinDateLabel) {
+    texts += `<text x="${WELCOME_CARD_WIDTH / 2}" y="${memberCountY + 42}" font-size="24" fill="#cbd5e1">${escapeXml(joinDateLabel)}</text>`;
+  }
   return (
     `<rect width="${WELCOME_CARD_WIDTH}" height="${WELCOME_CARD_HEIGHT}" fill="#000000" opacity="0.42"/>` +
     avatarSvg(input.username, avatarDataUri) +
     `<g font-family="${FONT_FAMILY}" text-anchor="middle">` +
-    `<text x="${WELCOME_CARD_WIDTH / 2}" y="452" font-size="54" font-weight="700" fill="#ffffff">${escapeXml(welcomeCardTitle(input.username))}</text>` +
-    `<text x="${WELCOME_CARD_WIDTH / 2}" y="518" font-size="33" fill="#e0e7ff">${memberCount}人目のメンバー</text>` +
+    texts +
     `</g>`
   );
 }
