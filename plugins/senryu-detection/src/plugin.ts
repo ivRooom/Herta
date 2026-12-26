@@ -12,6 +12,11 @@ import {
   type DetectionResult,
   type VerseDetection,
 } from './detect.js';
+import {
+  createSenryuEventRecorder,
+  type SenryuDeletionEventType,
+  type SenryuEventRecorder,
+} from './events.js';
 import { senryuDetectionManifest } from './manifest.js';
 import { defaultSeasonWordDetector } from './season-words.js';
 import {
@@ -73,7 +78,11 @@ interface SenryuComponentInteraction {
   user: { id: string; bot?: boolean };
   memberPermissions?: { has(permission: bigint): boolean } | null;
   member?: { permissions?: { has(permission: bigint): boolean } | null } | null;
-  message: { delete(): Promise<unknown> };
+  message: {
+    /** 検出返信のメッセージID (削除イベントの突き合わせに使う) */
+    id?: string;
+    delete(): Promise<unknown>;
+  };
   isButton?(): boolean;
   reply(options: SenryuInteractionReplyOptions): Promise<unknown>;
   /** 投票後のボタン表示更新 (discord.js の MessageComponentInteraction.update) */
@@ -95,15 +104,57 @@ export interface SenryuDetectionDependencies {
    * 検出記録と投票だけが fail-soft で無効化される。
    */
   votes?: SenryuVoteStore;
+  /**
+   * イベント記録器の差し替え (テスト用、S7a)。既定は context.prisma から
+   * 組み立てる。delegate が無い環境では undefined になり、削除・投票の
+   * イベント記録だけが fail-soft で無効化される (本体の挙動は不変)。
+   */
+  events?: SenryuEventRecorder;
 }
 
 const processedMessageIds = new Set<string>();
 const lastDetectionAtByGuildUser = new Map<string, number>();
 
-/** テスト用にプロセス内状態 (処理済みID・クールダウン) を初期化する */
+/** 保存前削除の保留登録の保持上限 (プロセス内メモリのみ) */
+export const MAX_PENDING_REPLY_DELETIONS = 1000;
+
+interface PendingReplyDeletion {
+  type: SenryuDeletionEventType;
+  /** 削除したユーザー。観測 (reply_deleted_observed) では null */
+  actorId: string | null;
+}
+
+/**
+ * 「返信の送信から検出レコードの保存までの間に削除された返信」の
+ * 保留登録 (S7a 修正)。保存前は reply_message_id の突き合わせが
+ * 行を引けず、削除イベントを取りこぼす。その場合は削除の観測を
+ * ここへ保留し、保存の完了時に消費してイベントを残す。返信IDは
+ * 一意なため、消費されなかった保留が別の検出に誤って付くことは
+ * ない。上限を超えたら古いものから捨てる。
+ */
+const pendingReplyDeletions = new Map<string, PendingReplyDeletion>();
+
+function pendingDeletionKey(guildId: string, replyMessageId: string): string {
+  return `${guildId}:${replyMessageId}`;
+}
+
+function rememberPendingReplyDeletion(
+  guildId: string,
+  replyMessageId: string,
+  pending: PendingReplyDeletion,
+): void {
+  pendingReplyDeletions.set(pendingDeletionKey(guildId, replyMessageId), pending);
+  if (pendingReplyDeletions.size > MAX_PENDING_REPLY_DELETIONS) {
+    const oldest = pendingReplyDeletions.keys().next().value;
+    if (oldest !== undefined) pendingReplyDeletions.delete(oldest);
+  }
+}
+
+/** テスト用にプロセス内状態 (処理済みID・クールダウン・保留) を初期化する */
 export function resetSenryuDetectionState(): void {
   processedMessageIds.clear();
   lastDetectionAtByGuildUser.clear();
+  pendingReplyDeletions.clear();
 }
 
 export const senryuDetectionPlugin = definePlugin<SenryuDetectionConfig, unknown, unknown>({
@@ -134,6 +185,15 @@ export const senryuDetectionPlugin = definePlugin<SenryuDetectionConfig, unknown
           await handleSenryuComponent(
             context as SenryuRuntimeContext,
             args[0] as SenryuComponentInteraction | undefined,
+          );
+        },
+      },
+      {
+        event: 'messageDelete',
+        async handler(context, ...args) {
+          await handleSenryuMessageDelete(
+            context as SenryuRuntimeContext,
+            args[0] as SenryuDeletedMessage | undefined,
           );
         },
       },
@@ -220,6 +280,7 @@ export async function handleSenryuMessage(
   // 記録に失敗しても検出返信は成立済みとして扱う (fail-soft)。
   const voteStore = dependencies.votes ?? createSenryuVoteStore(context.prisma);
   if (voteStore) {
+    let recorded = false;
     try {
       await voteStore.recordDetection({
         guildId: context.guildId,
@@ -231,10 +292,20 @@ export async function handleSenryuMessage(
         verseKind: result.detection.kind,
         seasonWords: result.detection.seasonWords,
       });
+      recorded = true;
     } catch (error) {
       context.logger.warn(
         { err: error, guildId: context.guildId },
         '川柳・俳句検出の記録に失敗しました',
+      );
+    }
+    // 返信の送信から保存までの間に返信が削除されていた場合は、保留
+    // されていた削除イベントをここで残す (S7a 修正、取りこぼし対策)。
+    if (recorded && replyMessageId) {
+      await consumePendingReplyDeletion(
+        context,
+        { sourceMessageId: message.id, replyMessageId },
+        dependencies,
       );
     }
   }
@@ -281,7 +352,12 @@ export async function handleSenryuComponent(
       '川柳・俳句検出の削除に失敗しました',
     );
     await replyEphemeral(interaction, '検出の削除に失敗しました。');
+    return;
   }
+
+  // 削除が成功したらイベント台帳へ残す (S7a、Issue #1284)。
+  // 記録の失敗は削除の成否に影響させない (fail-soft)。
+  await recordButtonDeletionEvent(context, interaction, dependencies);
 }
 
 /**
@@ -298,7 +374,7 @@ async function handleSenryuVote(
 ): Promise<void> {
   if (interaction.user.bot) return;
 
-  const voteStore = dependencies.votes ?? createSenryuVoteStore(context.prisma);
+  const voteStore = dependencies.votes ?? createVoteStoreWithEventRecording(context, dependencies);
   if (!voteStore) {
     context.logger.warn(
       { guildId: context.guildId },
@@ -347,6 +423,186 @@ async function handleSenryuVote(
       '川柳・俳句検出の投票表示の更新に失敗しました',
     );
     await replyEphemeral(interaction, '投票を受け付けました（表示の更新に失敗しました）。');
+  }
+}
+
+/**
+ * イベント記録器を解決する (S7a)。差し替えが無ければ context.prisma
+ * から組み立てる。delegate が無い環境では undefined。テーブル未作成
+ * などで記録が無効化された場合は1回だけ warn する (events.ts の
+ * サーキットブレーカーが重複を抑える)。
+ */
+function resolveEventRecorder(
+  context: SenryuRuntimeContext,
+  dependencies: SenryuDetectionDependencies,
+): SenryuEventRecorder | undefined {
+  return (
+    dependencies.events ??
+    createSenryuEventRecorder(context.prisma, {
+      onRecordingDisabled: (error) => {
+        context.logger.warn(
+          { err: error, guildId: context.guildId },
+          '川柳・俳句検出のイベント記録に失敗したため記録を無効化しました',
+        );
+      },
+    })
+  );
+}
+
+/**
+ * 投票ストアを、投票イベントの台帳記録つきで組み立てる (S7a)。
+ * 記録器が無い環境では通知先なし (記録だけ無効) で組み立てる。
+ * 記録は投票の応答パスから分離する (S7a 修正): 通知を受けたら
+ * fire-and-forget で記録を開始し、toggleVote の戻り (ボタンの表示
+ * 更新) を記録の完了・ハングに引きずらない。記録の失敗は warn に
+ * 留め、投票の成否には影響させない。
+ */
+function createVoteStoreWithEventRecording(
+  context: SenryuRuntimeContext,
+  dependencies: SenryuDetectionDependencies,
+): SenryuVoteStore | undefined {
+  const recorder = resolveEventRecorder(context, dependencies);
+  return createSenryuVoteStore(context.prisma, {
+    onVoteEvent: recorder
+      ? (event) => {
+          void recorder
+            .recordVoteEvent(event.type, {
+              guildId: event.guildId,
+              sourceMessageId: event.sourceMessageId,
+              actorId: event.voterId,
+              vote: event.vote,
+              previousVote: event.previousVote,
+            })
+            .catch((error: unknown) => {
+              // 記録器 (events.ts) は失敗を伝播させない設計だが、
+              // 差し替え実装に備えてここでも握る。
+              context.logger.warn(
+                { err: error, guildId: context.guildId },
+                '川柳・俳句検出の投票イベント記録に失敗しました',
+              );
+            });
+          return Promise.resolve();
+        }
+      : undefined,
+  });
+}
+
+/**
+ * 削除ボタン経由の削除をイベント台帳へ残す (S7a)。
+ * 対象検出は返信メッセージIDから引く。検出記録がまだ無い場合は、
+ * 返信の送信〜保存の間に削除された可能性があるため、保存完了時に
+ * 消費される保留として登録する (S7a 修正)。全て fail-soft。
+ */
+async function recordButtonDeletionEvent(
+  context: SenryuRuntimeContext,
+  interaction: SenryuComponentInteraction,
+  dependencies: SenryuDetectionDependencies,
+): Promise<void> {
+  const recorder = resolveEventRecorder(context, dependencies);
+  if (!recorder) return;
+  const replyMessageId = interaction.message.id;
+  if (!replyMessageId) return;
+  try {
+    const detection = await recorder.findDetectionByReplyMessageId(context.guildId, replyMessageId);
+    if (!detection) {
+      rememberPendingReplyDeletion(context.guildId, replyMessageId, {
+        type: 'reply_deleted_button',
+        actorId: interaction.user.id,
+      });
+      return;
+    }
+    await recorder.recordDeletionEvent('reply_deleted_button', {
+      guildId: context.guildId,
+      sourceMessageId: detection.sourceMessageId,
+      actorId: interaction.user.id,
+    });
+  } catch (error) {
+    context.logger.warn(
+      { err: error, guildId: context.guildId },
+      '川柳・俳句検出の削除イベント記録に失敗しました',
+    );
+  }
+}
+
+/**
+ * 保存前に削除された返信について、保留されていた削除イベントを
+ * 保存完了時に残す (S7a 修正)。保留が無ければ何もしない。
+ */
+async function consumePendingReplyDeletion(
+  context: SenryuRuntimeContext,
+  input: { sourceMessageId: string; replyMessageId: string },
+  dependencies: SenryuDetectionDependencies,
+): Promise<void> {
+  const key = pendingDeletionKey(context.guildId, input.replyMessageId);
+  const pending = pendingReplyDeletions.get(key);
+  if (!pending) return;
+  pendingReplyDeletions.delete(key);
+  const recorder = resolveEventRecorder(context, dependencies);
+  if (!recorder) return;
+  try {
+    await recorder.recordDeletionEvent(pending.type, {
+      guildId: context.guildId,
+      sourceMessageId: input.sourceMessageId,
+      actorId: pending.actorId,
+    });
+  } catch (error) {
+    context.logger.warn(
+      { err: error, guildId: context.guildId },
+      '川柳・俳句検出の削除イベント記録に失敗しました',
+    );
+  }
+}
+
+interface SenryuDeletedMessage {
+  id: string;
+  guildId: string | null;
+  channelId?: string;
+}
+
+/**
+ * 検出返信が手で消された場合の観測記録 (S7a、Issue #1283 §2)。
+ * messageDelete は partials によりキャッシュ外でも発火し、id だけで
+ * 突き合わせが成立する。削除者は分からないため actor は null。
+ * Bot オフライン中の削除や一括削除 (messageDeleteBulk) は対象外。
+ * 観測対象は検出返信 (reply_message_id) のみで、元メッセージ自体の
+ * 削除は記録しない。全て fail-soft。
+ */
+export async function handleSenryuMessageDelete(
+  context: SenryuRuntimeContext,
+  message: SenryuDeletedMessage | undefined,
+  dependencies: SenryuDetectionDependencies = {},
+): Promise<void> {
+  if (!message || !message.guildId || message.guildId !== context.guildId) return;
+
+  const config = normalizeSenryuDetectionConfig(context.config);
+  if (!config.enabled) return;
+
+  const recorder = resolveEventRecorder(context, dependencies);
+  if (!recorder) return;
+
+  try {
+    const detection = await recorder.findDetectionByReplyMessageId(context.guildId, message.id);
+    if (!detection) {
+      // 検出レコードの保存前に削除された可能性がある (返信の送信〜
+      // 保存の間の削除)。保存完了時に消費される保留として登録する
+      // (S7a 修正)。検出返信でないメッセージの削除も保留に入るが、
+      // 返信IDは一意なため別の検出へ誤って付くことはない。
+      rememberPendingReplyDeletion(context.guildId, message.id, {
+        type: 'reply_deleted_observed',
+        actorId: null,
+      });
+      return;
+    }
+    await recorder.recordDeletionEvent('reply_deleted_observed', {
+      guildId: context.guildId,
+      sourceMessageId: detection.sourceMessageId,
+      actorId: null,
+    });
+  } catch (error) {
+    context.logger.warn(
+      { err: error, guildId: context.guildId },
+      '川柳・俳句検出の削除観測の記録に失敗しました',
+    );
   }
 }
 
