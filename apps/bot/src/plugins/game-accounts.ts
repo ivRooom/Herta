@@ -705,17 +705,26 @@ export async function buildScoreViewReply(
     ...switcherRows,
     scoreFormulaSelectRow(userId, result.gameCode, selected.id, formula, token),
   ];
-  if (catalogue.length > 0)
-    components.push(
-      scoreBuildSelectRow(userId, result.gameCode, selected.id, formula, result, state, token),
-    );
-  const showViewControls =
-    catalogue.length > 0 ||
-    (selected.targetProfiles?.length ?? 0) > 0 ||
-    selected.buildScore != null ||
-    !isScoreViewDefaultState(state);
-  if (showViewControls)
-    components.push(scoreViewButtonsRow(userId, result.gameCode, selected, formula, state, token));
+  // #3385 S6: the extra rows (build select, view toggles) ride
+  // only on a non-default state. In the default state the reply
+  // keeps the exact pre-S6 shape (no extra rows), so the controls
+  // appear once a start option (formula / view / mode) or a
+  // control interaction has moved the view off the default, and
+  // disappear again when the state returns to the default.
+  if (!isScoreViewDefaultState(state)) {
+    if (catalogue.length > 0)
+      components.push(
+        scoreBuildSelectRow(userId, result.gameCode, selected.id, formula, result, state, token),
+      );
+    const showViewControls =
+      catalogue.length > 0 ||
+      (selected.targetProfiles?.length ?? 0) > 0 ||
+      selected.buildScore != null;
+    if (showViewControls)
+      components.push(
+        scoreViewButtonsRow(userId, result.gameCode, selected, formula, state, token),
+      );
+  }
   try {
     const card = await callApi(
       guildId,
