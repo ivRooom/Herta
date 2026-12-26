@@ -374,15 +374,18 @@ const AI_RUNTIME_POLICY: Record<
   bedrock: {
     // Stage-1 pilot (issue #320): only the balanced profile is registered. quality / economy
     // have no entry, so resolveAiRuntimeSelection rejects them as unsupported_combination
-    // instead of substituting another model. The wire model is the Global inference profile
-    // ID; reasoning efforts mirror the Anthropic API's Sonnet 5 entry because Bedrock serves
-    // the same model with the same output_config.effort vocabulary.
+    // instead of substituting another model. The wire model is the JP inference profile ID
+    // for Claude Sonnet 4.6, the pilot's lead model (Sonnet 5's Global profile stays in the
+    // ai-service allowlist/pricing but is not the runtime resolution target while its
+    // InvokeModel path returns 403 on the AWS account side); reasoning efforts mirror the
+    // Anthropic API's full-effort entries because Bedrock serves Sonnet 4.6 with the same
+    // output_config.effort vocabulary.
     balanced: {
       provider: 'bedrock',
       modelProfile: 'balanced',
-      model: 'global.anthropic.claude-sonnet-5',
+      model: 'jp.anthropic.claude-sonnet-4-6',
       supportedReasoningEfforts: ANTHROPIC_FULL_REASONING_EFFORTS,
-      pricing: bedrockTokenPricing('global.anthropic.claude-sonnet-5', null),
+      pricing: bedrockTokenPricing('jp.anthropic.claude-sonnet-4-6', null),
     },
   },
 };

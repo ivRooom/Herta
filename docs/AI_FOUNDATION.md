@@ -172,7 +172,7 @@ Runtime Secret Storeのreadに失敗した場合はcredentialの有無を安全�
 
 Studio global adminは`GET /api/admin/runtime-secrets/openai`で`configured` / `environmentFallbackConfigured` / `updatedAt` / `keyVersion`だけを安全に確認できます。API key値そのものはread-backしません。
 
-Bedrock (issue #320 stage-1 pilot) も同じ順序で解決します: Runtime Secret Store `aws.bedrock_api_key` を primary source とし、secret未登録時のみ `AWS_BEARER_TOKEN_BEDROCK` を migration fallback とします。Studio global adminは`GET /api/admin/runtime-secrets/bedrock`で同じ status だけを確認でき、登録は AWS コンソールで発行したキーを Studio Settings から貼り付ける運用です。allowlist は balanced profile の `global.anthropic.claude-sonnet-5` (Global推論プロファイル、$2.00 / $10.00 per 1M) のみで、quality / economy は未登録のため fail closed します。pilot の有効化手順と切り戻しは `docs/BEDROCK_PILOT_ROLLOUT.md` を参照してください。
+Bedrock (issue #320 stage-1 pilot) も同じ順序で解決します: Runtime Secret Store `aws.bedrock_api_key` を primary source とし、secret未登録時のみ `AWS_BEARER_TOKEN_BEDROCK` を migration fallback とします。Studio global adminは`GET /api/admin/runtime-secrets/bedrock`で同じ status だけを確認でき、登録は AWS コンソールで発行したキーを Studio Settings から貼り付ける運用です。allowlist は balanced profile のみで、解決先は pilot 先行モデルの `jp.anthropic.claude-sonnet-4-6` (JP推論プロファイル、$3.30 / $16.50 per 1M) です。`global.anthropic.claude-sonnet-5` (Global推論プロファイル、$2.00 / $10.00 per 1M) も allowlist・価格表に残置し、明示モデル指定でのみ選択できます (Sonnet 5 は AWS アカウント側の 403 で blocked のため pilot 先行対象外)。quality / economy は未登録のため fail closed します。pilot の有効化手順と切り戻しは `docs/BEDROCK_PILOT_ROLLOUT.md` を参照してください。
 
 `GET /api/admin/runtime-config/ai`では`resolved` selection、`providerAvailability`、server `policy`を取得でき、allowlisted provider/model/reasoningとして解決可能か確認できます。保存済みinvalid/unsupported selectionはsilent downgradeせずfail closedします。
 

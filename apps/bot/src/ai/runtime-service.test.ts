@@ -824,7 +824,7 @@ describe('BedrockRuntimeGenerationService', () => {
     const result = await service.generate(request);
 
     expect(urls[0]).toBe(
-      'https://bedrock-runtime.ap-northeast-1.amazonaws.com/model/global.anthropic.claude-sonnet-5/invoke',
+      'https://bedrock-runtime.ap-northeast-1.amazonaws.com/model/jp.anthropic.claude-sonnet-4-6/invoke',
     );
     expect(bodies[0]).toMatchObject({
       anthropic_version: 'bedrock-2023-05-31',
@@ -833,11 +833,11 @@ describe('BedrockRuntimeGenerationService', () => {
     });
     expect(bodies[0]).not.toHaveProperty('model');
     expect(String(bodies[0]?.['system'])).toContain('usually one to four short sentences');
-    expect(result.model).toBe('global.anthropic.claude-sonnet-5');
+    expect(result.model).toBe('jp.anthropic.claude-sonnet-4-6');
     expect(result.provider).toBe('bedrock');
     // usage from completedAnthropicResponse(): input_tokens 10, output_tokens 5.
     expect(result.estimatedCost).toBe(
-      estimateBedrockCostMicroUsd('global.anthropic.claude-sonnet-5', 10, 5) / 1e6,
+      estimateBedrockCostMicroUsd('jp.anthropic.claude-sonnet-4-6', 10, 5) / 1e6,
     );
   });
 
@@ -880,7 +880,7 @@ describe('BedrockRuntimeGenerationService', () => {
 
     expect(bodies[0]).toMatchObject({ anthropic_version: 'bedrock-2023-05-31' });
     expect(result.provider).toBe('bedrock');
-    expect(result.model).toBe('global.anthropic.claude-sonnet-5');
+    expect(result.model).toBe('jp.anthropic.claude-sonnet-4-6');
   });
 });
 

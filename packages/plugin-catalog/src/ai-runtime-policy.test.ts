@@ -256,16 +256,16 @@ describe('AI runtime policy', () => {
         profiles: [
           expect.objectContaining({
             modelProfile: 'balanced',
-            model: 'global.anthropic.claude-sonnet-5',
+            model: 'jp.anthropic.claude-sonnet-4-6',
             supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-            pricing: { inputUsdPerMillion: 2, outputUsdPerMillion: 10, reviewAfterIso: null },
+            pricing: { inputUsdPerMillion: 3.3, outputUsdPerMillion: 16.5, reviewAfterIso: null },
           }),
         ],
       },
     ]);
   });
 
-  it('bedrock balancedはGlobal推論プロファイルへ解決し、未登録profileはunsupported_combinationで拒否する', () => {
+  it('bedrock balancedはJP推論プロファイル(Sonnet 4.6)へ解決し、未登録profileはunsupported_combinationで拒否する', () => {
     expect(
       resolveAiRuntimeSelection({
         provider: 'bedrock',
@@ -276,7 +276,8 @@ describe('AI runtime policy', () => {
     ).toMatchObject({
       provider: 'bedrock',
       modelProfile: 'balanced',
-      model: 'global.anthropic.claude-sonnet-5',
+      model: 'jp.anthropic.claude-sonnet-4-6',
+      pricing: { inputUsdPerMillion: 3.3, outputUsdPerMillion: 16.5, reviewAfterIso: null },
     });
     for (const modelProfile of ['quality', 'economy'] as const) {
       expect(() =>

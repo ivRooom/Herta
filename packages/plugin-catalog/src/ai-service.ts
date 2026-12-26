@@ -25,12 +25,17 @@ export const AI_MOONSHOT_MODELS = ['kimi-k3', 'kimi-k2.6', 'kimi-k2.7-code'] as 
 export const AI_XAI_MODELS = ['grok-4.7', 'grok-4.5', 'grok-4.3'] as const;
 export const AI_DEEPSEEK_MODELS = ['deepseek-v4-pro', 'deepseek-v4-flash'] as const;
 /**
- * Bedrock model IDs are inference profile IDs, not bare model names: the pilot uses the
- * Global inference profile for Claude Sonnet 5 (no JP profile exists for Sonnet 5 / Opus 5).
- * The profile ID is what InvokeModel takes in the URL path and what cost guards key on, so it
- * is the allowlist value here, distinct from the Anthropic API's 'claude-sonnet-5'.
+ * Bedrock model IDs are inference profile IDs, not bare model names. The pilot registers two
+ * Sonnet profiles: the Global inference profile for Claude Sonnet 5 (no JP profile exists for
+ * Sonnet 5 / Opus 5) and the JP inference profile for Claude Sonnet 4.6, which is the pilot's
+ * lead model (see MODEL_BY_PROFILE below). The profile ID is what InvokeModel takes in the URL
+ * path and what cost guards key on, so it is the allowlist value here, distinct from the
+ * Anthropic API's bare model names such as 'claude-sonnet-5'.
  */
-export const AI_BEDROCK_MODELS = ['global.anthropic.claude-sonnet-5'] as const;
+export const AI_BEDROCK_MODELS = [
+  'global.anthropic.claude-sonnet-5',
+  'jp.anthropic.claude-sonnet-4-6',
+] as const;
 
 export type AiProviderName = (typeof AI_SUPPORTED_PROVIDERS)[number];
 export type AiModelProfile = (typeof AI_MODEL_PROFILES)[number];
@@ -123,7 +128,13 @@ const MODEL_BY_PROFILE: Record<AiProviderName, Partial<Record<AiModelProfile, Ai
     // economy stay unregistered on purpose — resolving them for this provider fails the
     // allowlist validation in resolveAiFoundationConfig instead of silently substituting a
     // different model. Registering further profiles is a separate, reviewed step.
-    balanced: 'global.anthropic.claude-sonnet-5',
+    // The balanced profile resolves to Claude Sonnet 4.6 (JP profile), the pilot's lead model:
+    // Sonnet 5's InvokeModel path is currently rejected with 403 on the AWS account side even
+    // though its agreement and availability are fully AVAILABLE (AWS Sales inquiry pending),
+    // while Sonnet 4.6 (JP) has a proven live-call record on the development platform. Sonnet 5
+    // stays in AI_BEDROCK_MODELS and in the pricing table below, so it remains selectable via
+    // an explicit HERTA_AI_MODEL override once the account-side block clears.
+    balanced: 'jp.anthropic.claude-sonnet-4-6',
   },
 };
 
@@ -217,18 +228,21 @@ const DEEPSEEK_STANDARD_PRICING: Record<
 };
 
 /**
- * Amazon Bedrock pricing (USD / 1M tokens) for the Global inference profile, same code-reviewed
- * convention as the other *_STANDARD_PRICING tables above. Claude Sonnet 5 Global pricing was
- * confirmed against AWS's primary pricing data in ivrm-platform PR #322 (which registered the
- * same $2.00 / $10.00 values in the development platform's Bedrock price catalog). Bedrock is a
- * separate provider entry from the Anthropic API above even though the underlying model is the
- * same: the billing source (AWS) and the preflight pricing source must stay distinct.
+ * Amazon Bedrock pricing (USD / 1M tokens), same code-reviewed convention as the other
+ * *_STANDARD_PRICING tables above. Claude Sonnet 5 Global pricing was confirmed against AWS's
+ * primary pricing data in ivrm-platform PR #322 (which registered the same $2.00 / $10.00
+ * values in the development platform's Bedrock price catalog). Claude Sonnet 4.6 JP (Geo)
+ * pricing is $3.30 / $16.50, the same values as the development platform catalog's
+ * sonnet_4_6_jp_price() (the JP Geo price, distinct from Sonnet 4.6's Global price). Bedrock
+ * is a separate provider entry from the Anthropic API above even though the underlying models
+ * overlap: the billing source (AWS) and the preflight pricing source must stay distinct.
  */
 const BEDROCK_STANDARD_PRICING: Record<
   AiBedrockModel,
   { inputUsdPerMillion: number; outputUsdPerMillion: number }
 > = {
   'global.anthropic.claude-sonnet-5': { inputUsdPerMillion: 2, outputUsdPerMillion: 10 },
+  'jp.anthropic.claude-sonnet-4-6': { inputUsdPerMillion: 3.3, outputUsdPerMillion: 16.5 },
 };
 
 export const AI_DEFAULTS = {
@@ -970,11 +984,11 @@ export class BedrockInvokeModelProvider implements AiGenerationProvider {
         anthropic_version: BEDROCK_ANTHROPIC_VERSION,
         max_tokens: request.maxOutputTokens,
         messages: [{ role: 'user', content: request.input }],
-        // Mirrors AnthropicMessagesProvider's base-adapter default: the bedrock allowlist's
-        // only model (Claude Sonnet 5) supports output_config.effort, and the runtime layer
-        // overrides this via a wrapped fetchImpl. If a future bedrock model rejects the field
-        // outright (the Haiku 4.5 case on the Anthropic API), track it per-model here the same
-        // way ANTHROPIC_MODELS_WITHOUT_EFFORT_SUPPORT does.
+        // Mirrors AnthropicMessagesProvider's base-adapter default: both bedrock allowlist
+        // models (Claude Sonnet 5 and Claude Sonnet 4.6) support output_config.effort, and
+        // the runtime layer overrides this via a wrapped fetchImpl. If a future bedrock model
+        // rejects the field outright (the Haiku 4.5 case on the Anthropic API), track it
+        // per-model here the same way ANTHROPIC_MODELS_WITHOUT_EFFORT_SUPPORT does.
         output_config: { effort: 'high' },
       };
 
