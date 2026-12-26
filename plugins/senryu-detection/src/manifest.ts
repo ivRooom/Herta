@@ -61,6 +61,6 @@ export const senryuDetectionManifest: PluginManifest = {
       'cooldownSeconds',
     ],
   },
-  events: ['messageCreate', 'interactionCreate'],
+  events: ['messageCreate', 'interactionCreate', 'messageDelete'],
   commands: [],
 };

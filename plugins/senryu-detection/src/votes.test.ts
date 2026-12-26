@@ -3,6 +3,7 @@ import {
   createSenryuVoteStore,
   type SenryuDetectionVoteRecord,
   type SenryuFeedbackPrismaClient,
+  type SenryuVoteEventNotification,
 } from './votes.js';
 
 /**
@@ -49,18 +50,20 @@ function createFakePrisma() {
           };
           id?: string;
         };
+        // Prisma と同じく読み取り時点のスナップショット (コピー) を返す。
+        // 並行トグルの古い読み取りを再現するためにも参照は返さない。
         if (where.guildId_sourceMessageId_voterId) {
           const { guildId, sourceMessageId, voterId } = where.guildId_sourceMessageId_voterId;
-          return (
-            [...votes.values()].find(
-              (vote) =>
-                vote.guildId === guildId &&
-                vote.sourceMessageId === sourceMessageId &&
-                vote.voterId === voterId,
-            ) ?? null
+          const found = [...votes.values()].find(
+            (vote) =>
+              vote.guildId === guildId &&
+              vote.sourceMessageId === sourceMessageId &&
+              vote.voterId === voterId,
           );
+          return found ? { ...found } : null;
         }
-        return votes.get(where.id ?? '') ?? null;
+        const byId = votes.get(where.id ?? '');
+        return byId ? { ...byId } : null;
       },
       async create(args) {
         const data = args.data as Omit<SenryuDetectionVoteRecord, 'id' | 'createdAt' | 'updatedAt'>;
@@ -82,19 +85,22 @@ function createFakePrisma() {
         votes.set(row.id, row);
         return row;
       },
-      async update(args) {
-        const row = votes.get((args.where as { id: string }).id);
-        if (!row) throw new Error('record not found');
+      async updateMany(args) {
+        // 条件付き更新: id と変更前の vote が両方一致したときだけ更新
+        const where = args.where as { id: string; vote: string };
+        const row = votes.get(where.id);
+        if (!row || row.vote !== where.vote) return { count: 0 };
         Object.assign(row, args.data as Partial<SenryuDetectionVoteRecord>);
         row.updatedAt = new Date();
-        return row;
+        return { count: 1 };
       },
-      async delete(args) {
-        const id = (args.where as { id: string }).id;
-        const row = votes.get(id);
-        if (!row) throw new Error('record not found');
-        votes.delete(id);
-        return row;
+      async deleteMany(args) {
+        // 条件付き削除: id と変更前の vote が両方一致したときだけ削除
+        const where = args.where as { id: string; vote: string };
+        const row = votes.get(where.id);
+        if (!row || row.vote !== where.vote) return { count: 0 };
+        votes.delete(where.id);
+        return { count: 1 };
       },
       async count(args) {
         const where = args.where as { guildId: string; sourceMessageId: string; vote: string };
@@ -204,5 +210,149 @@ describe('recordDetection', () => {
     await store?.recordDetection({ ...input, replyMessageId: '5002' });
     expect(detections.size).toBe(1);
     expect([...detections.values()][0]?.replyMessageId).toBe('5002');
+  });
+});
+
+describe('onVoteEvent (S7a のイベント通知)', () => {
+  it('作成・変更・取り消しがライフサイクルとして通知される', async () => {
+    const { client } = createFakePrisma();
+    const notifications: SenryuVoteEventNotification[] = [];
+    const store = createSenryuVoteStore(client, {
+      onVoteEvent: async (event) => {
+        notifications.push(event);
+      },
+    });
+
+    await store?.toggleVote({ ...baseToggle, vote: 'like' });
+    await store?.toggleVote({ ...baseToggle, vote: 'meh' });
+    await store?.toggleVote({ ...baseToggle, vote: 'meh' });
+
+    expect(notifications).toEqual([
+      {
+        type: 'vote_created',
+        guildId: '111',
+        sourceMessageId: '1001',
+        voterId: '999',
+        vote: 'like',
+        previousVote: null,
+      },
+      {
+        type: 'vote_changed',
+        guildId: '111',
+        sourceMessageId: '1001',
+        voterId: '999',
+        vote: 'meh',
+        previousVote: 'like',
+      },
+      {
+        type: 'vote_removed',
+        guildId: '111',
+        sourceMessageId: '1001',
+        voterId: '999',
+        vote: 'meh',
+        previousVote: null,
+      },
+    ]);
+  });
+
+  it('通知先が例外を投げても投票は成立する (fail-soft)', async () => {
+    const { client, votes } = createFakePrisma();
+    const store = createSenryuVoteStore(client, {
+      onVoteEvent: async () => {
+        throw new Error('events table missing');
+      },
+    });
+    const result = await store?.toggleVote({ ...baseToggle, vote: 'like' });
+    expect(result).toEqual({ counts: { like: 1, meh: 0 }, userVote: 'like' });
+    expect(votes.size).toBe(1);
+  });
+
+  it('集計クエリが失敗してもコミット済みの遷移は通知される (作成)', async () => {
+    const { client, votes } = createFakePrisma();
+    client.senryuDetectionVote.count = async () => {
+      throw new Error('count failed');
+    };
+    const notifications: SenryuVoteEventNotification[] = [];
+    const store = createSenryuVoteStore(client, {
+      onVoteEvent: async (event) => {
+        notifications.push(event);
+      },
+    });
+    await expect(store?.toggleVote({ ...baseToggle, vote: 'like' })).rejects.toThrow(
+      'count failed',
+    );
+    // 投票自体は保存済みで、vote_created も残る
+    expect(votes.size).toBe(1);
+    expect(notifications).toEqual([
+      {
+        type: 'vote_created',
+        guildId: '111',
+        sourceMessageId: '1001',
+        voterId: '999',
+        vote: 'like',
+        previousVote: null,
+      },
+    ]);
+  });
+
+  it('集計クエリが失敗してもコミット済みの遷移は通知される (変更)', async () => {
+    const { client } = createFakePrisma();
+    const notifications: SenryuVoteEventNotification[] = [];
+    const store = createSenryuVoteStore(client, {
+      onVoteEvent: async (event) => {
+        notifications.push(event);
+      },
+    });
+    await store?.toggleVote({ ...baseToggle, vote: 'like' });
+    client.senryuDetectionVote.count = async () => {
+      throw new Error('count failed');
+    };
+    await expect(store?.toggleVote({ ...baseToggle, vote: 'meh' })).rejects.toThrow('count failed');
+    expect(notifications.map((event) => event.type)).toEqual(['vote_created', 'vote_changed']);
+    expect(notifications[1]).toMatchObject({ vote: 'meh', previousVote: 'like' });
+  });
+});
+
+describe('並行トグルの条件付き更新 (S7a 修正)', () => {
+  it('同じ種別の二重トグルは「変更→取り消し」になり、起きていない遷移は通知されない', async () => {
+    const { client, votes } = createFakePrisma();
+    const notifications: SenryuVoteEventNotification[] = [];
+    const store = createSenryuVoteStore(client, {
+      onVoteEvent: async (event) => {
+        notifications.push(event);
+      },
+    });
+    await store?.toggleVote({ ...baseToggle, vote: 'like' });
+    notifications.length = 0;
+
+    // like の状態で meh を同時に2回トグルする (連打・二重配信)。
+    // 1回目は like→meh の変更、2回目は読み直して meh の取り消しに
+    // なるのが正しいトグル意味論。条件付き更新が無いと vote_changed
+    // が2件残り、実際には起きていない遷移が台帳に残ってしまう。
+    const results = await Promise.all([
+      store?.toggleVote({ ...baseToggle, vote: 'meh' }),
+      store?.toggleVote({ ...baseToggle, vote: 'meh' }),
+    ]);
+    expect(notifications).toEqual([
+      {
+        type: 'vote_changed',
+        guildId: '111',
+        sourceMessageId: '1001',
+        voterId: '999',
+        vote: 'meh',
+        previousVote: 'like',
+      },
+      {
+        type: 'vote_removed',
+        guildId: '111',
+        sourceMessageId: '1001',
+        voterId: '999',
+        vote: 'meh',
+        previousVote: null,
+      },
+    ]);
+    expect(votes.size).toBe(0);
+    expect(results[0]?.userVote).toBe('meh');
+    expect(results[1]?.userVote).toBeNull();
   });
 });
