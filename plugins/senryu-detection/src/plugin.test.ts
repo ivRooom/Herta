@@ -6,12 +6,17 @@ import { senryuDetectionManifest } from './manifest.js';
 import {
   DELETE_BUTTON_CUSTOM_ID_PREFIX,
   MAX_PROCESSED_MESSAGE_IDS,
+  VOTE_BUTTON_CUSTOM_ID_PREFIX,
   buildDetectionContent,
+  buildVoteButtonCustomId,
+  formatVoteButtonLabel,
   handleSenryuComponent,
   handleSenryuMessage,
+  parseVoteButtonCustomId,
   resetSenryuDetectionState,
   type SenryuDetectionDependencies,
 } from './plugin.js';
+import type { SenryuVoteKind, SenryuVoteStore } from './votes.js';
 
 type Context = PluginRuntimeContext<SenryuDetectionConfig, unknown, unknown>;
 
@@ -509,6 +514,232 @@ describe('handleSenryuComponent (削除ボタン)', () => {
     expect(context.logger.warn).toHaveBeenCalled();
     expect(interaction.reply).toHaveBeenCalledWith(
       expect.objectContaining({ content: expect.stringContaining('失敗') }),
+    );
+  });
+});
+
+/** 投票ストアのインメモリ stub (トグル仕様は votes.test.ts で検証済み) */
+function createMemoryVoteStore(): SenryuVoteStore & {
+  recordDetection: ReturnType<typeof vi.fn>;
+  toggleVote: ReturnType<typeof vi.fn>;
+} {
+  const votes = new Map<string, SenryuVoteKind>();
+  const counts = (sourceMessageId: string) => {
+    let like = 0;
+    let meh = 0;
+    for (const [key, vote] of votes) {
+      if (!key.startsWith(`${sourceMessageId}:`)) continue;
+      if (vote === 'like') like += 1;
+      else meh += 1;
+    }
+    return { like, meh };
+  };
+  return {
+    recordDetection: vi.fn(async () => undefined),
+    toggleVote: vi.fn(
+      async (input: { sourceMessageId: string; voterId: string; vote: SenryuVoteKind }) => {
+        const key = `${input.sourceMessageId}:${input.voterId}`;
+        const existing = votes.get(key);
+        let userVote: SenryuVoteKind | null;
+        if (existing === input.vote) {
+          votes.delete(key);
+          userVote = null;
+        } else {
+          votes.set(key, input.vote);
+          userVote = input.vote;
+        }
+        return { counts: counts(input.sourceMessageId), userVote };
+      },
+    ),
+  };
+}
+
+interface TestVoteInteraction {
+  guildId: string | null;
+  customId?: string;
+  user: { id: string; bot?: boolean };
+  message: { delete: ReturnType<typeof vi.fn> };
+  isButton: () => boolean;
+  reply: ReturnType<typeof vi.fn>;
+  update: ReturnType<typeof vi.fn>;
+}
+
+function createVoteInteraction(overrides: Partial<TestVoteInteraction> = {}): TestVoteInteraction {
+  return {
+    guildId: '111',
+    customId: buildVoteButtonCustomId('like', '1001', '333'),
+    user: { id: '999' },
+    message: { delete: vi.fn(async () => undefined) },
+    isButton: () => true,
+    reply: vi.fn(async () => undefined),
+    update: vi.fn(async () => undefined),
+    ...overrides,
+  };
+}
+
+function updatedLabels(interaction: TestVoteInteraction): string[] {
+  const options = interaction.update.mock.calls[0]?.[0] as {
+    components: Array<{ components: Array<{ label: string; custom_id: string }> }>;
+  };
+  return (options.components[0]?.components ?? []).map((button) => button.label);
+}
+
+describe('フィードバックボタンの customId (S5)', () => {
+  it('生成と解析が往復する', () => {
+    const customId = buildVoteButtonCustomId('meh', '1001', '333');
+    expect(customId).toBe(`${VOTE_BUTTON_CUSTOM_ID_PREFIX}meh:1001:333`);
+    expect(parseVoteButtonCustomId(customId)).toEqual({
+      vote: 'meh',
+      sourceMessageId: '1001',
+      originalAuthorId: '333',
+    });
+  });
+
+  it('不正な形式は null を返す', () => {
+    expect(parseVoteButtonCustomId('senryu-detection:vote:bad:1001:333')).toBeNull();
+    expect(parseVoteButtonCustomId('senryu-detection:vote:like:abc:333')).toBeNull();
+    expect(parseVoteButtonCustomId('senryu-detection:vote:like:1001')).toBeNull();
+    expect(parseVoteButtonCustomId('senryu-detection:delete:333')).toBeNull();
+    expect(parseVoteButtonCustomId('senryu-detection:vote:like:1001:333:extra')).toBeNull();
+  });
+
+  it('票数ラベルは0票で数字なし、1票以上で「（N）」が付く', () => {
+    expect(formatVoteButtonLabel('いいね', 0)).toBe('いいね');
+    expect(formatVoteButtonLabel('いいね', 3)).toBe('いいね（3）');
+  });
+});
+
+describe('検出返信のボタン行と検出記録 (S5)', () => {
+  it('削除・いいね・微妙の3ボタンが並び、検出が記録される', async () => {
+    const votes = createMemoryVoteStore();
+    const message = createMessage({
+      id: '1001',
+      reply: vi.fn(async () => ({ id: '5001' })),
+    });
+    await handleSenryuMessage(createContext(), message, { detect: matchDetect, votes });
+    const options = message.reply.mock.calls[0]?.[0] as {
+      components: Array<{ components: Array<{ label: string; custom_id: string }> }>;
+    };
+    const buttons = options.components[0]?.components ?? [];
+    expect(buttons.map((button) => button.label)).toEqual(['削除', 'いいね', '微妙']);
+    expect(buttons[0]?.custom_id).toBe(`${DELETE_BUTTON_CUSTOM_ID_PREFIX}333`);
+    expect(buttons[1]?.custom_id).toBe(buildVoteButtonCustomId('like', '1001', '333'));
+    expect(buttons[2]?.custom_id).toBe(buildVoteButtonCustomId('meh', '1001', '333'));
+    expect(votes.recordDetection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        guildId: '111',
+        channelId: '222',
+        sourceMessageId: '1001',
+        replyMessageId: '5001',
+        sourceAuthorId: '333',
+        sourceText: '古池や蛙飛び込む水の音',
+        verseKind: 'five-seven-five',
+      }),
+    );
+  });
+
+  it('検出の記録に失敗しても返信は成立し warn に留まる (fail-soft)', async () => {
+    const context = createContext();
+    const votes = createMemoryVoteStore();
+    votes.recordDetection.mockRejectedValue(new Error('db down'));
+    const message = createMessage({ id: '1002' });
+    await expect(
+      handleSenryuMessage(context, message, { detect: matchDetect, votes }),
+    ).resolves.toBeUndefined();
+    expect(message.reply).toHaveBeenCalledTimes(1);
+    expect(context.logger.warn).toHaveBeenCalled();
+  });
+});
+
+describe('handleSenryuComponent (フィードバック投票、S5)', () => {
+  it('第三者でも投票でき、票数ラベルが更新される', async () => {
+    const votes = createMemoryVoteStore();
+    const interaction = createVoteInteraction();
+    await handleSenryuComponent(createContext(), interaction, { votes });
+    expect(votes.toggleVote).toHaveBeenCalledWith(
+      expect.objectContaining({
+        guildId: '111',
+        sourceMessageId: '1001',
+        voterId: '999',
+        vote: 'like',
+      }),
+    );
+    expect(interaction.update).toHaveBeenCalledTimes(1);
+    expect(updatedLabels(interaction)).toEqual(['削除', 'いいね（1）', '微妙']);
+    // 更新後の行でも削除ボタンの customId (元投稿者) が保持される
+    const options = interaction.update.mock.calls[0]?.[0] as {
+      components: Array<{ components: Array<{ custom_id: string }> }>;
+    };
+    expect(options.components[0]?.components[0]?.custom_id).toBe(
+      `${DELETE_BUTTON_CUSTOM_ID_PREFIX}333`,
+    );
+    expect(interaction.message.delete).not.toHaveBeenCalled();
+  });
+
+  it('別種別への変更と再押下での取り消しがラベルへ反映される', async () => {
+    const votes = createMemoryVoteStore();
+    const context = createContext();
+    const like = createVoteInteraction();
+    await handleSenryuComponent(context, like, { votes });
+    expect(updatedLabels(like)).toEqual(['削除', 'いいね（1）', '微妙']);
+
+    const change = createVoteInteraction({
+      customId: buildVoteButtonCustomId('meh', '1001', '333'),
+    });
+    await handleSenryuComponent(context, change, { votes });
+    expect(updatedLabels(change)).toEqual(['削除', 'いいね', '微妙（1）']);
+
+    const cancel = createVoteInteraction({
+      customId: buildVoteButtonCustomId('meh', '1001', '333'),
+    });
+    await handleSenryuComponent(context, cancel, { votes });
+    expect(updatedLabels(cancel)).toEqual(['削除', 'いいね', '微妙']);
+  });
+
+  it('Plugin が無効なときは投票せず無効である旨を返す', async () => {
+    const votes = createMemoryVoteStore();
+    const interaction = createVoteInteraction();
+    await handleSenryuComponent(createContext({}), interaction, { votes });
+    expect(votes.toggleVote).not.toHaveBeenCalled();
+    expect(interaction.update).not.toHaveBeenCalled();
+    expect(interaction.reply).toHaveBeenCalledWith(
+      expect.objectContaining({ content: expect.stringContaining('無効') }),
+    );
+  });
+
+  it('投票ストアが無い環境 (prisma 未提供) では保存失敗を伝える', async () => {
+    const context = createContext();
+    const interaction = createVoteInteraction();
+    await handleSenryuComponent(context, interaction);
+    expect(interaction.update).not.toHaveBeenCalled();
+    expect(interaction.reply).toHaveBeenCalledWith(
+      expect.objectContaining({ content: expect.stringContaining('投票の保存に失敗') }),
+    );
+    expect(context.logger.warn).toHaveBeenCalled();
+  });
+
+  it('Bot ユーザーの投票は無視する', async () => {
+    const votes = createMemoryVoteStore();
+    const interaction = createVoteInteraction({ user: { id: '999', bot: true } });
+    await handleSenryuComponent(createContext(), interaction, { votes });
+    expect(votes.toggleVote).not.toHaveBeenCalled();
+    expect(interaction.update).not.toHaveBeenCalled();
+    expect(interaction.reply).not.toHaveBeenCalled();
+  });
+
+  it('表示更新に失敗しても投票は記録され、受け付けた旨が返る', async () => {
+    const context = createContext();
+    const votes = createMemoryVoteStore();
+    const interaction = createVoteInteraction({
+      update: vi.fn(async () => {
+        throw new Error('unknown message');
+      }),
+    });
+    await expect(handleSenryuComponent(context, interaction, { votes })).resolves.toBeUndefined();
+    expect(votes.toggleVote).toHaveBeenCalledTimes(1);
+    expect(context.logger.warn).toHaveBeenCalled();
+    expect(interaction.reply).toHaveBeenCalledWith(
+      expect.objectContaining({ content: expect.stringContaining('投票を受け付けました') }),
     );
   });
 });

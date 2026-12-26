@@ -3,15 +3,32 @@ export { senryuDetectionPlugin as default } from './plugin.js';
 export {
   DELETE_BUTTON_CUSTOM_ID_PREFIX,
   MAX_PROCESSED_MESSAGE_IDS,
+  VOTE_BUTTON_CUSTOM_ID_PREFIX,
   buildDeleteButtonRow,
+  buildDetectionButtonRow,
   buildDetectionContent,
+  buildVoteButtonCustomId,
   canDeleteDetection,
+  formatVoteButtonLabel,
   handleSenryuComponent,
   handleSenryuMessage,
   parseDeleteButtonCustomId,
+  parseVoteButtonCustomId,
   resetSenryuDetectionState,
+  type ParsedSenryuVoteButton,
   type SenryuDetectionDependencies,
 } from './plugin.js';
+export { createSenryuVoteStore } from './votes.js';
+export type {
+  SenryuDetectionRecordInput,
+  SenryuDetectionVoteRecord,
+  SenryuFeedbackPrismaClient,
+  SenryuVoteCounts,
+  SenryuVoteKind,
+  SenryuVoteStore,
+  ToggleSenryuVoteInput,
+  ToggleSenryuVoteResult,
+} from './votes.js';
 export { senryuDetectionManifest } from './manifest.js';
 export {
   DEFAULT_SENRYU_DETECTION_CONFIG,

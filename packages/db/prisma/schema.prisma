@@ -2097,3 +2097,52 @@ model XEmbedReminder {
   @@index([guildId, userId, status])
   @@map("x_embed_reminders")
 }
+
+// ============================================================
+// Senryu Detection Plugin (S5 #1275: フィードバック投票)
+// ============================================================
+
+/**
+ * 川柳／俳句／短歌として検出された投稿の記録。検出返信への
+ * フィードバック投票 (senryu_detection_votes) の集計キーになり、
+ * 将来の検出精度の振り返り (誤検出の傾向把握) にも使う。
+ * 同一 (guild_id, source_message_id) は1件に保ち、Bot 再起動後の
+ * 再検出では reply_message_id だけを新しい返信へ寄せる。
+ */
+model SenryuDetection {
+  id              String   @id @default(uuid())
+  guildId         String   @map("guild_id")
+  channelId       String   @map("channel_id")
+  sourceMessageId String   @map("source_message_id")
+  replyMessageId  String?  @map("reply_message_id")
+  sourceAuthorId  String   @map("source_author_id")
+  sourceText      String   @map("source_text")
+  /// VerseDetection.kind ('five-seven-five' | 'tanka')
+  verseKind       String   @map("verse_kind") @db.VarChar(20)
+  seasonWords     String[] @default([]) @map("season_words")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([guildId, sourceMessageId])
+  @@index([guildId, createdAt])
+  @@map("senryu_detections")
+}
+
+/**
+ * 検出返信の「いいね／微妙」ボタンによる投票。1人1検出1票で、
+ * 別種別の押下は行の vote を更新 (変更)、同じ種別の再押下は
+ * 行の削除 (取り消し) としてアプリ側で処理する。
+ * vote は 'like' / 'meh'。
+ */
+model SenryuDetectionVote {
+  id              String   @id @default(uuid())
+  guildId         String   @map("guild_id")
+  sourceMessageId String   @map("source_message_id")
+  voterId         String   @map("voter_id")
+  vote            String   @db.VarChar(10)
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([guildId, sourceMessageId, voterId])
+  @@index([guildId, sourceMessageId])
+  @@map("senryu_detection_votes")
+}
