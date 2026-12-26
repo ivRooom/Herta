@@ -12,6 +12,7 @@ export {
   formatVoteButtonLabel,
   handleSenryuComponent,
   handleSenryuMessage,
+  handleSenryuMessageDelete,
   parseDeleteButtonCustomId,
   parseVoteButtonCustomId,
   resetSenryuDetectionState,
@@ -20,15 +21,27 @@ export {
 } from './plugin.js';
 export { createSenryuVoteStore } from './votes.js';
 export type {
+  CreateSenryuVoteStoreOptions,
   SenryuDetectionRecordInput,
   SenryuDetectionVoteRecord,
   SenryuFeedbackPrismaClient,
   SenryuVoteCounts,
+  SenryuVoteEventNotification,
   SenryuVoteKind,
   SenryuVoteStore,
   ToggleSenryuVoteInput,
   ToggleSenryuVoteResult,
 } from './votes.js';
+export { createSenryuEventRecorder } from './events.js';
+export type {
+  SenryuDeletionEventInput,
+  SenryuDeletionEventType,
+  SenryuDetectionEventType,
+  SenryuEventRecorder,
+  SenryuEventsPrismaClient,
+  SenryuVoteEventInput,
+  SenryuVoteEventType,
+} from './events.js';
 export { senryuDetectionManifest } from './manifest.js';
 export {
   DEFAULT_SENRYU_DETECTION_CONFIG,

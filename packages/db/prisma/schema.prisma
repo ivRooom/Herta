@@ -2146,3 +2146,113 @@ model SenryuDetectionVote {
   @@index([guildId, sourceMessageId])
   @@map("senryu_detection_votes")
 }
+
+/**
+ * 検出ライフサイクルの追記専用イベント台帳 (S7a #1284)。
+ * 削除 (ボタン経由／messageDelete 観測) と投票 (作成・変更・取り消し)
+ * を記録し、Admin での履歴閲覧と否定フィードバックの傾向分析に使う。
+ * 現在票の正は senryu_detection_votes のままで、本テーブルから現在票を
+ * 導出はしない (event sourcing は採らない)。追記は fail-soft で、
+ * 欠けた場合は votes 側の現在票が正として残る。
+ * eventType は 'reply_deleted_button' / 'reply_deleted_observed' /
+ * 'vote_created' / 'vote_changed' / 'vote_removed'。
+ * actorId は reply_deleted_observed (削除者を特定できない) では null。
+ * vote / previousVote は vote 系イベントのみ (previousVote は
+ * vote_changed の変更前種別)。
+ * senryu_detections とは FK を張らず (guildId, sourceMessageId) の
+ * 論理参照とする (プラグインの既存流儀)。
+ */
+model SenryuDetectionEvent {
+  id              String   @id @default(uuid())
+  guildId         String   @map("guild_id")
+  sourceMessageId String   @map("source_message_id")
+  eventType       String   @map("event_type") @db.VarChar(30)
+  actorId         String?  @map("actor_id")
+  vote            String?  @db.VarChar(10)
+  previousVote    String?  @map("previous_vote") @db.VarChar(10)
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([guildId, sourceMessageId, createdAt])
+  @@index([eventType, createdAt])
+  @@map("senryu_detection_events")
+}
+
+/**
+ * 否定フィードバックを受けた検出への分類レビュー (S7a #1284)。
+ * 分類タグの付与・更新は S7b の Admin 連携 API から行う (本モデルは
+ * テーブルと型の用意のみ)。tag は誤検出の型を表す値で、初期候補は
+ * 'reading-error' (読み違い) / 'boundary' (境界ずれ) /
+ * 'season-word' (季語の誤認) / 'kind-mismatch' (種別違い) /
+ * 'out-of-place' (内容的に場違い) / 'not-error' (誤検出ではない)。
+ * reviewer は Admin 利用者の識別子。
+ */
+model SenryuDetectionReview {
+  id              String   @id @default(uuid())
+  guildId         String   @map("guild_id")
+  sourceMessageId String   @map("source_message_id")
+  tag             String   @db.VarChar(30)
+  note            String?
+  reviewer        String
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([guildId, sourceMessageId])
+  @@index([tag, createdAt])
+  @@map("senryu_detection_reviews")
+}
+
+/**
+ * DB 管理化した季語リスト (S7a #1284)。全 Guild 共通のグローバル
+ * リストで、内蔵リスト (plugins/senryu-detection の SEASON_WORDS、
+ * 75語) を migration で初期投入する。追加・削除・季節変更・
+ * 有効/無効は S7b の Admin 連携 API から行い、変更は
+ * senryu_rule_changes に残す。Bot 側の読み替えは S7a2 で行い、
+ * それまでは内蔵リストが実効データの正。
+ * season は 'spring' / 'summer' / 'autumn' / 'winter' / 'new-year'。
+ */
+model SenryuSeasonWord {
+  word      String   @id
+  season    String   @db.VarChar(10)
+  enabled   Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  updatedBy String?  @map("updated_by")
+
+  @@map("senryu_season_words")
+}
+
+/**
+ * 除外語リスト (S7a #1284)。指定した語を形態素の基本形に含む文は
+ * 検出しない。設計書 §3.5 の構造的な除外条件はコードが正で Admin
+ * からは変更せず、Admin で管理するのは本リストのみ (追加・削除は
+ * S7b の Admin 連携 API から)。Bot 側の適用は S7a2 で行う。
+ */
+model SenryuExclusionWord {
+  word      String   @id
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  createdBy String?  @map("created_by")
+
+  @@map("senryu_exclusion_words")
+}
+
+/**
+ * 季語・除外語の変更履歴 (S7a #1284)。S7b の Admin 書き込みの都度、
+ * 対象 (target: 'season' / 'exclusion')・語・操作 (action: 'add' /
+ * 'remove' / 'season_change' / 'enable' / 'disable')・変更前後の値・
+ * 変更者 (Admin 利用者の識別子)・時刻を残す。問題があれば履歴を
+ * 辿って戻せるようにするための台帳で、本スライスではテーブルと
+ * 型の用意のみ (書き込みは S7b)。
+ */
+model SenryuRuleChange {
+  id            String   @id @default(uuid())
+  target        String   @db.VarChar(10)
+  word          String
+  action        String   @db.VarChar(15)
+  previousValue String?  @map("previous_value")
+  newValue      String?  @map("new_value")
+  changedBy     String   @map("changed_by")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([target, word, createdAt])
+  @@map("senryu_rule_changes")
+}

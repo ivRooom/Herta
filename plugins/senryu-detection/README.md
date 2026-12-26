@@ -1,6 +1,6 @@
 # @herta/plugin-senryu-detection
 
-川柳／俳句／短歌 検出プラグイン (Epic #1214、S1 = #1215、S2 = #1216、S3 = #1217、S5 = #1275)。
+川柳／俳句／短歌 検出プラグイン (Epic #1214、S1 = #1215、S2 = #1216、S3 = #1217、S5 = #1275、S7a = #1284)。
 
 Discord 非依存の純粋モジュールとして、メッセージ本文全体が五七五 (17 音) や
 五七五七七 (31 音) にぴったり一致するかだけを判定する。
@@ -38,6 +38,24 @@ Discord 非依存の純粋モジュールとして、メッセージ本文全体
     検出は返信成功後に fail-soft で記録し、投票は Bot 再起動を跨いで
     保持される。migration 未適用の環境では delegate が存在しないため
     投票だけが無効化され、検出・削除は従来どおり動く。
+    **migration の本番適用は列車の前提ステップで別途承認が必要。**
+- S7a: 検出ライフサイクルのイベント記録と、ルール系テーブルの基盤
+  (Issue #1284、設計の正は S7 = #1283)。
+  - 削除 (ボタン経由／messageDelete 観測) と投票 (作成・変更・取り消し)
+    を追記専用テーブル `senryu_detection_events` へ fail-soft で記録する
+    (`src/events.ts`)。現在票の正は `senryu_detection_votes` のままで、
+    events からは導出しない。削除イベントは同一検出につき最初の1件だけ
+    を有効とし、ボタン経由と観測で二重に残さない (冪等化)。
+  - messageDelete の観測対象は検出返信のみ。削除者は取れず actor は
+    null、Bot オフライン中の削除や一括削除は拾えない (取りこぼしは
+    「削除観測なし」として残る)。
+  - あわせて `senryu_detection_reviews` (分類タグ、書き込みは S7b)、
+    `senryu_season_words` (内蔵75語を初期投入)、`senryu_exclusion_words`、
+    `senryu_rule_changes` のテーブルを用意する
+    (migration `20261227030000_add_senryu_detection_events_and_rules`)。
+  - **季語・除外語の実効データは当面、内蔵リストが正**。DB からの
+    読み替えは S7a2、Admin 連携 API (読み取り投影と季語・除外語の
+    書き込み) は S7b、ivrm-web Admin 画面は S7c (ivrm-web #3456)。
     **migration の本番適用は列車の前提ステップで別途承認が必要。**
 
 ## 形態素解析の選定 (kuromoji)

@@ -32,6 +32,10 @@
     "./votes": {
       "default": "./dist/votes.js",
       "types": "./src/votes.ts"
+    },
+    "./events": {
+      "default": "./dist/events.js",
+      "types": "./src/events.ts"
     }
   },
   "main": "./dist/index.js",

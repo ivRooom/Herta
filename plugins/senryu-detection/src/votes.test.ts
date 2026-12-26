@@ -3,6 +3,7 @@ import {
   createSenryuVoteStore,
   type SenryuDetectionVoteRecord,
   type SenryuFeedbackPrismaClient,
+  type SenryuVoteEventNotification,
 } from './votes.js';
 
 /**
@@ -204,5 +205,60 @@ describe('recordDetection', () => {
     await store?.recordDetection({ ...input, replyMessageId: '5002' });
     expect(detections.size).toBe(1);
     expect([...detections.values()][0]?.replyMessageId).toBe('5002');
+  });
+});
+
+describe('onVoteEvent (S7a のイベント通知)', () => {
+  it('作成・変更・取り消しがライフサイクルとして通知される', async () => {
+    const { client } = createFakePrisma();
+    const notifications: SenryuVoteEventNotification[] = [];
+    const store = createSenryuVoteStore(client, {
+      onVoteEvent: async (event) => {
+        notifications.push(event);
+      },
+    });
+
+    await store?.toggleVote({ ...baseToggle, vote: 'like' });
+    await store?.toggleVote({ ...baseToggle, vote: 'meh' });
+    await store?.toggleVote({ ...baseToggle, vote: 'meh' });
+
+    expect(notifications).toEqual([
+      {
+        type: 'vote_created',
+        guildId: '111',
+        sourceMessageId: '1001',
+        voterId: '999',
+        vote: 'like',
+        previousVote: null,
+      },
+      {
+        type: 'vote_changed',
+        guildId: '111',
+        sourceMessageId: '1001',
+        voterId: '999',
+        vote: 'meh',
+        previousVote: 'like',
+      },
+      {
+        type: 'vote_removed',
+        guildId: '111',
+        sourceMessageId: '1001',
+        voterId: '999',
+        vote: 'meh',
+        previousVote: null,
+      },
+    ]);
+  });
+
+  it('通知先が例外を投げても投票は成立する (fail-soft)', async () => {
+    const { client, votes } = createFakePrisma();
+    const store = createSenryuVoteStore(client, {
+      onVoteEvent: async () => {
+        throw new Error('events table missing');
+      },
+    });
+    const result = await store?.toggleVote({ ...baseToggle, vote: 'like' });
+    expect(result).toEqual({ counts: { like: 1, meh: 0 }, userVote: 'like' });
+    expect(votes.size).toBe(1);
   });
 });
