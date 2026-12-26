@@ -382,6 +382,8 @@ async function executeOnboardingWelcomeTestSend(
         avatarUrl: null,
         backgroundPreset: config.welcomeCardBackgroundPreset,
         backgroundUrl: config.welcomeCardBackgroundUrl,
+        tagline: config.welcomeCardTagline,
+        joinedDate: new Date(),
       });
       files = [{ attachment: card, name: 'welcome-card.png' }];
     } catch {

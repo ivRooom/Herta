@@ -11,6 +11,8 @@ export type WelcomeCardBackgroundPreset = (typeof WELCOME_CARD_BACKGROUND_PRESET
 
 export const MAX_WELCOME_MESSAGE_LENGTH = 1500;
 export const MAX_WELCOME_BACKGROUND_URL_LENGTH = 2048;
+export const MAX_WELCOME_CARD_TAGLINE_LENGTH = 60;
+export const DEFAULT_WELCOME_CARD_TAGLINE = 'ゲーム好きがゆるく集まるコミュニティへようこそ！';
 export const DEFAULT_WELCOME_MESSAGE =
   '👋 {user}、{server}へようこそ！現在のメンバー数は{memberCount}人です。';
 
@@ -22,6 +24,7 @@ export interface OnboardingWelcomeConfig {
   welcomeChannelId: string | null;
   welcomeMessage: string;
   welcomeCardEnabled: boolean;
+  welcomeCardTagline: string;
   welcomeCardBackgroundPreset: WelcomeCardBackgroundPreset;
   welcomeCardBackgroundUrl: string | null;
 }
@@ -41,9 +44,22 @@ export function normalizeOnboardingWelcomeConfig(value: unknown): OnboardingWelc
     welcomeChannelId: isDiscordId(source.welcomeChannelId) ? source.welcomeChannelId : null,
     welcomeMessage: normalizedMessage(source.welcomeMessage),
     welcomeCardEnabled: source.welcomeCardEnabled === true,
+    welcomeCardTagline: normalizedTagline(source.welcomeCardTagline),
     welcomeCardBackgroundPreset: normalizedBackgroundPreset(source.welcomeCardBackgroundPreset),
     welcomeCardBackgroundUrl: normalizedBackgroundUrl(source.welcomeCardBackgroundUrl),
   };
+}
+
+/**
+ * タグラインの正規化 (bot 側 normalizedTagline と同規則)。未設定・
+ * 非文字列は既定文案、文字列は trim して上限で切り詰める。空文字は
+ * 「カードのタグライン行を出さない」指定として保持する。上限は
+ * Unicode code points で数える (絵文字等のサロゲートペアを途中で
+ * 切断しないため)。
+ */
+function normalizedTagline(value: unknown): string {
+  if (typeof value !== 'string') return DEFAULT_WELCOME_CARD_TAGLINE;
+  return Array.from(value.trim()).slice(0, MAX_WELCOME_CARD_TAGLINE_LENGTH).join('');
 }
 
 function normalizedMessage(value: unknown): string {

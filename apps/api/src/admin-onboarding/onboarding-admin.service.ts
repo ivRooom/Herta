@@ -6,6 +6,7 @@ import {
   isDiscordId,
   isRecord,
   isValidWelcomeBackgroundUrl,
+  MAX_WELCOME_CARD_TAGLINE_LENGTH,
   MAX_WELCOME_MESSAGE_LENGTH,
   normalizeOnboardingWelcomeConfig,
   WELCOME_CARD_BACKGROUND_PRESETS,
@@ -52,7 +53,7 @@ const ONBOARDING_PLUGIN_ID = 'onboarding';
 const ONBOARDING_CATALOG_ROW = {
   name: 'Onboarding',
   description: '参加・退出メッセージ、ウェルカムカードと新規メンバーへのAuto Roleを提供します',
-  version: '1.1.0',
+  version: '1.2.0',
   author: 'Herta',
   category: 'utility',
 } as const;
@@ -63,6 +64,7 @@ export interface UpdateWelcomeConfigInput {
   welcomeChannelId?: unknown;
   welcomeMessage?: unknown;
   welcomeCardEnabled?: unknown;
+  welcomeCardTagline?: unknown;
   welcomeCardBackgroundPreset?: unknown;
   welcomeCardBackgroundUrl?: unknown;
 }
@@ -359,6 +361,20 @@ function validateConfigUpdates(input: UpdateWelcomeConfigInput): Partial<Onboard
       throw validationError('welcomeCardEnabled は真偽値で指定してください');
     }
     updates.welcomeCardEnabled = input.welcomeCardEnabled;
+  }
+  if (input.welcomeCardTagline !== undefined) {
+    if (typeof input.welcomeCardTagline !== 'string') {
+      throw validationError('welcomeCardTagline は文字列で指定してください');
+    }
+    const trimmed = input.welcomeCardTagline.trim();
+    // 上限は Unicode code points で数える (bot 側 normalize と同規則)
+    if (Array.from(trimmed).length > MAX_WELCOME_CARD_TAGLINE_LENGTH) {
+      throw validationError(
+        `welcomeCardTagline は${MAX_WELCOME_CARD_TAGLINE_LENGTH}文字以内で指定してください`,
+      );
+    }
+    // 空文字は「タグライン行を出さない」指定として有効
+    updates.welcomeCardTagline = trimmed;
   }
   if (input.welcomeCardBackgroundPreset !== undefined) {
     if (

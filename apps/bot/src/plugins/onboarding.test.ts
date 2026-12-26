@@ -48,6 +48,34 @@ describe('Onboarding v1', () => {
     expect(config.welcomeCardBackgroundUrl).toBe('https://example.com/bg.png');
   });
 
+  it('タグラインを正規化する (#1277)', () => {
+    // 未設定・非文字列は既定文案
+    expect(normalizeOnboardingConfig({}).welcomeCardTagline).toBe(
+      'ゲーム好きがゆるく集まるコミュニティへようこそ！',
+    );
+    expect(normalizeOnboardingConfig({ welcomeCardTagline: 42 }).welcomeCardTagline).toBe(
+      'ゲーム好きがゆるく集まるコミュニティへようこそ！',
+    );
+    // 文字列は trim する。空文字は「行を出さない」指定として保持する
+    expect(
+      normalizeOnboardingConfig({ welcomeCardTagline: '  ようこそ！  ' }).welcomeCardTagline,
+    ).toBe('ようこそ！');
+    expect(normalizeOnboardingConfig({ welcomeCardTagline: '' }).welcomeCardTagline).toBe('');
+    expect(normalizeOnboardingConfig({ welcomeCardTagline: '   ' }).welcomeCardTagline).toBe('');
+    // 上限60文字で切り詰める
+    expect(
+      normalizeOnboardingConfig({ welcomeCardTagline: 'あ'.repeat(80) }).welcomeCardTagline,
+    ).toBe('あ'.repeat(60));
+    // 上限は Unicode code points で数える: 絵文字 (サロゲートペア) を
+    // 途中で切断せず、60 code points ちょうどに切り詰める
+    expect(
+      normalizeOnboardingConfig({ welcomeCardTagline: '🎮'.repeat(80) }).welcomeCardTagline,
+    ).toBe('🎮'.repeat(60));
+    expect(
+      normalizeOnboardingConfig({ welcomeCardTagline: '🎮'.repeat(60) }).welcomeCardTagline,
+    ).toBe('🎮'.repeat(60));
+  });
+
   it('不正な背景プリセットとURLを安全な値へ戻す', () => {
     const config = normalizeOnboardingConfig({
       welcomeCardBackgroundPreset: 'rainbow',
@@ -69,6 +97,7 @@ describe('Onboarding v1', () => {
       { description?: string }
     >;
     expect(properties.welcomeCardEnabled).toBeDefined();
+    expect(properties.welcomeCardTagline).toBeDefined();
     expect(properties.welcomeCardBackgroundPreset).toBeDefined();
     expect(properties.welcomeCardBackgroundUrl).toBeDefined();
     expect(properties.welcomeMessage?.description).toContain('{username}');

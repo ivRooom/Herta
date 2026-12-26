@@ -3,7 +3,7 @@ import type { PluginManifest } from '@herta/shared';
 export const onboardingManifest: PluginManifest = {
   id: 'onboarding',
   name: 'Onboarding',
-  version: '1.1.0',
+  version: '1.2.0',
   description: '参加・退出メッセージ、ウェルカムカードと新規メンバーへのAuto Roleを提供します',
   author: { name: 'Herta' },
   category: 'utility',
@@ -91,6 +91,14 @@ export const onboardingManifest: PluginManifest = {
           '「<名前>がサーバーに参加しました／N人目のメンバー」のカード画像（1200×630）を参加メッセージへ添付します。生成に失敗した場合はテキストのみで投稿します。',
         default: false,
       },
+      welcomeCardTagline: {
+        type: 'string',
+        title: 'ウェルカムカードのタグライン',
+        description:
+          'カードのタイトルの下に表示するサーバーの一言紹介です（60文字まで）。空にするとタグライン行は表示されません。',
+        maxLength: 60,
+        default: 'ゲーム好きがゆるく集まるコミュニティへようこそ！',
+      },
       welcomeCardBackgroundPreset: {
         type: 'string',
         title: 'ウェルカムカードの背景プリセット',
@@ -120,6 +128,7 @@ export const onboardingManifest: PluginManifest = {
       'autoRoleIds',
       'mentionNewMember',
       'welcomeCardEnabled',
+      'welcomeCardTagline',
       'welcomeCardBackgroundPreset',
       'welcomeCardBackgroundUrl',
     ],
