@@ -113,6 +113,7 @@ export {
   buildVideoPlaybackContent,
   buildVideoPlaybackUrl,
   buildXEmbedButtonRow,
+  buildXEmbedSecondaryButtonRow,
   canDeleteExpansion,
   describeMediaTypes,
   formatCount,

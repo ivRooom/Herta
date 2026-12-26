@@ -3,7 +3,7 @@ import type { PluginManifest } from '@herta/shared';
 export const xEmbedManifest: PluginManifest = {
   id: 'x-embed',
   name: 'X Embed',
-  version: '1.8.0',
+  version: '1.9.0',
   description:
     'X (Twitter) のステータスリンクと YouTube / Spotify / TikTok / GitHub / Steam / ニコニコ動画 / Booth / Pixiv のリンクを投稿内容のEmbedへ自動展開します',
   author: { name: 'Herta' },
@@ -74,16 +74,16 @@ export const xEmbedManifest: PluginManifest = {
       },
       linkVideoWithFixupx: {
         type: 'boolean',
-        title: '動画/GIFにfixupxリンクを併記',
+        title: '動画/GIFに再生用リンクを併記',
         description:
-          '動画やGIFを含むツイートの展開に fixupx リンクを併記し、Discord上でインライン再生できるようにします',
+          '動画やGIFを含むツイートの展開に o.fixupx リンクを併記し、Discord上でインライン再生できるようにします',
         default: true,
       },
       showQuotedTweet: {
         type: 'boolean',
         title: '引用ツイートを表示',
         description:
-          '引用ツイートがある場合に「引用元ポストを見る」ボタンを表示します。引用元はボタンを押した人にだけ表示されます (全員への自動表示はしません)。無効にするとボタンも表示されません',
+          '引用ツイートがある場合に「引用元を見る」ボタンを表示します。引用元はボタンを押した人にだけ表示されます (全員への自動表示はしません)。無効にするとボタンも表示されません',
         default: true,
       },
       enableReminders: {

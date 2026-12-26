@@ -9,6 +9,7 @@ import {
   buildTweetEmbeds,
   buildVideoPlaybackContent,
   buildXEmbedButtonRow,
+  buildXEmbedSecondaryButtonRow,
   canDeleteExpansion,
   describeMediaTypes,
   formatCount,
@@ -152,7 +153,7 @@ describe('describeMediaTypes', () => {
 });
 
 describe('動画リンク併記', () => {
-  it('動画/GIFがある場合だけ fixupx リンクを返す', () => {
+  it('動画/GIFがある場合だけ o.fixupx リンクを返す (#1279)', () => {
     expect(buildVideoPlaybackContent(baseTweet)).toBeNull();
     expect(buildVideoPlaybackContent({ ...baseTweet, media: [photoMedia(0)] })).toBeNull();
     const video: TweetMedia = {
@@ -163,7 +164,18 @@ describe('動画リンク併記', () => {
       renditions: [],
     };
     expect(buildVideoPlaybackContent({ ...baseTweet, media: [video] })).toBe(
-      '🎬 https://fixupx.com/jack/status/20',
+      '🎬 https://o.fixupx.com/jack/status/20',
+    );
+    // GIF (animated_gif は正規化で type='gif') も MP4 配信の動画メディアとして対象に含める
+    const gif: TweetMedia = {
+      type: 'gif',
+      imageUrl: 'https://pbs.twimg.com/media/thumb.jpg',
+      fileUrl: 'https://video.twimg.com/tweet_video/example.mp4',
+      fileSizeBytes: null,
+      renditions: [],
+    };
+    expect(buildVideoPlaybackContent({ ...baseTweet, media: [gif] })).toBe(
+      '🎬 https://o.fixupx.com/jack/status/20',
     );
   });
 });
@@ -193,53 +205,49 @@ describe('ボタン行 (S2)', () => {
     ]);
     expect(withMedia.components[1]).toMatchObject({ label: '翻訳', style: 1 });
     expect(withMedia.components[2]).toMatchObject({
-      label: 'メディアを添付ファイルとして表示',
+      label: 'メディア添付',
       style: 2,
     });
   });
 
-  it('引用がある場合は「引用元ポストを見る」ボタンが翻訳の後・メディア添付の前に付く', () => {
+  it('引用ボタンは1行目ではなく2行目 (buildXEmbedSecondaryButtonRow) に付く (#1280)', () => {
     const quote = { screenName: 'someone', tweetId: '30' };
-    const withoutMedia = buildXEmbedButtonRow({
-      originalAuthorId: '333',
-      screenName: 'jack',
-      tweetId: '20',
-      hasMedia: false,
-      quote,
-    });
-    expect(withoutMedia.components.map((component) => component.custom_id)).toEqual([
-      'x-embed:delete:333',
-      'x-embed:translate:333:jack:20',
-      'x-embed:quote:333:someone:30',
-    ]);
-    expect(withoutMedia.components[2]).toMatchObject({ label: '引用元ポストを見る', style: 2 });
-
-    const withMedia = buildXEmbedButtonRow({
+    const mainRow = buildXEmbedButtonRow({
       originalAuthorId: '333',
       screenName: 'jack',
       tweetId: '20',
       hasMedia: true,
       quote,
     });
-    expect(withMedia.components.map((component) => component.custom_id)).toEqual([
+    // 1行目は常時表示系だけ (引用があっても並びは変わらない)
+    expect(mainRow.components.map((component) => component.custom_id)).toEqual([
       'x-embed:delete:333',
       'x-embed:translate:333:jack:20',
-      'x-embed:quote:333:someone:30',
       'x-embed:media:333:jack:20',
     ]);
 
-    // quote が null / 未指定ならボタンは付かない
-    const withoutQuote = buildXEmbedButtonRow({
+    const secondary = buildXEmbedSecondaryButtonRow({
       originalAuthorId: '333',
       screenName: 'jack',
       tweetId: '20',
       hasMedia: false,
-      quote: null,
+      quote,
     });
-    expect(withoutQuote.components.map((component) => component.custom_id)).toEqual([
-      'x-embed:delete:333',
-      'x-embed:translate:333:jack:20',
+    expect(secondary?.components.map((component) => component.custom_id)).toEqual([
+      'x-embed:quote:333:someone:30',
     ]);
+    expect(secondary?.components[0]).toMatchObject({ label: '引用元を見る', style: 2 });
+
+    // quote が null / 未指定で通知も無効なら2行目自体が無い
+    expect(
+      buildXEmbedSecondaryButtonRow({
+        originalAuthorId: '333',
+        screenName: 'jack',
+        tweetId: '20',
+        hasMedia: false,
+        quote: null,
+      }),
+    ).toBeNull();
   });
 
   it('customId を解析できる (不正形式は null)', () => {
@@ -276,8 +284,8 @@ describe('ボタン行 (S2)', () => {
 });
 
 describe('後で通知ボタン (S7)', () => {
-  it('有効な場合だけ末尾に後で通知ボタンが付く', () => {
-    const enabled = buildXEmbedButtonRow({
+  it('有効な場合だけ2行目の末尾に後で通知ボタンが付く (#1280)', () => {
+    const enabled = buildXEmbedSecondaryButtonRow({
       originalAuthorId: '333',
       screenName: 'jack',
       tweetId: '20',
@@ -285,14 +293,27 @@ describe('後で通知ボタン (S7)', () => {
       sourceMessageId: '900',
       enableReminders: true,
     });
-    expect(enabled.components.map((component) => component.custom_id)).toEqual([
-      'x-embed:delete:333',
-      'x-embed:translate:333:jack:20',
+    expect(enabled?.components.map((component) => component.custom_id)).toEqual([
       'x-embed:remind:333:jack:20:900',
     ]);
-    expect(enabled.components[2]).toMatchObject({ label: '後で通知', style: 2 });
+    expect(enabled?.components[0]).toMatchObject({ label: '後で通知', style: 2 });
 
-    const disabled = buildXEmbedButtonRow({
+    // 引用がある場合は引用元を見るの後ろに付く
+    const withQuote = buildXEmbedSecondaryButtonRow({
+      originalAuthorId: '333',
+      screenName: 'jack',
+      tweetId: '20',
+      hasMedia: false,
+      quote: { screenName: 'someone', tweetId: '30' },
+      sourceMessageId: '900',
+      enableReminders: true,
+    });
+    expect(withQuote?.components.map((component) => component.custom_id)).toEqual([
+      'x-embed:quote:333:someone:30',
+      'x-embed:remind:333:jack:20:900',
+    ]);
+
+    const disabled = buildXEmbedSecondaryButtonRow({
       originalAuthorId: '333',
       screenName: 'jack',
       tweetId: '20',
@@ -300,10 +321,7 @@ describe('後で通知ボタン (S7)', () => {
       sourceMessageId: '900',
       enableReminders: false,
     });
-    expect(disabled.components.map((component) => component.custom_id)).toEqual([
-      'x-embed:delete:333',
-      'x-embed:translate:333:jack:20',
-    ]);
+    expect(disabled).toBeNull();
   });
 
   it('後で通知ボタンの customId を解析できる', () => {
@@ -341,11 +359,42 @@ describe('後で通知ボタン (S7)', () => {
   });
 });
 
-describe('あとで見るに保存ボタン (S3)', () => {
-  it('保存ボタンだけの行を組み立てる', () => {
+describe('あとで見る保存ボタン (S3)', () => {
+  it('保存ボタンだけの行を組み立てる (oEmbed / API 展開用)', () => {
     const row = buildSaveButtonRow({ originalAuthorId: '333', sourceMessageId: '900' });
     expect(row.components).toEqual([
-      { type: 2, style: 2, label: 'あとで見るに保存', custom_id: 'x-embed:save:333:900' },
+      { type: 2, style: 2, label: 'あとで見る', custom_id: 'x-embed:save:333:900' },
+    ]);
+  });
+
+  it('X 展開では保存ボタンが1行目の末尾に付く (#1280)', () => {
+    const row = buildXEmbedButtonRow({
+      originalAuthorId: '333',
+      screenName: 'jack',
+      tweetId: '20',
+      hasMedia: true,
+      sourceMessageId: '900',
+      showSaveButton: true,
+    });
+    expect(row.components.map((component) => component.custom_id)).toEqual([
+      'x-embed:delete:333',
+      'x-embed:translate:333:jack:20',
+      'x-embed:media:333:jack:20',
+      'x-embed:save:333:900',
+    ]);
+    expect(row.components[3]).toMatchObject({ label: 'あとで見る', style: 2 });
+
+    const disabled = buildXEmbedButtonRow({
+      originalAuthorId: '333',
+      screenName: 'jack',
+      tweetId: '20',
+      hasMedia: false,
+      sourceMessageId: '900',
+      showSaveButton: false,
+    });
+    expect(disabled.components.map((component) => component.custom_id)).toEqual([
+      'x-embed:delete:333',
+      'x-embed:translate:333:jack:20',
     ]);
   });
 

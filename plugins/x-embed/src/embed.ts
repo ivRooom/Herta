@@ -56,7 +56,7 @@ export interface DiscordActionRowPayload {
  * ツイートを Embed 配列へ変換する。
  * 複数画像は「同一URLの複数Embed」で Discord のギャラリー表示にする定石に従い、
  * 最大4枚まで Embed を分ける (動画はサムネイル画像として表示する)。
- * 引用ツイートはインライン表示せず、「引用元ポストを見る」ボタンから
+ * 引用ツイートはインライン表示せず、「引用元を見る」ボタンから
  * 押した人だけに表示する (S6)。
  */
 export function buildTweetEmbeds(tweet: TweetData): DiscordEmbedPayload[] {
@@ -167,11 +167,18 @@ export function describeMediaTypes(media: TweetMedia[]): string {
     .join(', ');
 }
 
-/** 動画/GIF がある場合にインライン再生用 fixupx リンクを返す。無ければ null。 */
+/**
+ * 動画/GIF がある場合にインライン再生用リンクを返す。無ければ null。
+ * ホストは o.fixupx.com (FxTwitter の旧カード形式) を使う (#1279)。
+ * fixupx.com の新カード形式は og:video / twitter:player:stream を含まず
+ * Discord で動画プレイヤーが出ないため、両タグを返す旧形式にする。
+ * GIF は Fx/Vx とも MP4 として配信される動画メディア (正規化で type='gif')
+ * であり、従来どおり再生導線の対象に含める。
+ */
 export function buildVideoPlaybackUrl(tweet: TweetData): string | null {
   const hasPlayable = tweet.media.some((media) => media.type === 'video' || media.type === 'gif');
   if (!hasPlayable) return null;
-  return `https://fixupx.com/${tweet.authorScreenName}/status/${tweet.id}`;
+  return `https://o.fixupx.com/${tweet.authorScreenName}/status/${tweet.id}`;
 }
 
 /** 展開メッセージ本文に併記する動画再生リンク行。対象が無ければ null。 */
@@ -227,12 +234,18 @@ export interface XEmbedButtonParams {
   sourceMessageId?: string;
   /** 「後で通知」ボタンを表示するか (プラグイン設定 enableReminders) */
   enableReminders?: boolean;
+  /**
+   * 「あとで見る」保存ボタンを1行目に含めるか (Bot API の env が揃っている場合だけ true)。
+   * 保存ボタンの customId には sourceMessageId を使う。
+   */
+  showSaveButton?: boolean;
 }
 
 /**
- * 展開メッセージのボタン行。
- * 並びは [削除 (Danger), 翻訳 (Primary), 引用元ポストを見る (Secondary, 引用がある時だけ),
- * メディア添付 (Secondary, メディアがある時だけ), 後で通知 (Secondary, 有効な時だけ)]。
+ * 展開メッセージのボタン行 (1行目)。
+ * 並びは [削除 (Danger), 翻訳 (Primary), メディア添付 (Secondary, メディアがある時だけ),
+ * あとで見る (Secondary, 保存が有効な時だけ)] で、常時表示のボタンをここに固定する (#1280)。
+ * 条件付きボタン (引用元を見る / 後で通知) は2行目 (buildXEmbedSecondaryButtonRow) に分ける。
  * 削除を先頭に置くのは S1 からの並びを維持するため。
  */
 export function buildXEmbedButtonRow(params: XEmbedButtonParams): DiscordActionRowPayload {
@@ -250,20 +263,43 @@ export function buildXEmbedButtonRow(params: XEmbedButtonParams): DiscordActionR
       custom_id: buildTranslateButtonCustomId(params),
     },
   ];
-  if (params.quote) {
-    components.push({
-      type: 2,
-      style: 2,
-      label: '引用元ポストを見る',
-      custom_id: buildQuoteButtonCustomId(params, params.quote),
-    });
-  }
   if (params.hasMedia) {
     components.push({
       type: 2,
       style: 2,
-      label: 'メディアを添付ファイルとして表示',
+      label: 'メディア添付',
       custom_id: buildMediaButtonCustomId(params),
+    });
+  }
+  if (params.showSaveButton && params.sourceMessageId) {
+    components.push({
+      type: 2,
+      style: 2,
+      label: 'あとで見る',
+      custom_id: buildSaveButtonCustomId({
+        originalAuthorId: params.originalAuthorId,
+        sourceMessageId: params.sourceMessageId,
+      }),
+    });
+  }
+  return { type: 1, components };
+}
+
+/**
+ * 展開メッセージのボタン行 (2行目、#1280)。
+ * 並びは [引用元を見る (Secondary, 引用がある時だけ), 後で通知 (Secondary, 有効な時だけ)]。
+ * 条件付きボタンだけを集め、どちらも無ければ行自体を出さない (null)。
+ */
+export function buildXEmbedSecondaryButtonRow(
+  params: XEmbedButtonParams,
+): DiscordActionRowPayload | null {
+  const components: DiscordActionRowPayload['components'] = [];
+  if (params.quote) {
+    components.push({
+      type: 2,
+      style: 2,
+      label: '引用元を見る',
+      custom_id: buildQuoteButtonCustomId(params, params.quote),
     });
   }
   if (params.enableReminders && params.sourceMessageId) {
@@ -274,7 +310,7 @@ export function buildXEmbedButtonRow(params: XEmbedButtonParams): DiscordActionR
       custom_id: buildRemindButtonCustomId({ ...params, sourceMessageId: params.sourceMessageId }),
     });
   }
-  return { type: 1, components };
+  return components.length > 0 ? { type: 1, components } : null;
 }
 
 export function buildTranslateButtonCustomId(
@@ -311,8 +347,9 @@ export function buildSaveButtonCustomId(
 }
 
 /**
- * 「あとで見るに保存」ボタンの行 (S3)。X 展開のボタン行は最大5ボタンで
- * 杯杯のため、保存ボタンは全展開共通で2行目に単独で置く。
+ * 「あとで見る」保存ボタンだけの行 (S3)。X 展開では保存ボタンを1行目に
+ * 統合するため (buildXEmbedButtonRow の showSaveButton)、この行は
+ * oEmbed / API 展開 (削除ボタンのみの行と組み合わせる) 専用になった。
  * 保存先は押した本人のポータルライブラリで、権限チェックはない
  * (誰が押しても「押した本人」の保存になる)。保存対象の URL とタイトルは
  * customId に載せず、押下時に展開メッセージ自身の Embed から読む
@@ -327,7 +364,7 @@ export function buildSaveButtonRow(
       {
         type: 2,
         style: 2,
-        label: 'あとで見るに保存',
+        label: 'あとで見る',
         custom_id: buildSaveButtonCustomId(params),
       },
     ],

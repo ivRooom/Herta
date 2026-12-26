@@ -404,7 +404,7 @@ describe('isLikelyVideoFileUrl', () => {
     expect(tweet?.media[0]?.type).toBe('gif');
     expect(tweet?.media[0]?.fileUrl).toBe('https://video.twimg.com/tweet_video/example.mp4');
     expect(tweet && buildVideoPlaybackUrl(tweet)).toBe(
-      'https://fixupx.com/BarackObama/status/266031293945503744',
+      'https://o.fixupx.com/BarackObama/status/266031293945503744',
     );
   });
 });
