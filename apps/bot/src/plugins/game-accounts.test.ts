@@ -10,8 +10,10 @@ import {
   buildScoreViewReply,
   gameAccountsPlugin,
   handleGameAccountsRankingSelect,
+  handleGameAccountsScoreBuildSelect,
   handleGameAccountsScoreButton,
   handleGameAccountsScoreFormulaSelect,
+  handleGameAccountsScoreViewButton,
   handleGameAccountsUnlinkButton,
 } from './game-accounts.js';
 import type { GameAccountsRequestInput, IvrmGameAccountsResult } from './game-accounts-ivrm.js';
@@ -1494,5 +1496,157 @@ describe('game accounts ranking dropdowns', () => {
     const longOption = options.find((option) => option.value === '10000046');
     expect(longOption?.label.length).toBe(100);
     expect(longOption?.label.endsWith('…')).toBe(true);
+  });
+});
+
+describe('score build-score controls (#3385 S6)', () => {
+  const catalogue = [
+    { id: 'genshin_atk_pct', labelJa: '攻撃%簡易', version: 1, family: 'jabrek' },
+    { id: 'genshin_def_pct', labelJa: '防御%簡易', version: 1, family: 'jabrek' },
+  ];
+  const s6Result: ScoreResult = {
+    ...scoreResult,
+    buildScoreFormulas: catalogue,
+    characters: scoreResult.characters.map((character, index) =>
+      index === 0
+        ? {
+            ...character,
+            buildScore: {
+              kind: 'score',
+              selection: {
+                state: 'auto',
+                formulaId: 'genshin_def_pct',
+                version: 1,
+                reason: 'role_profile',
+                provisional: false,
+              },
+              settingsVersion: 2,
+              formula: {
+                id: 'genshin_def_pct',
+                version: 1,
+                labelJa: '防御%簡易',
+                family: 'jabrek',
+                sourceUrl: 'https://example.com/guide',
+                descriptionJa: '防御%で評価する',
+              },
+              availableFormulaIds: ['genshin_atk_pct', 'genshin_def_pct'],
+              total: 47.6,
+              perPiece: [{ score: 7.3, contributions: [] }],
+              scoredPieceCount: 1,
+              historySupported: false,
+            },
+          }
+        : character,
+    ),
+  };
+
+  function makeS6Api() {
+    return vi.fn(
+      async (
+        _guildId: string,
+        _userId: string,
+        input: GameAccountsRequestInput,
+      ): Promise<IvrmGameAccountsResult> => {
+        if (input.action === 'score') return s6Result;
+        if (input.action === 'card') {
+          return {
+            status: 'ok',
+            action: 'card',
+            gameCode: 'genshin',
+            uid: '812468719',
+            fetchedAt: '2026-11-15T14:43:29.060Z',
+            cards: [
+              {
+                characterId: input.characterId ?? '',
+                name: null,
+                score: null,
+                png: tinyPng,
+              },
+            ],
+          };
+        }
+        throw new Error(`unexpected action: ${input.action}`);
+      },
+    ) as unknown as ScoreApi;
+  }
+
+  it('adds the build select and view controls, and sends build keys to the card action', async () => {
+    const api = makeS6Api();
+    const view = await buildScoreViewReply(guild, user, s6Result, undefined, 'cv', api, {
+      buildFormula: 'auto',
+      view: 'card',
+      mode: 'normal',
+      buildIndex: 0,
+      headline: 'build',
+    });
+    expect(api).toHaveBeenCalledWith(guild, user, {
+      action: 'card',
+      gameCode: 'genshin',
+      characterId: '10000098',
+      formula: 'cv',
+      buildFormula: 'auto',
+      buildScoreMode: 'normal',
+    });
+    const ids = componentsJson(view.components).flatMap((row) =>
+      ((row.components as Array<Record<string, unknown>>) ?? []).map((c) => c.custom_id),
+    );
+    expect(
+      ids.some((id) => typeof id === 'string' && id.startsWith('game-accounts:score-build:')),
+    ).toBe(true);
+    expect(
+      ids.some((id) => typeof id === 'string' && id.startsWith('game-accounts:score-view:')),
+    ).toBe(true);
+    expect(JSON.stringify(view.embeds)).toContain('ビルドスコア 47.6');
+  });
+
+  it('keeps the exact legacy shape for the default state even with a catalogue', async () => {
+    const api = makeS6Api();
+    const view = await buildScoreViewReply(guild, user, s6Result, undefined, 'cv', api);
+    expect(api).toHaveBeenCalledWith(guild, user, {
+      action: 'card',
+      gameCode: 'genshin',
+      characterId: '10000098',
+      formula: 'cv',
+    });
+    const buttons = componentsJson(view.components).flatMap(rowButtons);
+    expect(buttons.map((button) => button.custom_id)).toEqual([
+      `game-accounts:score:${user}:genshin:10000098:cv`,
+      `game-accounts:score:${user}:genshin:10000046:cv`,
+    ]);
+  });
+
+  it('re-reads with the selected build formula when the build dropdown changes', async () => {
+    const timeline: string[] = [];
+    const api = makeS6Api();
+    const fake = makeScoreSelectInteraction('10000098', 'cv', ['genshin_def_pct'], user, timeline);
+    fake.interaction.customId = `game-accounts:score-build:${user}:genshin:10000098:cv`;
+
+    await handleGameAccountsScoreBuildSelect(makeContext(), fake.interaction, api);
+
+    expect(api).toHaveBeenCalledWith(guild, user, {
+      action: 'score',
+      gameCode: 'genshin',
+      buildFormula: 'genshin_def_pct',
+    });
+    expect(timeline).toEqual(['deferUpdate', 'editReply']);
+  });
+
+  it('switches to the detail view from the view button', async () => {
+    const timeline: string[] = [];
+    const api = makeS6Api();
+    const { calls, interaction } = makeScoreInteraction('10000098', user, timeline);
+    interaction.customId = `game-accounts:score-view:view:${user}:genshin:10000098:cv`;
+    const withFollowUp = {
+      ...interaction,
+      async followUp(options: { content: string; flags: number }) {
+        timeline.push('followUp');
+        calls.push({ method: 'followUp', options });
+      },
+    };
+
+    await handleGameAccountsScoreViewButton(makeContext(), withFollowUp as never, api);
+
+    const edit = calls.filter((call) => call.method === 'editReply').at(-1);
+    expect(JSON.stringify(edit?.options?.embeds)).toContain('表示：詳細');
   });
 });

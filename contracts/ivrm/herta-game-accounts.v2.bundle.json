@@ -24,7 +24,9 @@
       "card_not_supported",
       "invalid_input",
       "invalid_ranking_query",
-      "progress_not_supported"
+      "progress_not_supported",
+      "invalid_build_formula",
+      "invalid_build_score_mode"
     ],
     "502": "game_accounts_upstream_error",
     "503": "game_accounts_unavailable"
@@ -49,7 +51,7 @@
   "request": {
     "actions": {
       "card": {
-        "optional": ["characterId", "formula"],
+        "optional": ["characterId", "formula", "buildFormula", "buildScoreMode", "buildScoreBuild"],
         "required": ["gameCode"]
       },
       "link": {
@@ -73,7 +75,7 @@
         "required": ["gameCode"]
       },
       "score": {
-        "optional": [],
+        "optional": ["buildFormula"],
         "required": ["gameCode"]
       },
       "unlink": {
