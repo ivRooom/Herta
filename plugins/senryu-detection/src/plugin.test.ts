@@ -758,6 +758,7 @@ interface FakeEventRow {
   actorId: string | null;
   vote: string | null;
   previousVote: string | null;
+  deletionKey?: string | null;
 }
 
 function createFakePrisma() {
@@ -818,18 +819,19 @@ function createFakePrisma() {
           };
           id?: string;
         };
+        // Prisma と同じく読み取り時点のスナップショット (コピー) を返す
         if (where.guildId_sourceMessageId_voterId) {
           const { guildId, sourceMessageId, voterId } = where.guildId_sourceMessageId_voterId;
-          return (
-            [...votes.values()].find(
-              (vote) =>
-                vote.guildId === guildId &&
-                vote.sourceMessageId === sourceMessageId &&
-                vote.voterId === voterId,
-            ) ?? null
+          const found = [...votes.values()].find(
+            (vote) =>
+              vote.guildId === guildId &&
+              vote.sourceMessageId === sourceMessageId &&
+              vote.voterId === voterId,
           );
+          return found ? { ...found } : null;
         }
-        return votes.get(where.id ?? '') ?? null;
+        const byId = votes.get(where.id ?? '');
+        return byId ? { ...byId } : null;
       },
       async create(args: Record<string, unknown>) {
         const data = args.data as {
@@ -856,18 +858,21 @@ function createFakePrisma() {
         votes.set(row.id, row);
         return row;
       },
-      async update(args: Record<string, unknown>) {
-        const row = votes.get((args.where as { id: string }).id);
-        if (!row) throw new Error('record not found');
+      async updateMany(args: Record<string, unknown>) {
+        // 条件付き更新: id と変更前の vote が両方一致したときだけ更新
+        const where = args.where as { id: string; vote: string };
+        const row = votes.get(where.id);
+        if (!row || row.vote !== where.vote) return { count: 0 };
         Object.assign(row, args.data as { vote: string });
-        return row;
+        return { count: 1 };
       },
-      async delete(args: Record<string, unknown>) {
-        const id = (args.where as { id: string }).id;
-        const row = votes.get(id);
-        if (!row) throw new Error('record not found');
-        votes.delete(id);
-        return row;
+      async deleteMany(args: Record<string, unknown>) {
+        // 条件付き削除: id と変更前の vote が両方一致したときだけ削除
+        const where = args.where as { id: string; vote: string };
+        const row = votes.get(where.id);
+        if (!row || row.vote !== where.vote) return { count: 0 };
+        votes.delete(where.id);
+        return { count: 1 };
       },
       async count(args: Record<string, unknown>) {
         const where = args.where as { guildId: string; sourceMessageId: string; vote: string };
@@ -882,6 +887,18 @@ function createFakePrisma() {
     senryuDetectionEvent: {
       async create(args: Record<string, unknown>) {
         const row = { ...(args.data as FakeEventRow) };
+        // (guild_id, source_message_id, deletion_key) の一意制約を再現
+        if (
+          row.deletionKey != null &&
+          events.some(
+            (event) =>
+              event.guildId === row.guildId &&
+              event.sourceMessageId === row.sourceMessageId &&
+              event.deletionKey === row.deletionKey,
+          )
+        ) {
+          throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002' });
+        }
         events.push(row);
         return row;
       },
@@ -1007,6 +1024,7 @@ describe('イベント記録 (S7a、#1284)', () => {
         actorId: '333',
         vote: null,
         previousVote: null,
+        deletionKey: 'deleted',
       },
     ]);
   });
@@ -1038,6 +1056,7 @@ describe('イベント記録 (S7a、#1284)', () => {
         actorId: null,
         vote: null,
         previousVote: null,
+        deletionKey: 'deleted',
       },
     ]);
   });
@@ -1077,5 +1096,87 @@ describe('イベント記録 (S7a、#1284)', () => {
     await expect(handleSenryuComponent(context, deletion)).resolves.toBeUndefined();
     expect(deletion.message.delete).toHaveBeenCalledTimes(1);
     expect(context.logger.warn).toHaveBeenCalled();
+  });
+
+  it('投票イベントの記録がハングしても投票の表示更新は完了する (応答パス分離)', async () => {
+    const fake = createFakePrisma();
+    // 記録が永遠に終わらない状態を再現する
+    fake.client.senryuDetectionEvent.create = vi.fn(() => new Promise<never>(() => {}));
+    const context = createPrismaContext(fake);
+
+    const vote = createVoteInteraction();
+    await expect(handleSenryuComponent(context, vote)).resolves.toBeUndefined();
+    expect(fake.votes.size).toBe(1);
+    expect(vote.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('保存前に返信が手で消されても、保存完了時に削除イベントが残る (取りこぼし対策)', async () => {
+    const fake = createFakePrisma();
+    const context = createPrismaContext(fake);
+
+    // 検出レコードの保存 (upsert) をゲートし、返信送信〜保存の間に
+    // messageDelete が割り込む状況を再現する
+    let releaseUpsert: () => void = () => {};
+    const upsertGate = new Promise<void>((resolve) => {
+      releaseUpsert = resolve;
+    });
+    const originalUpsert = fake.client.senryuDetection.upsert;
+    fake.client.senryuDetection.upsert = async (args: Record<string, unknown>) => {
+      await upsertGate;
+      return originalUpsert(args);
+    };
+
+    const message = createMessage({
+      id: '1001',
+      reply: vi.fn(async () => ({ id: '5001' })),
+    });
+    const flow = handleSenryuMessage(context, message, { detect: matchDetect });
+    // 返信が送信され、保存がゲートで止まっている状態まで進める
+    await vi.waitFor(() => {
+      expect(message.reply).toHaveBeenCalledTimes(1);
+    });
+    // この間に返信が手で消される (検出レコードはまだ無い)
+    await handleSenryuMessageDelete(context, { id: '5001', guildId: '111' });
+    expect(fake.events).toHaveLength(0);
+
+    releaseUpsert();
+    await flow;
+    // 保存の完了時に保留が消費され、観測削除として残る
+    expect(fake.events).toEqual([
+      {
+        guildId: '111',
+        sourceMessageId: '1001',
+        eventType: 'reply_deleted_observed',
+        actorId: null,
+        vote: null,
+        previousVote: null,
+        deletionKey: 'deleted',
+      },
+    ]);
+  });
+
+  it('保存前に削除ボタンで消されても、保存完了時にボタン削除として残る', async () => {
+    const fake = createFakePrisma();
+    const context = createPrismaContext(fake);
+
+    // 検出レコードが無い状態で削除ボタンが押される (保存前)
+    const interaction = createDeleteInteractionWithReplyId();
+    await handleSenryuComponent(context, interaction);
+    expect(interaction.message.delete).toHaveBeenCalledTimes(1);
+    expect(fake.events).toHaveLength(0);
+
+    // その後に検出レコードが保存されると、保留が消費される
+    await recordDetectionThroughFlow(context, fake);
+    expect(fake.events).toEqual([
+      {
+        guildId: '111',
+        sourceMessageId: '1001',
+        eventType: 'reply_deleted_button',
+        actorId: '333',
+        vote: null,
+        previousVote: null,
+        deletionKey: 'deleted',
+      },
+    ]);
   });
 });

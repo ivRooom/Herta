@@ -96,10 +96,15 @@ interface SenryuDetectionDelegate {
 interface SenryuDetectionVoteDelegate {
   findUnique(args: Record<string, unknown>): Promise<SenryuDetectionVoteRecord | null>;
   create(args: Record<string, unknown>): Promise<SenryuDetectionVoteRecord>;
-  update(args: Record<string, unknown>): Promise<SenryuDetectionVoteRecord>;
-  delete(args: Record<string, unknown>): Promise<SenryuDetectionVoteRecord>;
+  /** 条件付き更新 (変更前の vote を条件に含める楽観ロック相当) */
+  updateMany(args: Record<string, unknown>): Promise<{ count: number }>;
+  /** 条件付き削除 (変更前の vote を条件に含める楽観ロック相当) */
+  deleteMany(args: Record<string, unknown>): Promise<{ count: number }>;
   count(args: Record<string, unknown>): Promise<number>;
 }
+
+/** 並行トグルの競合を読み直して判定し直す最大回数 */
+const MAX_TOGGLE_ATTEMPTS = 3;
 
 export interface SenryuFeedbackPrismaClient {
   senryuDetection: SenryuDetectionDelegate;
@@ -151,20 +156,31 @@ export function createSenryuVoteStore(
           voterId: input.voterId,
         },
       };
-      let existing = await voteDelegate.findUnique({ where });
-      if (!existing) {
-        try {
-          await voteDelegate.create({
-            data: {
-              guildId: input.guildId,
-              sourceMessageId: input.sourceMessageId,
-              voterId: input.voterId,
-              vote: input.vote,
-            },
-          });
-          const result = await buildResult(voteDelegate, input, input.vote);
-          // notifyVoteEvent は例外を外へ出さないため、この try の
-          // エラー判定 (ユニーク制約違反の合流) には影響しない。
+      // 並行トグル (同じ人の連打・二重配信) への備え:
+      // - 変更・取り消しは「読み取り時の vote」を条件に含めた条件付き
+      //   更新／削除 (updateMany / deleteMany) でコミットする。条件が
+      //   合わず count 0 なら、実際には起きていない遷移を台帳に残さず、
+      //   最新の状態を読み直して判定からやり直す (楽観ロック相当)。
+      // - イベント通知はコミットの直後・集計 (buildResult) の前に行う。
+      //   集計クエリが失敗しても、コミット済みの遷移は台帳に残る。
+      for (let attempt = 0; attempt < MAX_TOGGLE_ATTEMPTS; attempt += 1) {
+        const existing = await voteDelegate.findUnique({ where });
+        if (!existing) {
+          try {
+            await voteDelegate.create({
+              data: {
+                guildId: input.guildId,
+                sourceMessageId: input.sourceMessageId,
+                voterId: input.voterId,
+                vote: input.vote,
+              },
+            });
+          } catch (error) {
+            // 並行押下で先行側が先に作っていた場合はユニーク制約違反に
+            // なる。読み直して変更／取り消しの判定へ合流する。
+            if (!isUniqueConstraintViolation(error)) throw error;
+            continue;
+          }
           await notifyVoteEvent(options.onVoteEvent, {
             type: 'vote_created',
             guildId: input.guildId,
@@ -173,40 +189,44 @@ export function createSenryuVoteStore(
             vote: input.vote,
             previousVote: null,
           });
-          return result;
-        } catch (error) {
-          // 並行押下で先行側が先に作っていた場合はユニーク制約違反になる。
-          // その場合は既存票として読み直し、変更／取り消しの判定へ合流する。
-          if (!isUniqueConstraintViolation(error)) throw error;
-          existing = await voteDelegate.findUnique({ where });
-          if (!existing) throw error;
+          return buildResult(voteDelegate, input, input.vote);
         }
-      }
-      if (existing.vote === input.vote) {
-        await voteDelegate.delete({ where: { id: existing.id } });
-        const result = await buildResult(voteDelegate, input, null);
+        if (existing.vote === input.vote) {
+          const { count } = await voteDelegate.deleteMany({
+            where: { id: existing.id, vote: existing.vote },
+          });
+          // 先行側が既に遷移させていた場合は読み直して判定し直す
+          if (count === 0) continue;
+          await notifyVoteEvent(options.onVoteEvent, {
+            type: 'vote_removed',
+            guildId: input.guildId,
+            sourceMessageId: input.sourceMessageId,
+            voterId: input.voterId,
+            vote: toSenryuVoteKind(existing.vote),
+            previousVote: null,
+          });
+          return buildResult(voteDelegate, input, null);
+        }
+        const previousVote = toSenryuVoteKind(existing.vote);
+        const { count } = await voteDelegate.updateMany({
+          where: { id: existing.id, vote: existing.vote },
+          data: { vote: input.vote },
+        });
+        // 先行側が既に遷移させていた場合は読み直して判定し直す
+        if (count === 0) continue;
         await notifyVoteEvent(options.onVoteEvent, {
-          type: 'vote_removed',
+          type: 'vote_changed',
           guildId: input.guildId,
           sourceMessageId: input.sourceMessageId,
           voterId: input.voterId,
-          vote: toSenryuVoteKind(existing.vote),
-          previousVote: null,
+          vote: input.vote,
+          previousVote,
         });
-        return result;
+        return buildResult(voteDelegate, input, input.vote);
       }
-      const previousVote = toSenryuVoteKind(existing.vote);
-      await voteDelegate.update({ where: { id: existing.id }, data: { vote: input.vote } });
-      const result = await buildResult(voteDelegate, input, input.vote);
-      await notifyVoteEvent(options.onVoteEvent, {
-        type: 'vote_changed',
-        guildId: input.guildId,
-        sourceMessageId: input.sourceMessageId,
-        voterId: input.voterId,
-        vote: input.vote,
-        previousVote,
-      });
-      return result;
+      // 同一投票者の並行トグルが上限回数まで競合し続けた場合のみ到達
+      // する。遷移はコミットしていないため、イベントも残らない。
+      throw new Error('投票の競合が解消しませんでした');
     },
   };
 }
@@ -266,7 +286,13 @@ function isSenryuFeedbackPrismaClient(value: unknown): value is SenryuFeedbackPr
   };
   return (
     hasMethods(candidate.senryuDetection, ['upsert']) &&
-    hasMethods(candidate.senryuDetectionVote, ['findUnique', 'create', 'update', 'delete', 'count'])
+    hasMethods(candidate.senryuDetectionVote, [
+      'findUnique',
+      'create',
+      'updateMany',
+      'deleteMany',
+      'count',
+    ])
   );
 }
 

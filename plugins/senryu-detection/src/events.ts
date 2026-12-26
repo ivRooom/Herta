@@ -8,9 +8,21 @@
  *
  * - 現在票の正は senryu_detection_votes のまま (votes.ts)。本モジュール
  *   は履歴専用で、現在票を events から導出はしない。
- * - 記録はベストエフォート: delegate が無い環境 (migration 未適用) では
- *   createSenryuEventRecorder が undefined を返して記録だけが無効化
- *   され、書き込み失敗時は呼び出し側が warn に留める (fail-soft)。
+ * - 記録はベストエフォート (fail-soft):
+ *   - delegate が無い環境では createSenryuEventRecorder が undefined を
+ *     返し、記録だけが無効化される。
+ *   - delegate はあるがテーブルが無い環境 (Prisma クライアント生成済み・
+ *     migration 未適用) では、最初の記録失敗でサーキットブレーカーが
+ *     作動し、以後はその Prisma クライアントに対する記録を全て無効化
+ *     する (投票・削除のたびに失敗クエリと warn が出続けないように)。
+ *     無効化は onRecordingDisabled で1回だけ通知される。再有効化は
+ *     Bot 再起動 (記録器の再生成) まで行わない。
+ * - 削除イベントの冪等化は DB の一意制約で担保する: 削除イベントには
+ *   deletion_key = 'deleted' を入れ、(guild_id, source_message_id,
+ *   deletion_key) の一意インデックスで「同一検出の削除イベントは
+ *   最初の1件だけ」を原子的 (atomic) に保つ。投票イベントは
+ *   deletion_key が NULL で、PostgreSQL の一意インデックスでは
+ *   NULL 同士が競合しないため無制限に追記できる。
  * - votes.ts と同じ流儀で、Prisma delegate の構造的な interface だけを
  *   要求する。
  */
@@ -82,65 +94,148 @@ export interface SenryuEventsPrismaClient {
   senryuDetectionEvent: SenryuDetectionEventDelegate;
 }
 
+export interface CreateSenryuEventRecorderOptions {
+  /**
+   * サーキットブレーカーが作動して記録が無効化されたときに1回だけ
+   * 呼ばれる (呼び出し側の warn 用)。記録器のインスタンスは対話ごとに
+   * 作り直されるため、無効化の状態は Prisma クライアント単位で共有し、
+   * 本コールバックもクライアントにつき1回だけ発火する。
+   */
+  onRecordingDisabled?: (error: unknown) => void;
+}
+
+/** 削除イベントに立てる冪等化キー (一意制約の対象列) */
+const DELETION_DEDUP_KEY = 'deleted';
+
+interface SenryuEventRecorderState {
+  disabled: boolean;
+  disableNotified: boolean;
+}
+
+/**
+ * Prisma クライアント単位の記録状態 (サーキットブレーカー)。
+ * 記録器は対話のたびに作り直されるため、インスタンス変数では
+ * 無効化が持続しない。WeakMap でクライアントに紐付け、クライアントが
+ * GC されれば状態も消える。
+ */
+const recorderStates = new WeakMap<object, SenryuEventRecorderState>();
+
+function recorderStateFor(prisma: object): SenryuEventRecorderState {
+  const existing = recorderStates.get(prisma);
+  if (existing) return existing;
+  const created: SenryuEventRecorderState = { disabled: false, disableNotified: false };
+  recorderStates.set(prisma, created);
+  return created;
+}
+
 /**
  * context.prisma からイベント記録器を組み立てる。delegate が揃って
  * いない環境 (migration 未適用・テスト等) では undefined を返す。
+ * delegate があってもテーブルが無い環境では、最初の記録失敗で
+ * サーキットブレーカーが作動し、以後は記録だけが無効化される。
  */
-export function createSenryuEventRecorder(prisma: unknown): SenryuEventRecorder | undefined {
+export function createSenryuEventRecorder(
+  prisma: unknown,
+  options: CreateSenryuEventRecorderOptions = {},
+): SenryuEventRecorder | undefined {
   if (!isSenryuEventsPrismaClient(prisma)) return undefined;
   const detectionDelegate = prisma.senryuDetection;
   const eventDelegate = prisma.senryuDetectionEvent;
+  const state = recorderStateFor(prisma);
+
+  const disable = (error: unknown): void => {
+    state.disabled = true;
+    if (!state.disableNotified) {
+      state.disableNotified = true;
+      try {
+        options.onRecordingDisabled?.(error);
+      } catch {
+        // 通知側の失敗で記録フローを落とさない
+      }
+    }
+  };
 
   return {
     async recordVoteEvent(type, input) {
-      await eventDelegate.create({
-        data: {
-          guildId: input.guildId,
-          sourceMessageId: input.sourceMessageId,
-          eventType: type,
-          actorId: input.actorId,
-          vote: input.vote,
-          previousVote: input.previousVote,
-        },
-      });
+      if (state.disabled) return;
+      try {
+        await eventDelegate.create({
+          data: {
+            guildId: input.guildId,
+            sourceMessageId: input.sourceMessageId,
+            eventType: type,
+            actorId: input.actorId,
+            vote: input.vote,
+            previousVote: input.previousVote,
+          },
+        });
+      } catch (error) {
+        // 記録はベストエフォート: 失敗を呼び出し側へ伝播させず、
+        // サーキットブレーカーで以後を無効化する (fail-soft)。
+        disable(error);
+      }
     },
 
     async recordDeletionEvent(type, input) {
+      if (state.disabled) return false;
       // 冪等化 (Issue #1283 §1): 同一検出に対する削除イベントは最初の
       // 1件だけを有効とし、後続は重複として記録しない。ボタン経由の
       // 削除でも messageDelete は発火するため、観測側はここで止まる。
       // 逆に観測側が先に記録した場合は reply_deleted_observed として
       // 残り、ボタン経由の actor は残らない場合がある (設計で許容)。
-      // 確認と追記の間に競合した場合は二重に残り得るが、どちらも同じ
-      // 削除を指す記録であり、Admin 側は最初の1件を正として扱う。
-      const existing = await eventDelegate.findFirst({
-        where: {
-          guildId: input.guildId,
-          sourceMessageId: input.sourceMessageId,
-          eventType: { in: [...DELETION_EVENT_TYPES] },
-        },
-      });
-      if (existing) return false;
-      await eventDelegate.create({
-        data: {
-          guildId: input.guildId,
-          sourceMessageId: input.sourceMessageId,
-          eventType: type,
-          actorId: input.actorId,
-          vote: null,
-          previousVote: null,
-        },
-      });
-      return true;
+      // 通常経路は事前確認で止めるが、確認と追記の間に競合した場合は
+      // deletion_key の一意制約が二重記録を弾き (P2002)、後発側は
+      // 重複として false を返す。原子性は DB が担保する。
+      try {
+        const existing = await eventDelegate.findFirst({
+          where: {
+            guildId: input.guildId,
+            sourceMessageId: input.sourceMessageId,
+            eventType: { in: [...DELETION_EVENT_TYPES] },
+          },
+        });
+        if (existing) return false;
+        await eventDelegate.create({
+          data: {
+            guildId: input.guildId,
+            sourceMessageId: input.sourceMessageId,
+            eventType: type,
+            actorId: input.actorId,
+            vote: null,
+            previousVote: null,
+            deletionKey: DELETION_DEDUP_KEY,
+          },
+        });
+        return true;
+      } catch (error) {
+        if (isUniqueConstraintViolation(error)) return false;
+        disable(error);
+        return false;
+      }
     },
 
     async findDetectionByReplyMessageId(guildId, replyMessageId) {
-      const detection = await detectionDelegate.findFirst({
-        where: { guildId, replyMessageId },
-      });
-      return detection ? { sourceMessageId: detection.sourceMessageId } : null;
+      if (state.disabled) return null;
+      try {
+        const detection = await detectionDelegate.findFirst({
+          where: { guildId, replyMessageId },
+        });
+        return detection ? { sourceMessageId: detection.sourceMessageId } : null;
+      } catch (error) {
+        disable(error);
+        return null;
+      }
     },
   };
+}
+
+function isUniqueConstraintViolation(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === 'P2002'
+  );
 }
 
 function isSenryuEventsPrismaClient(value: unknown): value is SenryuEventsPrismaClient {

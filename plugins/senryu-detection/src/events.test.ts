@@ -8,6 +8,7 @@ interface FakeEventRow {
   actorId: string | null;
   vote: string | null;
   previousVote: string | null;
+  deletionKey?: string | null;
 }
 
 interface FakeDetectionRow {
@@ -44,6 +45,19 @@ function createFakePrisma() {
     senryuDetectionEvent: {
       async create(args) {
         const row = { ...(args.data as FakeEventRow) };
+        // (guild_id, source_message_id, deletion_key) の一意制約を再現
+        // する。deletion_key が NULL の行 (投票イベント) は競合しない。
+        if (
+          row.deletionKey != null &&
+          events.some(
+            (event) =>
+              event.guildId === row.guildId &&
+              event.sourceMessageId === row.sourceMessageId &&
+              event.deletionKey === row.deletionKey,
+          )
+        ) {
+          throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002' });
+        }
         events.push(row);
         return row;
       },
@@ -167,6 +181,22 @@ describe('recordDeletionEvent', () => {
     expect(events[0]).toMatchObject({ eventType: 'reply_deleted_observed', actorId: null });
   });
 
+  it('並行した削除イベントは一意制約で1件だけが記録される (原子的冪等化)', async () => {
+    const { client, events } = createFakePrisma();
+    const recorder = createSenryuEventRecorder(client);
+    const input = { guildId: '111', sourceMessageId: '1001' };
+
+    // ボタン経由と観測が同時に走り、両方とも事前確認をすり抜けた場合
+    const results = await Promise.all([
+      recorder?.recordDeletionEvent('reply_deleted_button', { ...input, actorId: '333' }),
+      recorder?.recordDeletionEvent('reply_deleted_observed', { ...input, actorId: null }),
+    ]);
+    expect(results.filter((result) => result === true)).toHaveLength(1);
+    expect(results.filter((result) => result === false)).toHaveLength(1);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.deletionKey).toBe('deleted');
+  });
+
   it('投票イベントがあっても削除イベントの冪等化には影響しない', async () => {
     const { client, events } = createFakePrisma();
     const recorder = createSenryuEventRecorder(client);
@@ -185,6 +215,89 @@ describe('recordDeletionEvent', () => {
       }),
     ).resolves.toBe(true);
     expect(events).toHaveLength(2);
+  });
+});
+
+describe('サーキットブレーカー (テーブル未作成環境での記録無効化)', () => {
+  it('最初の記録失敗で無効化され、以後は delegate を呼ばず warn は1回だけ', async () => {
+    const { client } = createFakePrisma();
+    let createCalls = 0;
+    let findFirstCalls = 0;
+    client.senryuDetectionEvent.create = async () => {
+      createCalls += 1;
+      throw new Error('relation "senryu_detection_events" does not exist');
+    };
+    client.senryuDetection.findFirst = async () => {
+      findFirstCalls += 1;
+      return null;
+    };
+    const disabledErrors: unknown[] = [];
+    const recorder = createSenryuEventRecorder(client, {
+      onRecordingDisabled: (error) => {
+        disabledErrors.push(error);
+      },
+    });
+
+    // 失敗は伝播せず、呼び出し側は通常どおり完了する (fail-soft)
+    await expect(
+      recorder?.recordVoteEvent('vote_created', {
+        guildId: '111',
+        sourceMessageId: '1001',
+        actorId: '999',
+        vote: 'like',
+        previousVote: null,
+      }),
+    ).resolves.toBeUndefined();
+    expect(createCalls).toBe(1);
+    expect(disabledErrors).toHaveLength(1);
+
+    // 無効化後は delegate を一切呼ばない (失敗クエリと warn が
+    // 投票・削除のたびに出続けない)
+    await recorder?.recordVoteEvent('vote_created', {
+      guildId: '111',
+      sourceMessageId: '1001',
+      actorId: '999',
+      vote: 'like',
+      previousVote: null,
+    });
+    await expect(
+      recorder?.recordDeletionEvent('reply_deleted_button', {
+        guildId: '111',
+        sourceMessageId: '1001',
+        actorId: '333',
+      }),
+    ).resolves.toBe(false);
+    await expect(recorder?.findDetectionByReplyMessageId('111', '5001')).resolves.toBeNull();
+    expect(createCalls).toBe(1);
+    expect(findFirstCalls).toBe(0);
+    expect(disabledErrors).toHaveLength(1);
+  });
+
+  it('無効化の状態は記録器を作り直しても同じクライアントでは共有される', async () => {
+    const { client } = createFakePrisma();
+    let createCalls = 0;
+    client.senryuDetectionEvent.create = async () => {
+      createCalls += 1;
+      throw new Error('relation "senryu_detection_events" does not exist');
+    };
+    const first = createSenryuEventRecorder(client);
+    await first?.recordVoteEvent('vote_created', {
+      guildId: '111',
+      sourceMessageId: '1001',
+      actorId: '999',
+      vote: 'like',
+      previousVote: null,
+    });
+    // 対話ごとに記録器は作り直されるが、ブレーカーは持続する
+    const second = createSenryuEventRecorder(client);
+    await second?.recordVoteEvent('vote_created', {
+      guildId: '111',
+      sourceMessageId: '1001',
+      actorId: '999',
+      vote: 'like',
+      previousVote: null,
+    });
+    expect(createCalls).toBe(1);
   });
 });
 

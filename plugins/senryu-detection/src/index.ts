@@ -34,6 +34,7 @@ export type {
 } from './votes.js';
 export { createSenryuEventRecorder } from './events.js';
 export type {
+  CreateSenryuEventRecorderOptions,
   SenryuDeletionEventInput,
   SenryuDeletionEventType,
   SenryuDetectionEventType,

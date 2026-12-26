@@ -2159,6 +2159,12 @@ model SenryuDetectionVote {
  * actorId は reply_deleted_observed (削除者を特定できない) では null。
  * vote / previousVote は vote 系イベントのみ (previousVote は
  * vote_changed の変更前種別)。
+ * deletionKey は削除イベントの冪等化キーで、削除イベントでは
+ * 'deleted' を入れる。(guildId, sourceMessageId, deletionKey) の
+ * 一意制約により「同一検出の削除イベントは最初の1件だけ」が DB
+ * レベルで原子的に担保される。vote 系イベントでは null で、
+ * PostgreSQL の一意インデックスでは NULL 同士は競合しないため
+ * 投票イベントは無制限に追記できる。
  * senryu_detections とは FK を張らず (guildId, sourceMessageId) の
  * 論理参照とする (プラグインの既存流儀)。
  */
@@ -2170,8 +2176,10 @@ model SenryuDetectionEvent {
   actorId         String?  @map("actor_id")
   vote            String?  @db.VarChar(10)
   previousVote    String?  @map("previous_vote") @db.VarChar(10)
+  deletionKey     String?  @map("deletion_key") @db.VarChar(20)
   createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
+  @@unique([guildId, sourceMessageId, deletionKey])
   @@index([guildId, sourceMessageId, createdAt])
   @@index([eventType, createdAt])
   @@map("senryu_detection_events")

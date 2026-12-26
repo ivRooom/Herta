@@ -17,6 +17,11 @@
 -- is shipped with the PR only.
 
 -- CreateTable
+-- deletion_key is the idempotency key for deletion events: deletion
+-- events carry 'deleted' and the unique index below enforces
+-- "first deletion event per detection only" atomically at the DB
+-- level. Vote events leave it NULL; NULLs never conflict in a
+-- PostgreSQL unique index, so vote events stay append-only.
 CREATE TABLE "senryu_detection_events" (
     "id" TEXT NOT NULL,
     "guild_id" TEXT NOT NULL,
@@ -25,6 +30,7 @@ CREATE TABLE "senryu_detection_events" (
     "actor_id" TEXT,
     "vote" VARCHAR(10),
     "previous_vote" VARCHAR(10),
+    "deletion_key" VARCHAR(20),
     "created_at" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "senryu_detection_events_pkey" PRIMARY KEY ("id")
@@ -78,6 +84,9 @@ CREATE TABLE "senryu_rule_changes" (
 
     CONSTRAINT "senryu_rule_changes_pkey" PRIMARY KEY ("id")
 );
+
+-- CreateIndex
+CREATE UNIQUE INDEX "senryu_detection_events_guild_id_source_message_id_deletion_key_key" ON "senryu_detection_events"("guild_id", "source_message_id", "deletion_key");
 
 -- CreateIndex
 CREATE INDEX "senryu_detection_events_guild_id_source_message_id_created_at_idx" ON "senryu_detection_events"("guild_id", "source_message_id", "created_at");
