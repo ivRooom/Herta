@@ -105,6 +105,11 @@ with tempfile.TemporaryDirectory(prefix='herta-compose-') as temp:
     # topology change. The secret stays empty unless the operator env
     # file provides it; the API guard stays fail-closed while unset.
     assert local['services']['api']['environment'].pop('HERTA_MODERATION_ADMIN_SECRET') == values.get('HERTA_MODERATION_ADMIN_SECRET', '')
+    # Daily bonus card test-send admin API settings (#1273) are not a
+    # database topology change. The API reuses the bot's existing
+    # HERTA_POINTS_SECRET for HMAC auth; it stays empty unless the
+    # operator env file provides it and the guard stays fail-closed.
+    assert local['services']['api']['environment'].pop('HERTA_POINTS_SECRET') == values.get('HERTA_POINTS_SECRET', '')
     # Safe Browsing API key (Epic #1238 S1) is not a database topology
     # change. The key stays empty unless the operator env file provides
     # it; URL detection alone stays disabled while unset (fail-soft).

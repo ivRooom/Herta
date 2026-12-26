@@ -62,6 +62,10 @@ services:
       HERTA_WELCOME_ADMIN_SECRET: ${HERTA_WELCOME_ADMIN_SECRET:-}
       # モデレーション Admin 連携 (Epic #1238 S4)。未設定なら guard が全拒否 (503) する fail-closed。
       HERTA_MODERATION_ADMIN_SECRET: ${HERTA_MODERATION_ADMIN_SECRET:-}
+      # ログインボーナスカードのテスト送信 Admin 連携 (#1273)。新規シークレットは
+      # 発行せず、Bot が使う既存の HERTA_POINTS_SECRET を API へも渡す
+      # (dailyServiceFetch と同一の HMAC 認証)。未設定なら guard が全拒否 (503)。
+      HERTA_POINTS_SECRET: ${HERTA_POINTS_SECRET:-}
       # Bot 内部 API (Admin 連携の channels / test-send 用)。未設定なら Bot が
       # 必要なエンドポイントだけが 503 になる fail-closed (config 取得・更新は DB のみで動作)。
       BOT_HEALTH_URL: ${BOT_HEALTH_URL:-http://bot:3000/healthz}
