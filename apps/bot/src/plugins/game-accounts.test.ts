@@ -4,6 +4,7 @@ import type { PrismaClient } from '@herta/db';
 import { gameAccountsManifest } from '@herta/plugin-catalog';
 import type { PluginRuntimeContext } from '@herta/plugin-sdk';
 import {
+  type CardFailureLogger,
   buildProgressViewReply,
   buildRankingView,
   buildRankingViewReply,
@@ -574,6 +575,75 @@ function lastEditEmbedsJson(calls: FakeCommandInteraction['calls']): string {
   return JSON.stringify((edit?.options as { embeds?: unknown })?.embeds ?? null);
 }
 
+describe('score card failure visibility (#1296 H-2)', () => {
+  function makeThrowingCardApi() {
+    return vi.fn(
+      async (
+        _guildId: string,
+        _userId: string,
+        input: GameAccountsRequestInput,
+      ): Promise<IvrmGameAccountsResult> => {
+        if (input.action === 'score') return scoreResult;
+        if (input.action === 'card') throw new Error('renderer exploded');
+        throw new Error(`unexpected action: ${input.action}`);
+      },
+    ) as unknown as ScoreApi;
+  }
+
+  it('marks the reply, notes the embed and logs when the card fetch throws', async () => {
+    const api = makeThrowingCardApi();
+    const warn = vi.fn();
+    const logger = { warn } as unknown as CardFailureLogger;
+    const view = await buildScoreViewReply(
+      guild,
+      user,
+      scoreResult,
+      undefined,
+      'cv',
+      api,
+      { buildFormula: 'auto', view: 'card', mode: 'normal', buildIndex: 0, headline: 'legacy' },
+      logger,
+    );
+    expect(view.files).toBeUndefined();
+    expect(view.cardFailureReason).toBe('request_exception');
+    expect(JSON.stringify(view.embeds)).toContain('カード画像を表示できませんでした');
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toMatchObject({ action: 'card', reason: 'request_exception' });
+    expect(warn.mock.calls[0]?.[1]).toContain('card fetch failed');
+  });
+
+  it('keeps the previous card attachment when a character switch hits a card failure', async () => {
+    const timeline: string[] = [];
+    const api = makeThrowingCardApi();
+    const { calls, interaction } = makeScoreInteraction('10000046', user, timeline);
+
+    await handleGameAccountsScoreButton(makeContext(), interaction, api);
+
+    const result = calls.filter((call) => call.method === 'editReply').at(-1);
+    expect(result?.options?.files).toBeUndefined();
+    // No `attachments` key: the card already on the message stays.
+    expect(result?.options?.attachments).toBeUndefined();
+    expect(JSON.stringify(result?.options?.embeds)).toContain('カード画像を表示できませんでした');
+    expect(JSON.stringify(result?.options?.embeds)).toContain('胡桃');
+  });
+
+  it('does not mark a legitimately unavailable card as a failure', async () => {
+    const timeline: string[] = [];
+    const api = makeScoreApi(true);
+    const { calls, interaction } = makeScoreInteraction('10000046', user, timeline);
+
+    await handleGameAccountsScoreButton(makeContext(), interaction, api);
+
+    const result = calls.filter((call) => call.method === 'editReply').at(-1);
+    // card-unavailable is a normal text view: the old attachment is
+    // cleared and no failure note is added.
+    expect(result?.options?.attachments).toEqual([]);
+    expect(JSON.stringify(result?.options?.embeds)).not.toContain(
+      'カード画像を表示できませんでした',
+    );
+  });
+});
+
 describe('score view formula dropdown (#1366 S3)', () => {
   function selectRowJson(components: unknown): Record<string, unknown> | undefined {
     const rows = componentsJson(components);
@@ -635,12 +705,18 @@ describe('score view formula dropdown (#1366 S3)', () => {
 
     await handleGameAccountsScoreButton(makeContext(), interaction, api);
 
-    expect(api).toHaveBeenCalledWith(guild, user, {
-      action: 'card',
-      gameCode: 'genshin',
-      characterId: '10000046',
-      formula: 'rolls',
-    });
+    expect(api).toHaveBeenCalledWith(
+      guild,
+      user,
+      {
+        action: 'card',
+        gameCode: 'genshin',
+        characterId: '10000046',
+        formula: 'rolls',
+      },
+      undefined,
+      expect.any(Function),
+    );
     const result = calls.filter((call) => call.method === 'editReply').at(-1);
     expect(JSON.stringify(result?.options?.embeds)).toContain('有効ロール数 3');
     const menu = selectRowJson(result?.options?.components);
@@ -654,12 +730,18 @@ describe('score view formula dropdown (#1366 S3)', () => {
 
     await handleGameAccountsScoreButton(makeContext(), interaction, api);
 
-    expect(api).toHaveBeenCalledWith(guild, user, {
-      action: 'card',
-      gameCode: 'genshin',
-      characterId: '10000046',
-      formula: 'cv',
-    });
+    expect(api).toHaveBeenCalledWith(
+      guild,
+      user,
+      {
+        action: 'card',
+        gameCode: 'genshin',
+        characterId: '10000046',
+        formula: 'cv',
+      },
+      undefined,
+      expect.any(Function),
+    );
   });
 });
 
@@ -734,12 +816,18 @@ describe('game accounts score formula dropdown handler', () => {
     await handleGameAccountsScoreFormulaSelect(makeContext(), fake.interaction, api);
 
     expect(api).toHaveBeenCalledWith(guild, user, { action: 'score', gameCode: 'genshin' });
-    expect(api).toHaveBeenCalledWith(guild, user, {
-      action: 'card',
-      gameCode: 'genshin',
-      characterId: '10000098',
-      formula: 'rolls',
-    });
+    expect(api).toHaveBeenCalledWith(
+      guild,
+      user,
+      {
+        action: 'card',
+        gameCode: 'genshin',
+        characterId: '10000098',
+        formula: 'rolls',
+      },
+      undefined,
+      expect.any(Function),
+    );
     expect(timeline).toEqual(['deferUpdate', 'editReply']);
     const edit = fake.calls.find((call) => call.method === 'editReply');
     expect((edit?.options?.files as unknown[])?.length).toBe(1);
@@ -1371,11 +1459,17 @@ describe('game accounts ranking dropdowns', () => {
       axis: 'piece',
       limit: 10,
     });
-    expect(api).toHaveBeenCalledWith(guild, user, {
-      action: 'ranking_card',
-      gameCode: 'genshin',
-      axis: 'piece',
-    });
+    expect(api).toHaveBeenCalledWith(
+      guild,
+      user,
+      {
+        action: 'ranking_card',
+        gameCode: 'genshin',
+        axis: 'piece',
+      },
+      undefined,
+      expect.any(Function),
+    );
     expect(timeline).toEqual(['deferUpdate', 'editReply']);
     const edit = fake.calls.find((call) => call.method === 'editReply');
     expect((edit?.options?.files as unknown[])?.length).toBe(1);

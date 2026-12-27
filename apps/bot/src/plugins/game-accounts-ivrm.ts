@@ -20,8 +20,44 @@ const MAX_RESPONSE_BYTES = 65_536;
 const MAX_CARD_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 const REQUEST_TIMEOUT_MS = 5_000;
-/** Rendering a card runs sharp plus CDN asset fetches on the API side. */
+/**
+ * Rendering a card runs sharp plus CDN asset fetches on the API side.
+ *
+ * #1296 H-2 timeout review (kept at 20s, deliberately): the W-1
+ * production measurement (2026-12-27) showed a single cold render
+ * completing in a median of ~1.2s (max ~2.8s), i.e. about 1/17 of
+ * this budget, with zero 502s in 21 trials. The canary failure mode
+ * was not a slow single render but the API's process-wide serial
+ * render queue: ~15 queued cold renders can exceed any per-request
+ * budget the bot could pick, and raising this value would only make
+ * the bot wait longer on a stuck queue (and hold the Discord
+ * interaction open). The fix for that mode belongs to W-1 (queue /
+ * warm-up on the API side); what the bot must do is surface and log
+ * the failure instead of swallowing it — see CardFailureDiagnostic.
+ */
 const CARD_REQUEST_TIMEOUT_MS = 20_000;
+
+/** Why a card (image) request failed, in log-safe terms (#1296 H-2). */
+export type CardFailureReason =
+  'timeout' | 'http_error' | 'network_error' | 'invalid_response' | 'unexpected_status';
+
+/**
+ * Diagnostic for a failed card request. Carries only operational
+ * facts (action, reason, HTTP status, API error code, duration) —
+ * never URLs, response bodies, UIDs or other member values.
+ */
+export interface CardFailureDiagnostic {
+  action: 'card' | 'ranking_card';
+  reason: CardFailureReason;
+  httpStatus?: number;
+  /** The API's machine-readable error code (e.g. card_render_failed), when it sent one. */
+  errorCode?: string;
+  /** The mapped client status, for non-HTTP failures of a parsed body. */
+  resultStatus?: string;
+  durationMs: number;
+}
+
+export type CardFailureReporter = (diagnostic: CardFailureDiagnostic) => void;
 
 export interface GameAccountsConfig {
   apiBaseUrl: string;
@@ -1348,6 +1384,7 @@ export async function callIvrmGameAccounts(
   userId: string,
   input: GameAccountsRequestInput,
   config = resolveGameAccountsConfig(process.env),
+  onCardFailure?: CardFailureReporter,
 ): Promise<IvrmGameAccountsResult> {
   if (!config) return { status: 'unconfigured' };
   if (config.guildId !== guildId) return { status: 'ineligible-guild' };
@@ -1364,6 +1401,24 @@ export async function callIvrmGameAccounts(
   // Both card actions render on the API side, so both get the
   // longer timeout and the larger response cap.
   const isImage = input.action === 'card' || input.action === 'ranking_card';
+  const startedAt = Date.now();
+  // #1296 H-2: card failures used to collapse into a silent
+  // 'unavailable', indistinguishable from each other. Report the
+  // operational shape of the failure (never the body or any member
+  // value) so the caller can log why the card is missing. Reporting
+  // itself must never break the call.
+  const reportCardFailure = (diagnostic: Omit<CardFailureDiagnostic, 'action' | 'durationMs'>) => {
+    if (!isImage || !onCardFailure) return;
+    try {
+      onCardFailure({
+        action: input.action as 'card' | 'ranking_card',
+        durationMs: Date.now() - startedAt,
+        ...diagnostic,
+      });
+    } catch {
+      // A broken reporter is not a failed API call.
+    }
+  };
   try {
     const response = await fetch(request.url, {
       ...request.init,
@@ -1373,15 +1428,37 @@ export async function callIvrmGameAccounts(
     });
     if (!response.ok) {
       const { value } = await readBoundedJson(response, 4096);
+      const errorCode =
+        isRecord(value) && typeof value.error === 'string' ? value.error : undefined;
+      reportCardFailure({
+        reason: 'http_error',
+        httpStatus: response.status,
+        ...(errorCode ? { errorCode } : {}),
+      });
       return mapErrorResponse(response.status, value, input);
     }
     const { parsed, value } = await readBoundedJson(
       response,
       isImage ? MAX_CARD_RESPONSE_BYTES : MAX_RESPONSE_BYTES,
     );
-    if (!parsed) return { status: 'unavailable' };
-    return parseSuccessBody(value, input, requestId, userId);
-  } catch {
+    if (!parsed) {
+      reportCardFailure({ reason: 'invalid_response' });
+      return { status: 'unavailable' };
+    }
+    const result = parseSuccessBody(value, input, requestId, userId);
+    if (isImage && result.status !== 'ok') {
+      reportCardFailure({
+        reason: result.status === 'unavailable' ? 'invalid_response' : 'unexpected_status',
+        resultStatus: result.status,
+      });
+    }
+    return result;
+  } catch (error) {
+    const errorName = error instanceof Error ? error.name : 'UnknownError';
+    reportCardFailure({
+      reason:
+        errorName === 'TimeoutError' || errorName === 'AbortError' ? 'timeout' : 'network_error',
+    });
     return { status: 'unavailable' };
   } // Never log URLs, response bodies, UIDs or other member values.
 }
