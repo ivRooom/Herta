@@ -229,6 +229,12 @@ export interface BuildScoreTargetProfile {
   levelRequirement: string | null;
   conditionNote: string | null;
   gameVersion: string | null;
+  // Canonical weapon-condition notice owned by the API (#3491
+  // S7-EXT5): e.g. the comparison wording for an explicitly
+  // selected different weapon. Null when the API sent none
+  // (older API deployments) — display falls back to the local
+  // weaponMatch wording.
+  weaponNotice: string | null;
   source: BuildScoreTargetSource;
   targets: BuildScoreTargetRow[];
 }
@@ -790,6 +796,7 @@ function parseTargetProfiles(value: unknown): BuildScoreTargetProfile[] {
       levelRequirement: isStringOrNull(entry.levelRequirement) ? entry.levelRequirement : null,
       conditionNote: isStringOrNull(entry.conditionNote) ? entry.conditionNote : null,
       gameVersion: isStringOrNull(entry.gameVersion) ? entry.gameVersion : null,
+      weaponNotice: isStringOrNull(entry.weaponNotice) ? entry.weaponNotice : null,
       source: parseTargetSource(entry.source),
       targets,
     });
