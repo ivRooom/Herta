@@ -29,6 +29,7 @@ import {
   buildListEmbed,
   buildNoticeEmbed,
   buildProgressEmbed,
+  buildScoreCardSummaryEmbed,
   buildScoreCharacterEmbed,
   buildScoreDetailEmbed,
   buildScoreEmbed,
@@ -678,6 +679,11 @@ export async function buildScoreViewReply(
     token,
   );
   if (state.view === 'detail') {
+    // #1295 H-1 row budget (Discord caps a message at 5 rows):
+    // character buttons (at most 2 rows, 6 characters) + build
+    // select + profile select + back button = 5 rows. The legacy
+    // formula select is deliberately NOT part of the detail view;
+    // that is what keeps the profile select inside the cap.
     const components: ScoreViewReply['components'] = [...switcherRows];
     if (catalogue.length > 0)
       components.push(
@@ -697,34 +703,38 @@ export async function buildScoreViewReply(
           .setStyle(ButtonStyle.Secondary),
       ),
     );
-    return { embeds: [buildScoreDetailEmbed(result, state)], components };
+    return { embeds: [buildScoreDetailEmbed(result, state)], components: components.slice(0, 5) };
   }
   const embed =
     buildScoreCharacterEmbed(result, selected.id, formula, state) ?? buildScoreEmbed(result);
+  // #1295 H-1: the build-score formula select and the view
+  // controls are ALWAYS part of the card view, including the
+  // default state. This intentionally replaces the #3385 S6 rule
+  // "the default state keeps the exact pre-S6 shape": under that
+  // rule the build select only appeared after a start option had
+  // moved the view off the default, and it vanished again as soon
+  // as a toggle returned the state to the default (the token
+  // round-trip itself was verified sound — the disappearance was
+  // this display gate, not a parse failure). The legacy custom
+  // ids stay tokenless in the default state, so pre-H-1 messages
+  // keep working unchanged.
+  // Row budget (5 rows max): character buttons (at most 2 rows)
+  // + legacy formula select + build select + view buttons = 5.
   const components: ScoreViewReply['components'] = [
     ...switcherRows,
     scoreFormulaSelectRow(userId, result.gameCode, selected.id, formula, token),
   ];
-  // #3385 S6: the extra rows (build select, view toggles) ride
-  // only on a non-default state. In the default state the reply
-  // keeps the exact pre-S6 shape (no extra rows), so the controls
-  // appear once a start option (formula / view / mode) or a
-  // control interaction has moved the view off the default, and
-  // disappear again when the state returns to the default.
-  if (!isScoreViewDefaultState(state)) {
-    if (catalogue.length > 0)
-      components.push(
-        scoreBuildSelectRow(userId, result.gameCode, selected.id, formula, result, state, token),
-      );
-    const showViewControls =
-      catalogue.length > 0 ||
-      (selected.targetProfiles?.length ?? 0) > 0 ||
-      selected.buildScore != null;
-    if (showViewControls)
-      components.push(
-        scoreViewButtonsRow(userId, result.gameCode, selected, formula, state, token),
-      );
-  }
+  if (catalogue.length > 0)
+    components.push(
+      scoreBuildSelectRow(userId, result.gameCode, selected.id, formula, result, state, token),
+    );
+  const showViewControls =
+    catalogue.length > 0 ||
+    (selected.targetProfiles?.length ?? 0) > 0 ||
+    selected.buildScore != null;
+  if (showViewControls)
+    components.push(scoreViewButtonsRow(userId, result.gameCode, selected, formula, state, token));
+  const cappedComponents = components.slice(0, 5);
   try {
     const card = await callApi(
       guildId,
@@ -742,9 +752,14 @@ export async function buildScoreViewReply(
     if (card.status === 'ok' && card.action === 'card') {
       const png = card.cards.find((entry) => entry.characterId === selected.id) ?? card.cards[0];
       if (png) {
+        // #1295 H-1: with the PNG build card as the main display,
+        // the text embed shrinks to the summary (character,
+        // headline score, selected build formula and settings
+        // version). Per-piece detail lives in the detail view.
+        const summary = buildScoreCardSummaryEmbed(result, selected.id, formula, state) ?? embed;
         return {
-          embeds: [embed],
-          components,
+          embeds: [summary],
+          components: cappedComponents,
           files: [new AttachmentBuilder(png.png, { name: `game-card-${selected.id}.png` })],
         };
       }
@@ -752,7 +767,7 @@ export async function buildScoreViewReply(
   } catch {
     // A failed card call is just the text view; never fail the score reply.
   }
-  return { embeds: [embed], components };
+  return { embeds: [embed], components: cappedComponents };
 }
 
 /**
