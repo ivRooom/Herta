@@ -44,6 +44,12 @@ export interface CommandOption {
   choices?: Array<{ name: string; value: string | number }>;
   minValue?: number;
   maxValue?: number;
+  /**
+   * Discord の autocomplete を有効にする (string オプションのみ、
+   * choices とは併用できない)。候補は Bot 側の autocomplete
+   * ハンドラが返す (#1305 S8-HERTA で /game score の formula 用に追加)。
+   */
+  autocomplete?: boolean;
 }
 
 /** Plugin マニフェスト */
