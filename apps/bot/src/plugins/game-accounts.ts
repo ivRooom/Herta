@@ -17,7 +17,6 @@ import {
 } from '@herta/plugin-sdk';
 import {
   callIvrmGameAccounts,
-  type CardFailureDiagnostic,
   type GameRankingAxis,
   type GameRankingFormula,
   type GameScoreFormula,
@@ -634,73 +633,6 @@ export interface ScoreViewReply {
   embeds: GameEmbed[];
   components: ActionRowBuilder<ButtonBuilder | StringSelectMenuBuilder>[];
   files?: AttachmentBuilder[];
-  /**
-   * #1296 H-2: set when a card was requested but the fetch failed
-   * (timeout, HTTP error, renderer failure, ...). Absent when the
-   * card is legitimately unavailable for the character (the API's
-   * card-unavailable status), which is a normal text-view case.
-   * Switch handlers use it to keep the previous card attachment
-   * instead of clearing it silently.
-   */
-  cardFailureReason?: string;
-}
-
-/** Minimal logger shape for card-failure reporting (#1296 H-2). */
-export interface CardFailureLogger {
-  warn(obj: Record<string, unknown>, message: string): void;
-}
-
-const CARD_FAILURE_NOTICE = 'カード画像を表示できませんでした。時間をおいて再度お試しください。';
-
-/**
- * Marks a text fallback embed as a failed card fetch (#1296 H-2),
- * so the failure is visible to the member, not just the log. The
- * note rides in the footer (or description when there is none).
- */
-function withCardFailureNote(embed: GameEmbed): GameEmbed {
-  if (embed.footer)
-    return {
-      ...embed,
-      footer: { text: `${embed.footer.text} ・ ${CARD_FAILURE_NOTICE}`.slice(0, 2048) },
-    };
-  return {
-    ...embed,
-    description: embed.description
-      ? `${embed.description}\n${CARD_FAILURE_NOTICE}`
-      : CARD_FAILURE_NOTICE,
-  };
-}
-
-/** Logs a card failure in log-safe terms (#1296 H-2). */
-function logCardFailure(
-  logger: CardFailureLogger | undefined,
-  action: 'card' | 'ranking_card',
-  gameCode: string,
-  reason: string,
-  diagnostic: CardFailureDiagnostic | undefined,
-): void {
-  if (!logger) return;
-  try {
-    logger.warn(
-      {
-        action,
-        gameCode,
-        reason,
-        ...(diagnostic
-          ? {
-              diagnosticReason: diagnostic.reason,
-              ...(diagnostic.httpStatus !== undefined ? { httpStatus: diagnostic.httpStatus } : {}),
-              ...(diagnostic.errorCode ? { errorCode: diagnostic.errorCode } : {}),
-              ...(diagnostic.resultStatus ? { resultStatus: diagnostic.resultStatus } : {}),
-              durationMs: diagnostic.durationMs,
-            }
-          : {}),
-      },
-      'Game accounts card fetch failed; falling back to the text view',
-    );
-  } catch {
-    // Logging must never break the reply.
-  }
 }
 
 type ScoreResult = Extract<IvrmGameAccountsResult, { status: 'ok'; action: 'score' }>;
@@ -709,11 +641,8 @@ type ScoreResult = Extract<IvrmGameAccountsResult, { status: 'ok'; action: 'scor
  * Builds the one-character score view (#1147 S3c): the selected
  * character's build-card PNG when the API renders one, with the
  * single-character text embed and the character switcher buttons in
- * both cases. A card failure (renderer down, timeout, HTTP error)
- * degrades to the text-only view, but no longer silently (#1296
- * H-2): the failure is logged with its reason, the fallback embed
- * notes it, and the reply carries cardFailureReason so a switch
- * keeps the previous card attachment. The buttons keep
+ * both cases. Any card failure (unsupported game, no build, renderer
+ * down) silently degrades to the text-only view; the buttons keep
  * working so another character may still produce a card. When no
  * character carries a score there is nothing to switch between, so
  * the classic all-characters embed is returned without buttons.
@@ -731,7 +660,6 @@ export async function buildScoreViewReply(
   formula: GameScoreFormula = SCORE_DEFAULT_FORMULA,
   callApi: typeof callIvrmGameAccounts = callIvrmGameAccounts,
   state: ScoreViewState = SCORE_VIEW_DEFAULT_STATE,
-  logger?: CardFailureLogger,
 ): Promise<ScoreViewReply> {
   const characters = scoreSwitcherCharacters(result);
   if (characters.length === 0) return { embeds: [buildScoreEmbed(result)], components: [] };
@@ -807,32 +735,20 @@ export async function buildScoreViewReply(
   if (showViewControls)
     components.push(scoreViewButtonsRow(userId, result.gameCode, selected, formula, state, token));
   const cappedComponents = components.slice(0, 5);
-  // #1296 H-2: a failed card fetch no longer degrades silently.
-  // The failure is logged with its reason, noted on the fallback
-  // embed, and reported on the reply so switch handlers can keep
-  // the previous card attachment. A card-unavailable status is
-  // NOT a failure: the character legitimately has no card, and
-  // the text view is the correct display.
-  let cardFailureReason: string | undefined;
-  let diagnostic: CardFailureDiagnostic | undefined;
-  const cardInput = isScoreViewDefaultState(state)
-    ? scoreCardRequestInput(result.gameCode, selected.id, formula)
-    : scoreCardRequestInput(
-        result.gameCode,
-        selected.id,
-        formula,
-        state,
-        scoreTargetBuildId(selected, state),
-      );
   try {
-    // The diagnostic reporter rides as extra call arguments only
-    // when a logger is present, keeping the plain call shape (and
-    // its exact-call tests) for logger-less callers.
-    const card = logger
-      ? await callApi(guildId, userId, cardInput, undefined, (entry) => {
-          diagnostic = entry;
-        })
-      : await callApi(guildId, userId, cardInput);
+    const card = await callApi(
+      guildId,
+      userId,
+      isScoreViewDefaultState(state)
+        ? scoreCardRequestInput(result.gameCode, selected.id, formula)
+        : scoreCardRequestInput(
+            result.gameCode,
+            selected.id,
+            formula,
+            state,
+            scoreTargetBuildId(selected, state),
+          ),
+    );
     if (card.status === 'ok' && card.action === 'card') {
       const png = card.cards.find((entry) => entry.characterId === selected.id) ?? card.cards[0];
       if (png) {
@@ -847,20 +763,9 @@ export async function buildScoreViewReply(
           files: [new AttachmentBuilder(png.png, { name: `game-card-${selected.id}.png` })],
         };
       }
-      cardFailureReason = diagnostic?.reason ?? 'empty_card_response';
-    } else if (card.status !== 'card-unavailable') {
-      cardFailureReason = diagnostic?.reason ?? card.status;
     }
   } catch {
-    cardFailureReason = diagnostic?.reason ?? 'request_exception';
-  }
-  if (cardFailureReason) {
-    logCardFailure(logger, 'card', result.gameCode, cardFailureReason, diagnostic);
-    return {
-      embeds: [withCardFailureNote(embed)],
-      components: cappedComponents,
-      cardFailureReason,
-    };
+    // A failed card call is just the text view; never fail the score reply.
   }
   return { embeds: [embed], components: cappedComponents };
 }
@@ -951,18 +856,11 @@ export async function handleGameAccountsScoreButton(
       parsed.formula,
       callApi,
       state,
-      context.logger,
     );
-    // #1296 H-2: when the card fetch failed, keep the previous
-    // card attachment (omit `attachments`) instead of clearing it
-    // silently; the fallback embed notes the failure. A view with
-    // no card for a legitimate reason still clears it.
     await interaction.editReply(
       view.files
         ? { embeds: view.embeds, components: view.components, files: view.files }
-        : view.cardFailureReason
-          ? { embeds: view.embeds, components: view.components }
-          : { embeds: view.embeds, components: view.components, attachments: [] },
+        : { embeds: view.embeds, components: view.components, attachments: [] },
     );
   } catch (error) {
     context.logger.error(
@@ -1100,20 +998,13 @@ export async function handleGameAccountsScoreFormulaSelect(
       formula,
       callApi,
       state,
-      context.logger,
     );
     // When the new view has no PNG, `attachments: []` clears the
     // previous card (same pattern as the character buttons).
-    // #1296 H-2: when the card fetch failed, keep the previous
-    // card attachment (omit `attachments`) instead of clearing it
-    // silently; the fallback embed notes the failure. A view with
-    // no card for a legitimate reason still clears it.
     await interaction.editReply(
       view.files
         ? { embeds: view.embeds, components: view.components, files: view.files }
-        : view.cardFailureReason
-          ? { embeds: view.embeds, components: view.components }
-          : { embeds: view.embeds, components: view.components, attachments: [] },
+        : { embeds: view.embeds, components: view.components, attachments: [] },
     );
   } catch (error) {
     context.logger.error(
@@ -1217,18 +1108,11 @@ async function switchScoreViewState(
       parsed.formula,
       callApi,
       next,
-      context.logger,
     );
-    // #1296 H-2: when the card fetch failed, keep the previous
-    // card attachment (omit `attachments`) instead of clearing it
-    // silently; the fallback embed notes the failure. A view with
-    // no card for a legitimate reason still clears it.
     await interaction.editReply(
       view.files
         ? { embeds: view.embeds, components: view.components, files: view.files }
-        : view.cardFailureReason
-          ? { embeds: view.embeds, components: view.components }
-          : { embeds: view.embeds, components: view.components, attachments: [] },
+        : { embeds: view.embeds, components: view.components, attachments: [] },
     );
   } catch (error) {
     context.logger.error(
@@ -1548,38 +1432,22 @@ export async function buildRankingViewReply(
   result: RankingResult,
   selection: RankingSelection,
   callApi: typeof callIvrmGameAccounts = callIvrmGameAccounts,
-  logger?: CardFailureLogger,
 ): Promise<RankingViewReply> {
   const view = buildRankingView(userId, result, selection);
-  // #1296 H-2: ranking card failures are logged with their reason
-  // too (they used to degrade silently like the score card). The
-  // ranking-card-unavailable status (empty ranking, renderer
-  // unavailable by design) stays a normal text-view case.
-  let diagnostic: CardFailureDiagnostic | undefined;
   try {
-    const cardInput = rankingCardRequestInput(result.gameCode, selection);
-    const card = logger
-      ? await callApi(guildId, userId, cardInput, undefined, (entry) => {
-          diagnostic = entry;
-        })
-      : await callApi(guildId, userId, cardInput);
+    const card = await callApi(
+      guildId,
+      userId,
+      rankingCardRequestInput(result.gameCode, selection),
+    );
     if (card.status === 'ok' && card.action === 'ranking_card') {
       return {
         ...view,
         files: [new AttachmentBuilder(card.png, { name: 'ranking-card.png' })],
       };
     }
-    if (card.status !== 'ranking-card-unavailable') {
-      logCardFailure(
-        logger,
-        'ranking_card',
-        result.gameCode,
-        diagnostic?.reason ?? card.status,
-        diagnostic,
-      );
-    }
   } catch {
-    logCardFailure(logger, 'ranking_card', result.gameCode, 'request_exception', diagnostic);
+    // A failed card call is just the text view; never fail the ranking reply.
   }
   return view;
 }
@@ -1797,7 +1665,6 @@ export async function handleGameAccountsRankingSelect(
       result,
       selection,
       callApi,
-      context.logger,
     );
     // When the new view has no PNG, `attachments: []` clears the
     // previous card (same pattern as the score switcher).
@@ -2056,13 +1923,8 @@ export const gameAccountsPlugin = definePlugin<GameAccountsConfig, unknown, Pris
                 SCORE_DEFAULT_FORMULA,
                 callIvrmGameAccounts,
                 initialState,
-                context.logger,
               );
-              await interaction.editReply(
-                view.files
-                  ? { embeds: view.embeds, components: view.components, files: view.files }
-                  : { embeds: view.embeds, components: view.components },
-              );
+              await interaction.editReply(view);
               return;
             }
             if (subcommand === 'ranking') {
@@ -2102,7 +1964,6 @@ export const gameAccountsPlugin = definePlugin<GameAccountsConfig, unknown, Pris
                 result,
                 selection,
                 callIvrmGameAccounts,
-                context.logger,
               );
               await interaction.editReply(view);
               return;
