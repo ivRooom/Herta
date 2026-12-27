@@ -528,6 +528,99 @@ describe('card action (build-card PNG)', () => {
     }
   });
 
+  it('reports card failures with reason, status and error code (#1296 H-2)', async () => {
+    const diagnostics: unknown[] = [];
+    const report = (diagnostic: unknown) => {
+      diagnostics.push(diagnostic);
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({ status: 'error', error: 'card_render_failed' }, { status: 502 }),
+      ),
+    );
+    const result = await callIvrmGameAccounts(
+      guild,
+      user,
+      { action: 'card', gameCode: 'genshin', characterId: '10000098' },
+      config,
+      report,
+    );
+    expect(result).toEqual({ status: 'unavailable' });
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]).toMatchObject({
+      action: 'card',
+      reason: 'http_error',
+      httpStatus: 502,
+      errorCode: 'card_render_failed',
+    });
+    expect((diagnostics[0] as { durationMs: number }).durationMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it('reports a card timeout distinctly from other network failures (#1296 H-2)', async () => {
+    const diagnostics: unknown[] = [];
+    const report = (diagnostic: unknown) => {
+      diagnostics.push(diagnostic);
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new DOMException('The operation timed out', 'TimeoutError');
+      }),
+    );
+    const result = await callIvrmGameAccounts(
+      guild,
+      user,
+      { action: 'card', gameCode: 'genshin', characterId: '10000098' },
+      config,
+      report,
+    );
+    expect(result).toEqual({ status: 'unavailable' });
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]).toMatchObject({ action: 'card', reason: 'timeout' });
+
+    diagnostics.length = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('fetch failed');
+      }),
+    );
+    await callIvrmGameAccounts(
+      guild,
+      user,
+      { action: 'card', gameCode: 'genshin', characterId: '10000098' },
+      config,
+      report,
+    );
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]).toMatchObject({ action: 'card', reason: 'network_error' });
+  });
+
+  it('does not report a successful card fetch (#1296 H-2)', async () => {
+    const diagnostics: unknown[] = [];
+    vi.stubGlobal(
+      'fetch',
+      mockJson(() => ({
+        gameCode: 'genshin',
+        uid: '812468719',
+        fetchedAt: '2026-11-15T14:43:29.060Z',
+        cards: [{ characterId: 10000098, name: 'クロリンデ', score: 160.8, pngBase64 }],
+      })),
+    );
+    const result = await callIvrmGameAccounts(
+      guild,
+      user,
+      { action: 'card', gameCode: 'genshin', characterId: '10000098' },
+      config,
+      (diagnostic) => {
+        diagnostics.push(diagnostic);
+      },
+    );
+    expect(result).toMatchObject({ status: 'ok', action: 'card' });
+    expect(diagnostics).toEqual([]);
+  });
+
   it('accepts a card body above the score cap but rejects one above the card cap', async () => {
     // ~100 KiB of valid PNG-prefixed base64: over the 64 KiB score cap,
     // well under the card cap.
