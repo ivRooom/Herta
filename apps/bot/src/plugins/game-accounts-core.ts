@@ -1025,21 +1025,136 @@ export function scoreTargetBuildId(
   return selectedTargetProfile(character, state)?.buildId ?? null;
 }
 
-/** プロファイルセレクト (詳細表示) の選択肢: モード×ビルドの組合せ。 */
+/**
+ * プロファイルセレクトの値 (#1302、S7 拡張3)。同一 build・mode でも
+ * 武器条件が違えば別プロファイルなので、値に武器条件を含めて一意に
+ * する: `mode:buildId:kind`、kind='weapon' のときは
+ * `mode:buildId:weapon:<weaponId>` (weaponId は URI エンコード)。
+ * 状態トークンの buildIndex もこの候補順 (モード内の API 返却順) の
+ * index であり、武器バリアントは別エントリとして一意に指せる。
+ */
+export function scoreProfileValue(profile: BuildScoreTargetProfile): string {
+  return profile.weaponConditionKind === 'weapon'
+    ? `${profile.mode}:${profile.buildId}:weapon:${encodeURIComponent(profile.weaponId)}`
+    : `${profile.mode}:${profile.buildId}:${profile.weaponConditionKind}`;
+}
+
+/** セレクト値の分解結果。weaponConditionKind が null のものは旧形式。 */
+export interface ScoreProfileValueParts {
+  mode: 'normal' | 'hard';
+  buildId: string;
+  weaponConditionKind: string | null;
+  weaponId: string | null;
+}
+
+/**
+ * セレクト値を分解する。S7 拡張3 以前に投稿されたメッセージの
+ * 旧形式 `mode:buildId` も受け付け、武器条件なし (null) として返す
+ * (呼び出し側は武器条件を問わず buildId の先頭一致で解決する
+ * fail-soft)。解釈できない値は null。
+ */
+export function parseScoreProfileValue(value: string): ScoreProfileValueParts | null {
+  const parts = value.split(':');
+  const [mode, buildId, kind, rawWeaponId] = parts;
+  if (mode !== 'normal' && mode !== 'hard') return null;
+  if (!buildId) return null;
+  if (parts.length === 2) return { mode, buildId, weaponConditionKind: null, weaponId: null };
+  if (parts.length === 3) {
+    if (!kind) return null;
+    return { mode, buildId, weaponConditionKind: kind, weaponId: null };
+  }
+  if (parts.length === 4 && kind === 'weapon' && rawWeaponId) {
+    try {
+      return {
+        mode,
+        buildId,
+        weaponConditionKind: kind,
+        weaponId: decodeURIComponent(rawWeaponId),
+      };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * セレクト値が指すプロファイルを、モード内候補の index で解決する
+ * (#1302)。新形式は武器条件まで一致するものを探し、旧形式は
+ * buildId の先頭一致 (従来どおり) で解決する。見つからなければ
+ * null で、例外にはしない。
+ */
+export function resolveScoreProfileValue(
+  character: ShowcaseCharacterScore,
+  value: string,
+): { mode: 'normal' | 'hard'; index: number } | null {
+  const parsed = parseScoreProfileValue(value);
+  if (!parsed) return null;
+  const candidates = scoreTargetProfiles(character, parsed.mode);
+  const index = candidates.findIndex((profile) => {
+    if (profile.buildId !== parsed.buildId) return false;
+    if (parsed.weaponConditionKind === null) return true;
+    if (profile.weaponConditionKind !== parsed.weaponConditionKind) return false;
+    return parsed.weaponConditionKind !== 'weapon' || profile.weaponId === (parsed.weaponId ?? '');
+  });
+  return index < 0 ? null : { mode: parsed.mode, index };
+}
+
+/**
+ * 巡回ボタンが次に指すべき buildIndex (1 始まり)。現在選択中の
+ * プロファイルを武器条件込みの同一性で特定し、モード内の全候補を
+ * 一巡する (#1302)。候補が2件未満なら null。
+ */
+export function nextScoreProfileBuildIndex(
+  character: ShowcaseCharacterScore,
+  state: ScoreViewState,
+): number | null {
+  const candidates = scoreTargetProfiles(character, state.mode);
+  if (candidates.length < 2) return null;
+  const selected = selectedTargetProfile(character, state);
+  const currentIndex = selected
+    ? candidates.findIndex((profile) => scoreProfileValue(profile) === scoreProfileValue(selected))
+    : -1;
+  return ((currentIndex + 1) % candidates.length) + 1;
+}
+
+function scoreProfileWeaponLabel(profile: BuildScoreTargetProfile): string {
+  return profile.weaponConditionKind === 'any'
+    ? '武器条件なし'
+    : profile.weaponConditionKind === 'signature'
+      ? 'モチーフ武器前提'
+      : '指定武器前提';
+}
+
+/** プロファイルセレクト (詳細表示) の選択肢: モード×ビルド×武器条件の組合せ。 */
 export function scoreProfileOptions(
   character: ShowcaseCharacterScore,
 ): { value: string; label: string; description: string }[] {
-  return (character.targetProfiles ?? [])
-    .map((profile) => ({
-      value: `${profile.mode}:${profile.buildId}`,
-      label: `${profile.mode === 'hard' ? 'ガチ' : '通常'}・${profile.buildName || profile.buildId}`,
-      description:
-        profile.weaponConditionKind === 'any'
-          ? '武器条件なし'
-          : profile.weaponConditionKind === 'signature'
-            ? 'モチーフ武器条件'
-            : '指定武器条件',
-    }))
+  const profiles = character.targetProfiles ?? [];
+  // 同一 mode・buildId の候補が複数あるときだけ、ラベルにも武器条件を
+  // 付けて見分けられるようにする。バリアントが無いプロファイルの
+  // ラベルは従来どおり。
+  const groupCounts = new Map<string, number>();
+  for (const profile of profiles) {
+    const key = `${profile.mode}:${profile.buildId}`;
+    groupCounts.set(key, (groupCounts.get(key) ?? 0) + 1);
+  }
+  return profiles
+    .map((profile) => {
+      const duplicated = (groupCounts.get(`${profile.mode}:${profile.buildId}`) ?? 0) > 1;
+      return {
+        value: scoreProfileValue(profile),
+        label:
+          `${profile.mode === 'hard' ? 'ガチ' : '通常'}・${profile.buildName || profile.buildId}` +
+          (duplicated ? `・${scoreProfileWeaponLabel(profile)}` : ''),
+        description:
+          profile.weaponConditionKind === 'any'
+            ? '武器条件なし'
+            : profile.weaponConditionKind === 'signature'
+              ? 'モチーフ武器条件'
+              : '指定武器条件',
+      };
+    })
     .slice(0, 25);
 }
 
@@ -1099,6 +1214,10 @@ export function buildTargetProfileField(
   });
   if (profile.weaponMatch === 'unmatched') lines.push('武器条件に一致していません');
   if (profile.weaponMatch === 'unknown') lines.push('武器条件は判定できません');
+  // 前提注記 (#1302、S7 拡張3)。Member の notes と同じ並び・文言で、
+  // 戦闘中バフ込み等の数値の前提が Discord でも読めるようにする。
+  if (profile.levelRequirement) lines.push(profile.levelRequirement);
+  if (profile.conditionNote) lines.push(profile.conditionNote);
   if (profile.source.name)
     lines.push(
       `出典：${profile.source.name}${profile.source.checkedOn ? `（${profile.source.checkedOn}確認）` : ''}`,
