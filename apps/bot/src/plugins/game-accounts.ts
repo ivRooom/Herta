@@ -39,7 +39,10 @@ import {
   isScoreViewDefaultState,
   parseScoreViewStateToken,
   SCORE_VIEW_DEFAULT_STATE,
+  nextScoreProfileBuildIndex,
+  resolveScoreProfileValue,
   scoreProfileOptions,
+  scoreProfileValue,
   scoreTargetBuildId,
   scoreTargetProfiles,
   scoreViewStateToken,
@@ -590,7 +593,7 @@ function scoreProfileSelectRow(
           .setLabel(option.label)
           .setDescription(option.description)
           .setValue(option.value)
-          .setDefault(selected !== null && option.value === `${selected.mode}:${selected.buildId}`),
+          .setDefault(selected !== null && option.value === scoreProfileValue(selected)),
       ),
     );
   return new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu);
@@ -1293,13 +1296,13 @@ export async function handleGameAccountsScoreProfileSelect(
     (state, result) => {
       const character = result.characters.find((entry) => entry.id === parsed.characterId);
       if (!character) return null;
-      const [mode, buildId] = value.split(':');
-      if (mode !== 'normal' && mode !== 'hard') return null;
-      const index = scoreTargetProfiles(character, mode).findIndex(
-        (profile) => profile.buildId === buildId,
-      );
-      if (index < 0) return null;
-      return { ...state, view: 'detail', mode, buildIndex: index + 1 };
+      // #1302: the value carries the weapon condition, so the any /
+      // signature variants of one build resolve to distinct indices.
+      // Legacy values (`mode:buildId`, posted before #1302) resolve
+      // fail-soft to the first profile of that build.
+      const selection = resolveScoreProfileValue(character, value);
+      if (!selection) return null;
+      return { ...state, view: 'detail', mode: selection.mode, buildIndex: selection.index + 1 };
     },
     callApi,
   );
@@ -1334,14 +1337,12 @@ export async function handleGameAccountsScoreViewButton(
           return { ...state, headline: state.headline === 'build' ? 'legacy' : 'build' };
         case 'build': {
           if (!character) return null;
-          const candidates = scoreTargetProfiles(character, state.mode);
-          if (candidates.length < 2) return null;
-          const selected = selectedTargetProfile(character, state);
-          const currentIndex = selected
-            ? candidates.findIndex((profile) => profile.buildId === selected.buildId)
-            : -1;
-          const nextIndex = (currentIndex + 1) % candidates.length;
-          return { ...state, buildIndex: nextIndex + 1 };
+          // #1302: cycle by full profile identity (build + weapon
+          // condition), so any / signature variants are each visited
+          // instead of the cycle bouncing between the same pair.
+          const nextBuildIndex = nextScoreProfileBuildIndex(character, state);
+          if (nextBuildIndex === null) return null;
+          return { ...state, buildIndex: nextBuildIndex };
         }
       }
     },

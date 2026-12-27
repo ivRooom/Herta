@@ -33,6 +33,12 @@ import {
   isScoreFormula,
   isShowcaseSupported,
   buildBuildScoreField,
+  buildTargetProfileField,
+  nextScoreProfileBuildIndex,
+  parseScoreProfileValue,
+  resolveScoreProfileValue,
+  scoreProfileOptions,
+  scoreProfileValue,
   buildScoreCardSummaryEmbed,
   buildScoreCharacterFields,
   buildScoreDetailEmbed,
@@ -1374,6 +1380,106 @@ describe('build score view state (#3385 S6)', () => {
         SCORE_VIEW_DEFAULT_STATE,
       ).some((field) => field.name.startsWith('目標')),
     ).toBe(false);
+  });
+
+  // #1302 (S7 ext 3): one build+mode can carry both an `any` and a
+  // `signature` profile; the select value must tell them apart.
+  const signatureProfile = {
+    ...targetProfile,
+    weaponConditionKind: 'signature',
+    weaponMatch: 'unknown',
+    levelRequirement: 'Lv.90以上',
+    conditionNote: '戦闘中バフ込みの数値です（出典明記）',
+  };
+  const variantCharacter = {
+    ...character,
+    targetProfiles: [targetProfile, signatureProfile],
+  };
+
+  it('gives weapon variants distinct select values and labels (#1302)', () => {
+    const options = scoreProfileOptions(variantCharacter);
+    expect(options.map((option) => option.value)).toEqual(['normal:b1:any', 'normal:b1:signature']);
+    expect(new Set(options.map((option) => option.value)).size).toBe(2);
+    expect(options[0]?.label).toContain('武器条件なし');
+    expect(options[1]?.label).toContain('モチーフ武器前提');
+    expect(scoreProfileValue(signatureProfile)).toBe('normal:b1:signature');
+    // A character without variants keeps the legacy label shape.
+    const single = scoreProfileOptions(character);
+    expect(single[0]?.label).toBe('通常・標準ビルド');
+    expect(single[0]?.value).toBe('normal:b1:any');
+  });
+
+  it('resolves each weapon variant separately from its select value (#1302)', () => {
+    expect(resolveScoreProfileValue(variantCharacter, 'normal:b1:any')).toEqual({
+      mode: 'normal',
+      index: 0,
+    });
+    expect(resolveScoreProfileValue(variantCharacter, 'normal:b1:signature')).toEqual({
+      mode: 'normal',
+      index: 1,
+    });
+    expect(
+      selectedTargetProfile(variantCharacter, { ...SCORE_VIEW_DEFAULT_STATE, buildIndex: 2 })
+        ?.weaponConditionKind,
+    ).toBe('signature');
+    // A specific-weapon profile round-trips through the encoded value.
+    const weaponProfile = {
+      ...targetProfile,
+      weaponConditionKind: 'weapon',
+      weaponId: 'w:1',
+      weaponMatch: 'matched',
+    };
+    const weaponCharacter = { ...character, targetProfiles: [weaponProfile] };
+    expect(scoreProfileValue(weaponProfile)).toBe('normal:b1:weapon:w%3A1');
+    expect(resolveScoreProfileValue(weaponCharacter, 'normal:b1:weapon:w%3A1')).toEqual({
+      mode: 'normal',
+      index: 0,
+    });
+    expect(resolveScoreProfileValue(weaponCharacter, 'normal:b1:any')).toBeNull();
+  });
+
+  it('cycles through every weapon variant exactly once (#1302)', () => {
+    const at = (buildIndex: number) => ({ ...SCORE_VIEW_DEFAULT_STATE, buildIndex });
+    expect(nextScoreProfileBuildIndex(variantCharacter, at(1))).toBe(2);
+    expect(nextScoreProfileBuildIndex(variantCharacter, at(2))).toBe(1);
+    // Fewer than two candidates in the mode: no cycling.
+    expect(nextScoreProfileBuildIndex(character, at(1))).toBeNull();
+    expect(nextScoreProfileBuildIndex(variantCharacter, { ...at(1), mode: 'hard' })).toBeNull();
+  });
+
+  it('shows levelRequirement and conditionNote on the target field (#1302)', () => {
+    const field = buildTargetProfileField(variantCharacter, {
+      ...SCORE_VIEW_DEFAULT_STATE,
+      buildIndex: 2,
+    });
+    expect(field?.value).toContain('Lv.90以上');
+    expect(field?.value).toContain('戦闘中バフ込みの数値です（出典明記）');
+    // The existing target rows and source line stay intact.
+    expect(field?.value).toContain('会心率 58.2pt / 目標 60pt ・ 不足（あと 1.8pt）');
+    expect(field?.value).toContain('出典：攻略ガイド（2026-12-20確認）');
+    // Profiles without notes render exactly as before.
+    const plain = buildTargetProfileField(character, SCORE_VIEW_DEFAULT_STATE);
+    expect(plain?.value).not.toContain('Lv.90以上');
+    expect(plain?.value).not.toContain('戦闘中バフ込み');
+  });
+
+  it('resolves legacy select values fail-soft (#1302)', () => {
+    // Values posted before #1302 carry no weapon condition; they
+    // resolve to the first profile of the build instead of throwing.
+    expect(parseScoreProfileValue('normal:b1')).toEqual({
+      mode: 'normal',
+      buildId: 'b1',
+      weaponConditionKind: null,
+      weaponId: null,
+    });
+    expect(resolveScoreProfileValue(variantCharacter, 'normal:b1')).toEqual({
+      mode: 'normal',
+      index: 0,
+    });
+    expect(resolveScoreProfileValue(variantCharacter, 'hard:b1')).toBeNull();
+    expect(resolveScoreProfileValue(variantCharacter, 'garbage')).toBeNull();
+    expect(parseScoreProfileValue('sideways:b1:any')).toBeNull();
+    expect(parseScoreProfileValue('normal:b1:weapon:%E0%A4%A')).toBeNull();
   });
 
   it('uses cardAvailable for the switcher when the API provides it', () => {
