@@ -1983,8 +1983,22 @@ describe('score build-score controls (#3385 S6)', () => {
 
 describe('S8-HERTA: autocomplete, detail paging and abnormal cases (#1305)', () => {
   const catalogue = [
-    { id: 'genshin.relicer.def', labelJa: '防御（固定値込み）', version: 1, family: 'relicer' },
-    { id: 'genshin.relicer.atk', labelJa: '攻撃（固定値込み）', version: 1, family: 'relicer' },
+    {
+      id: 'genshin.relicer.def',
+      labelJa: '防御（固定値込み）',
+      version: 1,
+      family: 'relicer',
+      sourceUrl: 'https://example.com/relicer',
+      descriptionJa: '固定値も含めて評価する',
+    },
+    {
+      id: 'genshin.relicer.atk',
+      labelJa: '攻撃（固定値込み）',
+      version: 1,
+      family: 'relicer',
+      sourceUrl: 'https://example.com/relicer',
+      descriptionJa: '固定値も含めて評価する',
+    },
   ];
   const acResult: ScoreResult = { ...scoreResult, buildScoreFormulas: catalogue };
 
@@ -2002,7 +2016,8 @@ describe('S8-HERTA: autocomplete, detail paging and abnormal cases (#1305)', () 
       options: {
         getSubcommand: () => options.subcommand ?? 'score',
         getFocused: () => ({ name: 'formula', value: options.focusedValue ?? '' }),
-        getString: (name: string) => (name === 'game' ? (options.game ?? 'genshin') : null),
+        getString: (name: string) =>
+          name === 'game' ? (options.game === undefined ? 'genshin' : options.game) : null,
       },
       async respond(choices: Array<{ name: string; value: string }>) {
         responded.push(choices);
