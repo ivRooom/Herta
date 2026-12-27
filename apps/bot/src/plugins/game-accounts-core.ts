@@ -669,12 +669,16 @@ export function buildScoreCharacterEmbed(
   if (position >= 0 && switcher.length > 1)
     footerParts.push(`${position + 1} / ${switcher.length}`);
   const fields = [buildCharacterScoreField(result.gameCode, character, formula)];
-  // #3385 S6: with the build-score headline the embed also
-  // carries the API's build-score block and the selected
-  // target profile. The legacy headline keeps the exact
-  // pre-S6 single-field shape.
-  if (state?.headline === 'build')
-    fields.push(...buildScoreCharacterFields(result.gameCode, character, state));
+  // #3385 S6: the embed also carries the API's build-score
+  // block and the selected target profile. #3508: whenever the
+  // character has a build score the block is always carried —
+  // the headline gate was abolished with the toggle. Characters
+  // without a build score keep the exact pre-S6 single-field
+  // shape.
+  if (character.buildScore)
+    fields.push(
+      ...buildScoreCharacterFields(result.gameCode, character, state ?? SCORE_VIEW_DEFAULT_STATE),
+    );
   return {
     title,
     color: EMBED_COLOR_PRIMARY,
@@ -706,15 +710,19 @@ export function buildScoreCardSummaryEmbed(
   const title = truncate(`🎮 ${name}の${scoreLabel(result.gameCode)}`, MAX_EMBED_TITLE_CHARS);
   const label = character.name ?? `キャラクターID ${character.id}`;
   const buildScore = character.buildScore ?? null;
-  const buildHeadline = buildScore !== null && state?.headline === 'build';
+  // #3508: whenever a build score exists it is the headline —
+  // the legacy headline was abolished so the card PNG (which
+  // draws the build-score view) and the text can never disagree.
+  // Characters without a build score keep the legacy field.
+  const buildHeadline = buildScore !== null;
   // The legacy headline reuses the full character field's name
   // verbatim, so the summary shows exactly the same score label
   // and value as the text view for the selected formula (CV /
   // rolls / role) — never a differently computed number.
   let fieldName: string;
-  if (buildScore && buildHeadline && buildScore.kind === 'score' && buildScore.total !== null) {
+  if (buildScore && buildScore.kind === 'score' && buildScore.total !== null) {
     fieldName = `${label} Lv.${character.level} ・ ビルドスコア ${buildScore.total.toFixed(1)}`;
-  } else if (buildScore && buildHeadline && buildScore.kind === 'contribution_only') {
+  } else if (buildScore && buildScore.kind === 'contribution_only') {
     fieldName = `${label} Lv.${character.level} ・ 装備寄与（スコア換算なし）`;
   } else {
     fieldName = buildCharacterScoreField(result.gameCode, character, formula).name;
@@ -726,9 +734,6 @@ export function buildScoreCardSummaryEmbed(
     lines.push(`従来スコア ${character.artifactScore.total.toFixed(1)}`);
   }
   if (buildScore) {
-    if (!buildHeadline && buildScore.kind === 'score' && buildScore.total !== null) {
-      lines.push(`ビルドスコア ${buildScore.total.toFixed(1)}`);
-    }
     const selected =
       state && state.buildFormula !== 'auto'
         ? ((result.buildScoreFormulas ?? []).find((entry) => entry.id === state.buildFormula)
@@ -739,7 +744,9 @@ export function buildScoreCardSummaryEmbed(
     lines.push(`計算基準：${selected} ・ 設定版 ${buildScore.settingsVersion}`);
     if (buildScore.selection.provisional) lines.push('計算基準は暫定表示です');
   }
-  if (formula !== 'cv') lines.push(`計算方法：${scoreFormulaLabel(formula)}`);
+  // #3508: no 計算方法 line — the legacy formula no longer
+  // drives anything in this view (its select was removed), so
+  // naming it would suggest a choice that does not exist.
   if (lines.length === 0) lines.push('詳細は「詳細表示」で確認できます');
   const switcher = scoreSwitcherCharacters(result);
   const position = switcher.findIndex((entry) => entry.id === characterId);
@@ -767,9 +774,11 @@ export function buildUnsupportedScoreEmbed(gameCode: string): GameEmbed {
 }
 
 // ---------------------------------------------------------------------------
-// スコア計算方法の切替 (#1366 S2/S3)。ビルドカード PNG は API 側が
-// formula を受けて描き分ける。切替 UI はプラグイン側の StringSelectMenu
-// で、ここでは選択肢・既定値・カード要求の組み立てだけを持つ。
+// スコア計算方法の語彙 (#1366 S2/S3)。#3508 で切替 UI
+// (StringSelectMenu) は廃止し、計算方法は計算基準に一本化した。
+// この語彙は、ビルドスコアを持たないキャラの従来テキスト表示と、
+// 旧メッセージの formula 付き custom id の解釈のために残す
+// (API の formula パラメータ自体も互換のため存続する)。
 // ランキングの formula (cv/rolls) とは別物で、こちらにはロール最適化
 // (role) がある。
 // ---------------------------------------------------------------------------
@@ -801,6 +810,11 @@ export function isScoreFormula(value: string): value is GameScoreFormula {
 /**
  * card アクションの入力。formula は常時明示する (API の既定は cv だが、
  * 表示中の計算方法と要求がずれないよう状態をそのまま送る)。
+ * #3508 以降、状態がある場合は目標モード (と対象ビルド) を常時
+ * 送る: API は buildFormula の存在でビルドスコア描画に切り替わる
+ * ため、見出しが従来表示だった頃の「build のときだけ送る」ゲート
+ * は、カードだけ CV のままになる食い違いの原因だった。見出しは
+ * ビルドスコアに一本化されたので、ゲートは廃止した。
  */
 export function scoreCardRequestInput(
   gameCode: string,
@@ -814,10 +828,8 @@ export function scoreCardRequestInput(
     // The build-score selection rides along so the card's
     // buildScore block matches the embed's (#3385 S6).
     input.buildFormula = state.buildFormula;
-    if (state.headline === 'build') {
-      input.buildScoreMode = state.mode;
-      if (targetBuildId) input.buildScoreBuild = targetBuildId;
-    }
+    input.buildScoreMode = state.mode;
+    if (targetBuildId) input.buildScoreBuild = targetBuildId;
   }
   return input;
 }
@@ -841,6 +853,11 @@ export interface ScoreViewState {
   mode: 'normal' | 'hard';
   /** 目標ビルドの index (モード内、1 始まり)。0 は自動選択。 */
   buildIndex: number;
+  /**
+   * 見出し種別。#3508 でビルドスコアに一本化され、常に 'build'。
+   * 型とトークンの桁は旧メッセージ互換のために残す ('legacy' は
+   * 過去のトークン・状態にだけ現れ、表示は build に倒れる)。
+   */
   headline: 'legacy' | 'build';
 }
 
@@ -851,16 +868,23 @@ export function isScoreViewDefaultState(state: ScoreViewState): boolean {
     state.view === 'card' &&
     state.mode === 'normal' &&
     state.buildIndex === 0 &&
-    state.headline === 'legacy'
+    state.headline === 'build'
   );
 }
 
+// #3508: the headline is always the build score (the legacy
+// headline toggle was abolished), so the default state carries
+// headline 'build'. Tokens written before #3508 may still carry
+// 'l'; parsing normalises them to 'build' (see
+// parseScoreViewStateToken), and the token writer always emits
+// 'b', so old messages converge to the unified view on the
+// first interaction.
 export const SCORE_VIEW_DEFAULT_STATE: ScoreViewState = {
   buildFormula: 'auto',
   view: 'card',
   mode: 'normal',
   buildIndex: 0,
-  headline: 'legacy',
+  headline: 'build',
 };
 
 /**
@@ -884,7 +908,9 @@ export function scoreViewStateToken(
     state.view === 'detail' ? 'd' : 'c',
     state.mode === 'hard' ? 'h' : 'n',
     state.buildIndex.toString(36),
-    state.headline === 'build' ? 'b' : 'l',
+    // #3508: the headline is unified to the build score; the
+    // token always writes 'b'.
+    'b',
   ].join('');
 }
 
@@ -901,7 +927,9 @@ export function parseScoreViewStateToken(
     view: token[2] === 'd' ? 'detail' : 'card',
     mode: token[3] === 'h' ? 'hard' : 'normal',
     buildIndex: parseInt(token[4] as string, 36),
-    headline: token[5] === 'b' ? 'build' : 'legacy',
+    // #3508: a pre-unification 'l' token still parses, but the
+    // headline is always the build score now.
+    headline: 'build',
   };
 }
 

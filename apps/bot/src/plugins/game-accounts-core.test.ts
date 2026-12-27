@@ -1510,7 +1510,7 @@ describe('build score view state (#3385 S6)', () => {
     expect(embed.footer?.text).toContain('表示：詳細');
   });
 
-  it('extends the card request only for a non-default state', () => {
+  it('extends the card request with the build-score keys whenever a state rides along (#3508)', () => {
     expect(scoreCardRequestInput('genshin', '10000098', 'cv')).toEqual({
       action: 'card',
       gameCode: 'genshin',
@@ -1534,6 +1534,9 @@ describe('build score view state (#3385 S6)', () => {
       buildScoreMode: 'normal',
       buildScoreBuild: 'b1',
     });
+    // #3508: the mode rides along even without a build headline
+    // state — the headline gate made the PNG draw CV while the
+    // text named the build score.
     expect(
       scoreCardRequestInput('genshin', '10000098', 'cv', {
         ...SCORE_VIEW_DEFAULT_STATE,
@@ -1545,6 +1548,7 @@ describe('build score view state (#3385 S6)', () => {
       characterId: '10000098',
       formula: 'cv',
       buildFormula: 'genshin_def_pct',
+      buildScoreMode: 'normal',
     });
   });
 
@@ -1570,7 +1574,10 @@ describe('build score view state (#3385 S6)', () => {
       ...SCORE_VIEW_DEFAULT_STATE,
       buildFormula: 'genshin_atk_pct',
     });
-    expect(summary?.fields?.[0]?.value).toContain('ビルドスコア 47.6');
+    // #3508: the build score is always the headline (field
+    // name); the legacy score stays as a line next to it.
+    expect(summary?.fields?.[0]?.name).toContain('ビルドスコア 47.6');
+    expect(summary?.fields?.[0]?.value).toContain('従来スコア 160.8');
     expect(summary?.fields?.[0]?.value).toContain('計算基準：攻撃%簡易');
     expect(buildScoreCardSummaryEmbed(result, 'missing', 'cv')).toBeNull();
   });

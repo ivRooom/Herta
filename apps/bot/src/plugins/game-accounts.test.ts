@@ -645,37 +645,37 @@ describe('score card failure visibility (#1296 H-2)', () => {
   });
 });
 
-describe('score view formula dropdown (#1366 S3)', () => {
-  function selectRowJson(components: unknown): Record<string, unknown> | undefined {
-    const rows = componentsJson(components);
-    const last = rows.at(-1);
-    const menu = (last?.components as Array<Record<string, unknown>> | undefined)?.[0];
-    return menu;
-  }
-
-  it('renders the card with the chosen formula and carries it in every control', async () => {
+describe('score view formula state (#1366 S3, #3508 でセレクト廃止)', () => {
+  it('renders the card with the build-score keys and no legacy formula select', async () => {
     const api = makeScoreApi();
     const view = await buildScoreViewReply(guild, user, scoreResult, undefined, 'role', api);
 
+    // #3508: the card request always carries the build-score
+    // display keys (auto selection, normal mode in the default
+    // state); the legacy formula still rides along for API
+    // compatibility but no longer selects anything.
     expect(api).toHaveBeenCalledWith(guild, user, {
       action: 'card',
       gameCode: 'genshin',
       characterId: '10000098',
       formula: 'role',
+      buildFormula: 'auto',
+      buildScoreMode: 'normal',
     });
     expect(view.files).toHaveLength(1);
     // The character buttons carry the formula so a character switch
-    // keeps it; the dropdown shows it as the current selection.
+    // keeps the id shape; there is no formula dropdown any more.
     const buttons = componentsJson(view.components).flatMap(rowButtons);
     expect(buttons.map((button) => button.custom_id)).toEqual([
       `game-accounts:score:${user}:genshin:10000098:role`,
       `game-accounts:score:${user}:genshin:10000046:role`,
     ]);
-    const menu = selectRowJson(view.components);
-    expect(menu?.custom_id).toBe(`game-accounts:score-formula:${user}:genshin:10000098:role`);
-    const options = menu?.options as Array<{ value: string; default?: boolean }>;
-    expect(options.map((option) => option.value)).toEqual(['cv', 'rolls', 'role']);
-    expect(options.find((option) => option.default)?.value).toBe('role');
+    const ids = componentsJson(view.components).flatMap((row) =>
+      ((row.components as Array<Record<string, unknown>>) ?? []).map((c) => c.custom_id),
+    );
+    expect(
+      ids.some((id) => typeof id === 'string' && id.startsWith('game-accounts:score-formula:')),
+    ).toBe(false);
     // The embed follows the formula too: without a stored role score
     // it says so instead of showing CV numbers.
     expect(JSON.stringify(view.embeds)).toContain('ロール最適化 未計算');
@@ -693,8 +693,8 @@ describe('score view formula dropdown (#1366 S3)', () => {
       })),
     };
     const view = await buildScoreViewReply(guild, user, sixScored, undefined, 'cv', api);
-    // Two button rows (5 + 1) plus the formula dropdown row.
-    expect(view.components).toHaveLength(3);
+    // Two button rows (5 + 1); the formula dropdown row is gone (#3508).
+    expect(view.components).toHaveLength(2);
     expect(componentsJson(view.components).flatMap(rowButtons)).toHaveLength(6);
   });
 
@@ -714,14 +714,20 @@ describe('score view formula dropdown (#1366 S3)', () => {
         gameCode: 'genshin',
         characterId: '10000046',
         formula: 'rolls',
+        buildFormula: 'auto',
+        buildScoreMode: 'normal',
       },
       undefined,
       expect.any(Function),
     );
     const result = calls.filter((call) => call.method === 'editReply').at(-1);
     expect(JSON.stringify(result?.options?.embeds)).toContain('有効ロール数 3');
-    const menu = selectRowJson(result?.options?.components);
-    expect(menu?.custom_id).toBe(`game-accounts:score-formula:${user}:genshin:10000046:rolls`);
+    const ids = componentsJson(result?.options?.components).flatMap((row) =>
+      ((row.components as Array<Record<string, unknown>>) ?? []).map((c) => c.custom_id),
+    );
+    expect(
+      ids.some((id) => typeof id === 'string' && id.startsWith('game-accounts:score-formula:')),
+    ).toBe(false);
   });
 
   it('treats a legacy three-part button id as the default formula', async () => {
@@ -739,6 +745,8 @@ describe('score view formula dropdown (#1366 S3)', () => {
         gameCode: 'genshin',
         characterId: '10000046',
         formula: 'cv',
+        buildFormula: 'auto',
+        buildScoreMode: 'normal',
       },
       undefined,
       expect.any(Function),
@@ -817,6 +825,9 @@ describe('game accounts score formula dropdown handler', () => {
     await handleGameAccountsScoreFormulaSelect(makeContext(), fake.interaction, api);
 
     expect(api).toHaveBeenCalledWith(guild, user, { action: 'score', gameCode: 'genshin' });
+    // #3508: even on the legacy formula path (old messages), the
+    // rebuilt view's card request carries the build-score
+    // display keys — the unified view has no legacy select.
     expect(api).toHaveBeenCalledWith(
       guild,
       user,
@@ -825,6 +836,8 @@ describe('game accounts score formula dropdown handler', () => {
         gameCode: 'genshin',
         characterId: '10000098',
         formula: 'rolls',
+        buildFormula: 'auto',
+        buildScoreMode: 'normal',
       },
       undefined,
       expect.any(Function),
@@ -1697,13 +1710,17 @@ describe('score build-score controls (#3385 S6)', () => {
   it('shows the build select and view controls in the default state (#1295 H-1)', async () => {
     const api = makeS6Api();
     const view = await buildScoreViewReply(guild, user, s6Result, undefined, 'cv', api);
-    // The card request keeps the pre-S6 shape in the default state
-    // (no build keys); only the component rows changed.
+    // #3508: the card request carries the build-score keys even
+    // in the default state, so the PNG draws the build score the
+    // summary names (previously it kept the pre-S6 shape and drew
+    // the CV score — the card/text mismatch Kanata reported).
     expect(api).toHaveBeenCalledWith(guild, user, {
       action: 'card',
       gameCode: 'genshin',
       characterId: '10000098',
       formula: 'cv',
+      buildFormula: 'auto',
+      buildScoreMode: 'normal',
     });
     const buttons = componentsJson(view.components).flatMap(rowButtons);
     // The character buttons keep their tokenless legacy ids; the
@@ -1742,8 +1759,9 @@ describe('score build-score controls (#3385 S6)', () => {
     // rows whenever the state returned to the default, so switching
     // the headline back to the legacy score made the build select
     // disappear. The token below is the build-headline state
-    // (x0cn0b); pressing the headline toggle returns to the default
-    // state, and the build select must still be there.
+    // (x0cn0b); since #3508 the headline button no longer toggles
+    // (it converges to the build headline), and the build select
+    // must still be there either way.
     const timeline: string[] = [];
     const api = makeS6Api();
     const { calls, interaction } = makeScoreInteraction('10000098', user, timeline);
@@ -1778,8 +1796,9 @@ describe('score build-score controls (#3385 S6)', () => {
       })),
     };
     const view = await buildScoreViewReply(guild, user, sixScored, undefined, 'cv', api);
-    // 2 character rows + legacy select + build select + view buttons.
-    expect(view.components).toHaveLength(5);
+    // 2 character rows + build select + view buttons (the legacy
+    // select row is gone since #3508).
+    expect(view.components).toHaveLength(4);
     const ids = componentsJson(view.components).flatMap((row) =>
       ((row.components as Array<Record<string, unknown>>) ?? []).map((c) => c.custom_id),
     );
