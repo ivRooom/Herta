@@ -1693,9 +1693,11 @@ describe('score build-score controls (#3385 S6)', () => {
     expect(JSON.stringify(view.embeds)).toContain('ビルドスコア 47.6');
   });
 
-  it('keeps the exact legacy shape for the default state even with a catalogue', async () => {
+  it('shows the build select and view controls in the default state (#1295 H-1)', async () => {
     const api = makeS6Api();
     const view = await buildScoreViewReply(guild, user, s6Result, undefined, 'cv', api);
+    // The card request keeps the pre-S6 shape in the default state
+    // (no build keys); only the component rows changed.
     expect(api).toHaveBeenCalledWith(guild, user, {
       action: 'card',
       gameCode: 'genshin',
@@ -1703,10 +1705,86 @@ describe('score build-score controls (#3385 S6)', () => {
       formula: 'cv',
     });
     const buttons = componentsJson(view.components).flatMap(rowButtons);
-    expect(buttons.map((button) => button.custom_id)).toEqual([
+    // The character buttons keep their tokenless legacy ids; the
+    // view-toggle buttons are additional rows from H-1.
+    expect(
+      buttons
+        .map((button) => button.custom_id)
+        .filter((id) => typeof id === 'string' && id.startsWith('game-accounts:score:')),
+    ).toEqual([
       `game-accounts:score:${user}:genshin:10000098:cv`,
       `game-accounts:score:${user}:genshin:10000046:cv`,
     ]);
+    const ids = componentsJson(view.components).flatMap((row) =>
+      ((row.components as Array<Record<string, unknown>>) ?? []).map((c) => c.custom_id),
+    );
+    // The build-score formula select is visible from the first
+    // reply, with tokenless (legacy-shaped) custom ids.
+    expect(ids.some((id) => id === `game-accounts:score-build:${user}:genshin:10000098:cv`)).toBe(
+      true,
+    );
+    expect(
+      ids.some((id) => typeof id === 'string' && id.startsWith('game-accounts:score-view:')),
+    ).toBe(true);
+    // With the PNG card attached, the embed is the summary: the
+    // build score and the selected formula, no per-piece detail.
+    expect(view.files).toHaveLength(1);
+    const embedJson = JSON.stringify(view.embeds);
+    expect(embedJson).toContain('ビルドスコア 47.6');
+    expect(embedJson).toContain('計算基準：');
+    expect(embedJson).not.toContain('CV 34.9');
+  });
+
+  it('keeps the build select after a headline toggle returns the state to the default (#1295 H-1)', async () => {
+    // Regression for the canary finding: the state token round-trip
+    // itself was sound, but the old display gate dropped the extra
+    // rows whenever the state returned to the default, so switching
+    // the headline back to the legacy score made the build select
+    // disappear. The token below is the build-headline state
+    // (x0cn0b); pressing the headline toggle returns to the default
+    // state, and the build select must still be there.
+    const timeline: string[] = [];
+    const api = makeS6Api();
+    const { calls, interaction } = makeScoreInteraction('10000098', user, timeline);
+    interaction.customId = `game-accounts:score-view:headline:${user}:genshin:10000098:cv:x0cn0b`;
+    const withFollowUp = {
+      ...interaction,
+      async followUp(options: { content: string; flags: number }) {
+        timeline.push('followUp');
+        calls.push({ method: 'followUp', options });
+      },
+    };
+
+    await handleGameAccountsScoreViewButton(makeContext(), withFollowUp as never, api);
+
+    const edit = calls.filter((call) => call.method === 'editReply').at(-1);
+    const ids = componentsJson(edit?.options?.components).flatMap((row) =>
+      ((row.components as Array<Record<string, unknown>>) ?? []).map((c) => c.custom_id),
+    );
+    expect(ids.some((id) => id === `game-accounts:score-build:${user}:genshin:10000098:cv`)).toBe(
+      true,
+    );
+  });
+
+  it('stays within the five-row cap with six characters and a catalogue (#1295 H-1)', async () => {
+    const api = makeS6Api();
+    const sixScored: ScoreResult = {
+      ...s6Result,
+      characters: Array.from({ length: 6 }, (_, index) => ({
+        ...s6Result.characters[0]!,
+        id: `1000000${index}`,
+        name: `キャラ${index}`,
+      })),
+    };
+    const view = await buildScoreViewReply(guild, user, sixScored, undefined, 'cv', api);
+    // 2 character rows + legacy select + build select + view buttons.
+    expect(view.components).toHaveLength(5);
+    const ids = componentsJson(view.components).flatMap((row) =>
+      ((row.components as Array<Record<string, unknown>>) ?? []).map((c) => c.custom_id),
+    );
+    expect(
+      ids.some((id) => typeof id === 'string' && id.startsWith('game-accounts:score-build:')),
+    ).toBe(true);
   });
 
   it('re-reads with the selected build formula when the build dropdown changes', async () => {
