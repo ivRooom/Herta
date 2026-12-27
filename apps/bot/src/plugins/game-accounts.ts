@@ -64,7 +64,6 @@ import {
   RANKING_DEFAULT_SELECTION,
   RANKING_FORMULA_OPTIONS,
   SCORE_DEFAULT_FORMULA,
-  SCORE_FORMULA_OPTIONS,
   rankingCardRequestInput,
   rankingCharacterOptions,
   rankingRequestInput,
@@ -334,19 +333,9 @@ function parseScoreCustomId(customId: string): ScoreCustomIdParts | null {
   return { userId, gameCode, characterId, formula, ...(token ? { token } : {}) };
 }
 
-function buildScoreFormulaCustomId(
-  userId: string,
-  gameCode: string,
-  characterId: string,
-  formula: GameScoreFormula,
-  token?: string,
-) {
-  return withToken(
-    `${SCORE_FORMULA_CUSTOM_ID_PREFIX}${userId}:${gameCode}:${characterId}:${formula}`,
-    token,
-  );
-}
-
+// #3508: no new score-formula select ids are built (the select
+// is gone); the parser stays so selects on pre-unification
+// messages still resolve.
 function parseScoreFormulaCustomId(customId: string): ScoreCustomIdParts | null {
   const parts = customId.slice(SCORE_FORMULA_CUSTOM_ID_PREFIX.length).split(':');
   if (parts.length !== 4 && parts.length !== 5) return null;
@@ -497,35 +486,6 @@ function scoreSwitcherRows(
 }
 
 /**
- * The formula dropdown (#1366 S3) sits on its own row under the
- * character buttons: at most 2 button rows (6 characters, 5 per row)
- * plus this row stays well inside Discord's 5-row cap. The current
- * formula is the default option, and the id carries it too, so the
- * state survives in the message itself like the ranking dropdowns.
- */
-function scoreFormulaSelectRow(
-  userId: string,
-  gameCode: string,
-  characterId: string,
-  formula: GameScoreFormula,
-  token?: string,
-): ActionRowBuilder<StringSelectMenuBuilder> {
-  const menu = new StringSelectMenuBuilder()
-    .setCustomId(buildScoreFormulaCustomId(userId, gameCode, characterId, formula, token))
-    .setPlaceholder('スコアの計算方法')
-    .addOptions(
-      SCORE_FORMULA_OPTIONS.map((option) =>
-        new StringSelectMenuOptionBuilder()
-          .setLabel(option.label)
-          .setDescription(option.description)
-          .setValue(option.value)
-          .setDefault(option.value === formula),
-      ),
-    );
-  return new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu);
-}
-
-/**
  * The build-score formula dropdown (#3385 S6): "auto" plus the
  * API's formula catalogue for the game. The bot carries no
  * formula names or coefficients of its own — the options come
@@ -601,10 +561,13 @@ function scoreProfileSelectRow(
 
 /**
  * The toggle row under the selects (card view, #3385 S6):
- * detail view, target mode, build cycling and the headline
- * switch. Buttons appear only when they have something to act
- * on (fail-closed: no catalogue / profiles / build score, no
- * controls).
+ * detail view, target mode and build cycling. Buttons appear
+ * only when they have something to act on (fail-closed: no
+ * catalogue / profiles, no controls). #3508: the headline
+ * switch is gone — the headline is always the build score.
+ * The 'headline' button kind stays parseable so buttons on
+ * pre-#3508 messages still resolve (the handler converges
+ * them to the unified view).
  */
 function scoreViewButtonsRow(
   userId: string,
@@ -626,10 +589,6 @@ function scoreViewButtonsRow(
     if (scoreTargetProfiles(character, state.mode).length > 1)
       row.addComponents(button('build', 'ビルド切替'));
   }
-  if (character.buildScore)
-    row.addComponents(
-      button('headline', state.headline === 'build' ? '従来スコア表示' : 'ビルドスコア表示'),
-    );
   return row;
 }
 
@@ -793,12 +752,16 @@ export async function buildScoreViewReply(
   // this display gate, not a parse failure). The legacy custom
   // ids stay tokenless in the default state, so pre-H-1 messages
   // keep working unchanged.
+  // #3508: the legacy formula select is removed (the calculation
+  // method is the build-score formula now — one select), and
+  // the card request always carries the build-score display
+  // keys, including in the default state. This intentionally
+  // replaces the H-1-era rule "the default state's card request
+  // keeps the pre-S6 shape": under that rule the initial PNG
+  // drew the CV score while the text named the build score.
   // Row budget (5 rows max): character buttons (at most 2 rows)
-  // + legacy formula select + build select + view buttons = 5.
-  const components: ScoreViewReply['components'] = [
-    ...switcherRows,
-    scoreFormulaSelectRow(userId, result.gameCode, selected.id, formula, token),
-  ];
+  // + build select + view buttons = 4.
+  const components: ScoreViewReply['components'] = [...switcherRows];
   if (catalogue.length > 0)
     components.push(
       scoreBuildSelectRow(userId, result.gameCode, selected.id, formula, result, state, token),
@@ -818,15 +781,16 @@ export async function buildScoreViewReply(
   // the text view is the correct display.
   let cardFailureReason: string | undefined;
   let diagnostic: CardFailureDiagnostic | undefined;
-  const cardInput = isScoreViewDefaultState(state)
-    ? scoreCardRequestInput(result.gameCode, selected.id, formula)
-    : scoreCardRequestInput(
-        result.gameCode,
-        selected.id,
-        formula,
-        state,
-        scoreTargetBuildId(selected, state),
-      );
+  // #3508: the state always rides along, so the PNG draws the
+  // build-score view in the default state too (auto selection,
+  // normal mode) — the same numbers the summary embed names.
+  const cardInput = scoreCardRequestInput(
+    result.gameCode,
+    selected.id,
+    formula,
+    state,
+    scoreTargetBuildId(selected, state),
+  );
   try {
     // The diagnostic reporter rides as extra call arguments only
     // when a logger is present, keeping the plain call shape (and
@@ -1334,7 +1298,11 @@ export async function handleGameAccountsScoreViewButton(
             buildIndex: 0,
           };
         case 'headline':
-          return { ...state, headline: state.headline === 'build' ? 'legacy' : 'build' };
+          // #3508: the toggle was abolished. Buttons on
+          // pre-unification messages still carry this kind;
+          // pressing one converges the view to the unified
+          // build-score headline instead of toggling back.
+          return { ...state, headline: 'build' };
         case 'build': {
           if (!character) return null;
           // #1302: cycle by full profile identity (build + weapon
@@ -1993,7 +1961,8 @@ export const gameAccountsPlugin = definePlugin<GameAccountsConfig, unknown, Pris
                 ...SCORE_VIEW_DEFAULT_STATE,
                 view: viewOption === 'detail' ? 'detail' : 'card',
                 mode: modeOption === 'hard' ? 'hard' : 'normal',
-                headline: formulaOption || viewOption || modeOption ? 'build' : 'legacy',
+                // #3508: the headline is always the build score.
+                headline: 'build',
               };
               let result = await callIvrmGameAccounts(guildId, userId, {
                 action: 'score',
