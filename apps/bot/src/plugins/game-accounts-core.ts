@@ -683,6 +683,82 @@ export function buildScoreCharacterEmbed(
   };
 }
 
+/**
+ * カード主表示のときの要約 Embed (#1295 H-1)。PNG ビルドカードが
+ * 主表示なので、テキスト側はキャラ名・見出しスコア・選択中の
+ * 計算基準と設定版だけに絞る。部位別の内訳などの詳細は詳細表示
+ * (buildScoreDetailEmbed) に集約し、ここには一切出さない。
+ * 従来スコア (CV 等) の値も見出しがビルドスコアのときは併記し、
+ * 旧 score をビルドスコアで上書きしない。計算基準の表示名は
+ * API 応答 (カタログ / buildScore.formula) からだけ組み立て、
+ * Bot 側に方式名・係数を複製しない。対象キャラが無い場合は null。
+ */
+export function buildScoreCardSummaryEmbed(
+  result: Extract<IvrmGameAccountsResult, { status: 'ok'; action: 'score' }>,
+  characterId: string,
+  formula: GameScoreFormula = 'cv',
+  state?: ScoreViewState,
+): GameEmbed | null {
+  if (!result.hasSnapshot) return null;
+  const character = result.characters.find((entry) => entry.id === characterId);
+  if (!character) return null;
+  const name = gameName(result.gameCode);
+  const title = truncate(`🎮 ${name}の${scoreLabel(result.gameCode)}`, MAX_EMBED_TITLE_CHARS);
+  const label = character.name ?? `キャラクターID ${character.id}`;
+  const buildScore = character.buildScore ?? null;
+  const buildHeadline = buildScore !== null && state?.headline === 'build';
+  // The legacy headline reuses the full character field's name
+  // verbatim, so the summary shows exactly the same score label
+  // and value as the text view for the selected formula (CV /
+  // rolls / role) — never a differently computed number.
+  let fieldName: string;
+  if (buildScore && buildHeadline && buildScore.kind === 'score' && buildScore.total !== null) {
+    fieldName = `${label} Lv.${character.level} ・ ビルドスコア ${buildScore.total.toFixed(1)}`;
+  } else if (buildScore && buildHeadline && buildScore.kind === 'contribution_only') {
+    fieldName = `${label} Lv.${character.level} ・ 装備寄与（スコア換算なし）`;
+  } else {
+    fieldName = buildCharacterScoreField(result.gameCode, character, formula).name;
+  }
+  const lines: string[] = [];
+  // The legacy score stays visible next to a build headline so the
+  // build score never silently replaces it (#3385 invariant).
+  if (buildHeadline && character.artifactScore) {
+    lines.push(`従来スコア ${character.artifactScore.total.toFixed(1)}`);
+  }
+  if (buildScore) {
+    if (!buildHeadline && buildScore.kind === 'score' && buildScore.total !== null) {
+      lines.push(`ビルドスコア ${buildScore.total.toFixed(1)}`);
+    }
+    const selected =
+      state && state.buildFormula !== 'auto'
+        ? ((result.buildScoreFormulas ?? []).find((entry) => entry.id === state.buildFormula)
+            ?.labelJa ?? state.buildFormula)
+        : buildScore.formula?.labelJa
+          ? `自動選択（${buildScore.formula.labelJa}）`
+          : '自動選択';
+    lines.push(`計算基準：${selected} ・ 設定版 ${buildScore.settingsVersion}`);
+    if (buildScore.selection.provisional) lines.push('計算基準は暫定表示です');
+  }
+  if (formula !== 'cv') lines.push(`計算方法：${scoreFormulaLabel(formula)}`);
+  if (lines.length === 0) lines.push('詳細は「詳細表示」で確認できます');
+  const switcher = scoreSwitcherCharacters(result);
+  const position = switcher.findIndex((entry) => entry.id === characterId);
+  const footerParts = [`UID ${result.uid}`, `取得：${formatJstDateTime(result.fetchedAt)}`];
+  if (position >= 0 && switcher.length > 1)
+    footerParts.push(`${position + 1} / ${switcher.length}`);
+  return {
+    title,
+    color: EMBED_COLOR_PRIMARY,
+    fields: [
+      {
+        name: truncate(fieldName, MAX_EMBED_FIELD_NAME_CHARS),
+        value: truncate(lines.join('\n'), MAX_EMBED_FIELD_VALUE_CHARS),
+      },
+    ],
+    footer: { text: truncate(footerParts.join(' ・ '), MAX_EMBED_FOOTER_CHARS) },
+  };
+}
+
 export function buildUnsupportedScoreEmbed(gameCode: string): GameEmbed {
   return buildNoticeEmbed(
     `${gameName(gameCode)} はショーケース取得に未対応のため、スコアを表示できません。UIDの登録・確認は /game list を使ってください。`,

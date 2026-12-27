@@ -33,6 +33,7 @@ import {
   isScoreFormula,
   isShowcaseSupported,
   buildBuildScoreField,
+  buildScoreCardSummaryEmbed,
   buildScoreCharacterFields,
   buildScoreDetailEmbed,
   buildScoreFormulaOptions,
@@ -1439,5 +1440,32 @@ describe('build score view state (#3385 S6)', () => {
       formula: 'cv',
       buildFormula: 'genshin_def_pct',
     });
+  });
+
+  it('summarises the card view without per-piece detail (#1295 H-1)', () => {
+    const summary = buildScoreCardSummaryEmbed(result, '10000098', 'cv', {
+      ...SCORE_VIEW_DEFAULT_STATE,
+      headline: 'build',
+    });
+    expect(summary?.fields).toHaveLength(1);
+    expect(summary?.fields?.[0]?.name).toContain('クロリンデ');
+    expect(summary?.fields?.[0]?.name).toContain('ビルドスコア 47.6');
+    // The legacy score stays visible next to the build headline.
+    expect(summary?.fields?.[0]?.value).toContain('従来スコア 160.8');
+    expect(summary?.fields?.[0]?.value).toContain('計算基準：自動選択（防御%簡易）');
+    expect(summary?.fields?.[0]?.value).toContain('設定版 2');
+    // No per-piece detail in the summary; that lives in the detail view.
+    expect(JSON.stringify(summary)).not.toContain('花 7.3');
+    expect(JSON.stringify(summary)).not.toContain('CV 34.9');
+  });
+
+  it('names a manually selected build formula from the catalogue (#1295 H-1)', () => {
+    const summary = buildScoreCardSummaryEmbed(result, '10000098', 'cv', {
+      ...SCORE_VIEW_DEFAULT_STATE,
+      buildFormula: 'genshin_atk_pct',
+    });
+    expect(summary?.fields?.[0]?.value).toContain('ビルドスコア 47.6');
+    expect(summary?.fields?.[0]?.value).toContain('計算基準：攻撃%簡易');
+    expect(buildScoreCardSummaryEmbed(result, 'missing', 'cv')).toBeNull();
   });
 });
