@@ -14,6 +14,7 @@ import {
   handleGameAccountsScoreBuildSelect,
   handleGameAccountsScoreButton,
   handleGameAccountsScoreFormulaSelect,
+  handleGameAccountsScoreProfileSelect,
   handleGameAccountsScoreViewButton,
   handleGameAccountsUnlinkButton,
 } from './game-accounts.js';
@@ -1820,5 +1821,140 @@ describe('score build-score controls (#3385 S6)', () => {
 
     const edit = calls.filter((call) => call.method === 'editReply').at(-1);
     expect(JSON.stringify(edit?.options?.embeds)).toContain('表示：詳細');
+  });
+
+  // #1302 (S7 ext 3): the same build+mode carries an `any` and a
+  // `signature` target profile; both must be selectable and the
+  // cycle button must visit each of them.
+  const variantTargetRow = {
+    statId: 'critRate',
+    targetBasis: 'final',
+    unit: 'percent',
+    comparator: 'gte',
+    value: 60,
+    valueHigh: null,
+    sortOrder: 0,
+    currentValue: 58.2,
+    comparison: { status: 'short', diff: 1.8, diffUnit: 'pt' },
+    source: {
+      kind: 'guide',
+      name: '攻略ガイド',
+      url: null,
+      timestamp: null,
+      checkedOn: '2026-12-20',
+    },
+  };
+  const anyVariantProfile = {
+    buildId: 'b1',
+    buildName: '標準ビルド',
+    isDefaultBuild: true,
+    mode: 'normal',
+    weaponConditionKind: 'any',
+    weaponId: '',
+    weaponMatch: 'not_applicable',
+    levelRequirement: null,
+    conditionNote: null,
+    gameVersion: null,
+    source: {
+      kind: 'guide',
+      name: '攻略ガイド',
+      url: null,
+      timestamp: null,
+      checkedOn: '2026-12-20',
+    },
+    targets: [variantTargetRow],
+  };
+  const signatureVariantProfile = {
+    ...anyVariantProfile,
+    weaponConditionKind: 'signature',
+    weaponMatch: 'unknown',
+    levelRequirement: 'Lv.90以上',
+    conditionNote: '戦闘中バフ込みの数値です（出典明記）',
+    source: { ...anyVariantProfile.source, name: 'モチーフ攻略ガイド' },
+    targets: [
+      { ...variantTargetRow, source: { ...variantTargetRow.source, name: 'モチーフ攻略ガイド' } },
+    ],
+  };
+  const variantResult: ScoreResult = {
+    ...s6Result,
+    characters: s6Result.characters.map((character, index) =>
+      index === 0
+        ? { ...character, targetProfiles: [anyVariantProfile, signatureVariantProfile] }
+        : character,
+    ),
+  };
+
+  function makeVariantApi() {
+    return vi.fn(
+      async (
+        _guildId: string,
+        _userId: string,
+        input: GameAccountsRequestInput,
+      ): Promise<IvrmGameAccountsResult> => {
+        if (input.action === 'score') return variantResult;
+        throw new Error(`unexpected action: ${input.action}`);
+      },
+    ) as unknown as ScoreApi;
+  }
+
+  it('selects the signature variant by its weapon-condition value (#1302)', async () => {
+    const timeline: string[] = [];
+    const api = makeVariantApi();
+    const fake = makeScoreSelectInteraction(
+      '10000098',
+      'cv',
+      ['normal:b1:signature'],
+      user,
+      timeline,
+    );
+    fake.interaction.customId = `game-accounts:score-profile:${user}:genshin:10000098:cv`;
+
+    await handleGameAccountsScoreProfileSelect(makeContext(), fake.interaction, api);
+
+    const edit = fake.calls.filter((call) => call.method === 'editReply').at(-1);
+    expect(JSON.stringify(edit?.options?.embeds)).toContain('モチーフ攻略ガイド');
+    expect(JSON.stringify(edit?.options?.embeds)).toContain('戦闘中バフ込みの数値です（出典明記）');
+    expect(JSON.stringify(edit?.options?.embeds)).toContain('Lv.90以上');
+  });
+
+  it('resolves a legacy profile value to the first build profile (#1302)', async () => {
+    const timeline: string[] = [];
+    const api = makeVariantApi();
+    const fake = makeScoreSelectInteraction('10000098', 'cv', ['normal:b1'], user, timeline);
+    fake.interaction.customId = `game-accounts:score-profile:${user}:genshin:10000098:cv`;
+
+    await handleGameAccountsScoreProfileSelect(makeContext(), fake.interaction, api);
+
+    const edit = fake.calls.filter((call) => call.method === 'editReply').at(-1);
+    expect(edit).toBeDefined();
+    expect(JSON.stringify(edit?.options?.embeds)).toContain('出典：攻略ガイド');
+    expect(JSON.stringify(edit?.options?.embeds)).not.toContain('戦闘中バフ込み');
+    expect(timeline).not.toContain('followUp');
+  });
+
+  it('cycles through both weapon variants and back (#1302)', async () => {
+    const api = makeVariantApi();
+    const pressBuild = async (token: string) => {
+      const timeline: string[] = [];
+      const { calls, interaction } = makeScoreInteraction('10000098', user, timeline);
+      interaction.customId = `game-accounts:score-view:build:${user}:genshin:10000098:cv:${token}`;
+      const withFollowUp = {
+        ...interaction,
+        async followUp(options: { content: string; flags: number }) {
+          timeline.push('followUp');
+          calls.push({ method: 'followUp', options });
+        },
+      };
+      await handleGameAccountsScoreViewButton(makeContext(), withFollowUp as never, api);
+      return calls.filter((call) => call.method === 'editReply').at(-1);
+    };
+
+    // buildIndex 1 (any) -> 2 (signature): the note appears.
+    const toSignature = await pressBuild('x0dn1l');
+    expect(JSON.stringify(toSignature?.options?.embeds)).toContain('戦闘中バフ込みの数値です');
+    // buildIndex 2 (signature) -> wraps to 1 (any): the note is gone.
+    const backToAny = await pressBuild('x0dn2l');
+    expect(JSON.stringify(backToAny?.options?.embeds)).not.toContain('戦闘中バフ込み');
+    expect(JSON.stringify(backToAny?.options?.embeds)).toContain('出典：攻略ガイド');
   });
 });
