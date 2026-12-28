@@ -13,8 +13,10 @@
  * - 再読込は TTL 5分。onEnable 時の初回ロードと、TTL 満了時の
  *   次回アクセス (メッセージ処理・provideEvents) での再読込で回す。
  *   再読込はバックグラウンド非同期で、当該メッセージは旧スナップ
- *   ショットで処理する。Admin の変更は最大5分で Bot の検出に反映
- *   され、再起動は不要。
+ *   ショットで処理する。Admin の変更は、TTL 満了後の次回リフレッ
+ *   シュの成功後に Bot の検出へ反映される (リフレッシュを kick した
+ *   当該メッセージは旧スナップショットで処理するため、アイドル期間
+ *   が5分を超えた後の1通目も旧ルールで判定され得る)。再起動は不要。
  * - フォールバック (fail-soft): delegate が無い環境 (migration 未適用
  *   など) では createSenryuRuleStore が undefined を返し、呼び出し側は
  *   内蔵リストで検出を続ける。読み取りに失敗した場合は直前のスナップ
@@ -36,7 +38,7 @@ import {
   type SeasonWordEntry,
 } from './season-words.js';
 
-/** ルールスナップショットの有効期間。Admin 変更の最大反映遅延でもある。 */
+/** ルールスナップショットの有効期間。TTL 満了が再読込のきっかけになるが、反映は次回リフレッシュの成功後 (当該メッセージは旧スナップショットで処理する)。 */
 export const SENRYU_RULES_TTL_MS = 5 * 60 * 1000;
 
 const SEASONS: readonly string[] = ['spring', 'summer', 'autumn', 'winter', 'new-year'];

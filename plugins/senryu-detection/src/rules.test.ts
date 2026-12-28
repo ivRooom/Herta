@@ -192,6 +192,34 @@ describe('SenryuRuleStore のスナップショット', () => {
     expect(prisma.state.exclusionCalls).toBe(2);
   });
 
+  it('TTL 満了時の再読込を kick した直後は旧スナップショットが残る (反映は成功後)', async () => {
+    // S7a2 修正 (CodeRabbit 指摘): 「Admin の変更は最大5分で反映」は
+    // 過大な保証で、再読込はバックグラウンド非同期のため、kick した
+    // 当該メッセージは旧スナップショットで処理される。
+    const prisma = createFakePrisma([seasonRow('雪')]);
+    let nowMs = 0;
+    const store = createSenryuRuleStore(prisma, { now: () => nowMs });
+    expect(store).toBeDefined();
+    if (!store) return;
+
+    await store.load();
+    expect(store.getSnapshot().seasonWordDetector.detectSeasonWords([info('蛙')])).toEqual([]);
+
+    // Admin で蛙を追加し、TTL 満了後に再読込を kick する
+    prisma.state.seasonRows.push(seasonRow('蛙', 'spring'));
+    nowMs += SENRYU_RULES_TTL_MS;
+    store.refreshIfStale();
+    // kick 直後はまだ旧スナップショット (蛙は入っていない)
+    expect(store.getSnapshot().seasonWordDetector.detectSeasonWords([info('蛙')])).toEqual([]);
+    // 再読込の成功後に反映される
+    await vi.waitFor(() =>
+      expect(store.getSnapshot().seasonWordDetector.detectSeasonWords([info('蛙')])).toEqual([
+        '蛙',
+      ]),
+    );
+    expect(prisma.state.seasonCalls).toBe(2);
+  });
+
   it('並行した load() は単一の読み込みに集約される', async () => {
     const prisma = createFakePrisma([seasonRow('雪')]);
     const store = createSenryuRuleStore(prisma);

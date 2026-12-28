@@ -305,10 +305,14 @@ export const senryuDetectionPlugin = definePlugin<SenryuDetectionConfig, unknown
     // 季語・除外語の初回ロードを kick する (S7a2)。読み込みは非同期で、
     // 完了までは内蔵リストのスナップショットで検出する (有効化を
     // ブロックしない)。delegate が無い環境では何もしない。
+    // 無条件の load() ではなく refreshIfStale() 経由にする (S7a2 修正):
+    // ホストは Guild ごとに onEnable を呼ぶため、無条件 load() では
+    // 1 Guild 目のロード失敗後に TTL 内で別 Guild が有効化されると
+    // 再度読み込み＋警告が発生し、rules.ts の「再試行は次回 TTL 満了
+    // 時まで行わない」と食い違う。初回は lastAttemptAt が null のため
+    // refreshIfStale() が load() を呼ぶので、初回ロードは維持される。
     const store = resolveRuleStore(context as SenryuRuntimeContext, {});
-    if (store) {
-      void store.load();
-    }
+    store?.refreshIfStale();
     startSenryuRankingScheduler(context as SenryuRuntimeContext);
   },
 

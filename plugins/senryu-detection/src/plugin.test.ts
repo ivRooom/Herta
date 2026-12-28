@@ -1351,4 +1351,47 @@ describe('季語・除外語の DB 読み替え (S7a2、#1286)', () => {
       vi.useRealTimers();
     }
   });
+
+  it('onEnable の再実行が TTL 内の失敗後の再読込を抑える', async () => {
+    // S7a2 修正 (CodeRabbit 指摘): 無条件の load() では、1 Guild 目の
+    // ロード失敗後に TTL 内で別 Guild が有効化されると再度読み込み＋
+    // 警告が発生し、「再試行は次回 TTL 満了時まで行わない」と食い違う。
+    // refreshIfStale() 経由にすることで、初回ロードは維持しつつ TTL
+    // 内の再実行では再読込しない。
+    vi.useFakeTimers();
+    try {
+      const seasonFindMany = vi.fn(async () => {
+        throw new Error('connection failed');
+      });
+      const exclusionFindMany = vi.fn(async () => {
+        throw new Error('connection failed');
+      });
+      const prisma = {
+        senryuSeasonWord: { findMany: seasonFindMany },
+        senryuExclusionWord: { findMany: exclusionFindMany },
+      };
+      const context = createContext();
+      (context as unknown as { prisma: unknown }).prisma = prisma;
+      await senryuDetectionPlugin.onEnable?.(context);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seasonFindMany).toHaveBeenCalledTimes(1);
+
+      // 別 Guild の onEnable (TTL 内) では再読込しない
+      const other = createContext();
+      (other as unknown as { guildId: string }).guildId = '222';
+      (other as unknown as { prisma: unknown }).prisma = prisma;
+      await senryuDetectionPlugin.onEnable?.(other);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seasonFindMany).toHaveBeenCalledTimes(1);
+
+      // TTL 満了後の onEnable では再読込する
+      await vi.advanceTimersByTimeAsync(SENRYU_RULES_TTL_MS);
+      await senryuDetectionPlugin.onEnable?.(other);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seasonFindMany).toHaveBeenCalledTimes(2);
+    } finally {
+      resetSenryuDetectionState();
+      vi.useRealTimers();
+    }
+  });
 });
