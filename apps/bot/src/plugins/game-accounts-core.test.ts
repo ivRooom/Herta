@@ -42,6 +42,12 @@ import {
   buildScoreCardSummaryEmbed,
   buildScoreCharacterFields,
   buildScoreDetailEmbed,
+  buildScoreDetailPageEmbed,
+  buildScoreDetailPages,
+  buildScoreFormulaAutocompleteChoices,
+  buildScoreSelectionLabel,
+  scoreDetailNeedsPaging,
+  targetProfileLineGroups,
   buildScoreFormulaOptions,
   isBuildScoreFormulaValue,
   parseScoreViewStateToken,
@@ -1274,6 +1280,7 @@ describe('build score view state (#3385 S6)', () => {
     weaponMatch: 'not_applicable',
     levelRequirement: null,
     conditionNote: null,
+    weaponNotice: null,
     gameVersion: null,
     source: {
       kind: 'guide',
@@ -1390,6 +1397,7 @@ describe('build score view state (#3385 S6)', () => {
     weaponMatch: 'unknown',
     levelRequirement: 'Lv.90以上',
     conditionNote: '戦闘中バフ込みの数値です（出典明記）',
+    weaponNotice: null,
   };
   const variantCharacter = {
     ...character,
@@ -1510,7 +1518,7 @@ describe('build score view state (#3385 S6)', () => {
     expect(embed.footer?.text).toContain('表示：詳細');
   });
 
-  it('extends the card request only for a non-default state', () => {
+  it('extends the card request with the build-score keys whenever a state rides along (#3508)', () => {
     expect(scoreCardRequestInput('genshin', '10000098', 'cv')).toEqual({
       action: 'card',
       gameCode: 'genshin',
@@ -1534,6 +1542,9 @@ describe('build score view state (#3385 S6)', () => {
       buildScoreMode: 'normal',
       buildScoreBuild: 'b1',
     });
+    // #3508: the mode rides along even without a build headline
+    // state — the headline gate made the PNG draw CV while the
+    // text named the build score.
     expect(
       scoreCardRequestInput('genshin', '10000098', 'cv', {
         ...SCORE_VIEW_DEFAULT_STATE,
@@ -1545,6 +1556,7 @@ describe('build score view state (#3385 S6)', () => {
       characterId: '10000098',
       formula: 'cv',
       buildFormula: 'genshin_def_pct',
+      buildScoreMode: 'normal',
     });
   });
 
@@ -1558,7 +1570,8 @@ describe('build score view state (#3385 S6)', () => {
     expect(summary?.fields?.[0]?.name).toContain('ビルドスコア 47.6');
     // The legacy score stays visible next to the build headline.
     expect(summary?.fields?.[0]?.value).toContain('従来スコア 160.8');
-    expect(summary?.fields?.[0]?.value).toContain('計算基準：自動選択（防御%簡易）');
+    expect(summary?.fields?.[0]?.value).toContain('計算基準：自動（防御%簡易）');
+    expect(summary?.fields?.[0]?.value).toContain('決定理由：');
     expect(summary?.fields?.[0]?.value).toContain('設定版 2');
     // No per-piece detail in the summary; that lives in the detail view.
     expect(JSON.stringify(summary)).not.toContain('花 7.3');
@@ -1566,12 +1579,267 @@ describe('build score view state (#3385 S6)', () => {
   });
 
   it('names a manually selected build formula from the catalogue (#1295 H-1)', () => {
-    const summary = buildScoreCardSummaryEmbed(result, '10000098', 'cv', {
+    // In the real flow a manual selection is re-read with that
+    // formula, so the API block itself reports state 'manual' and
+    // the manual formula (#1305: the label comes from the API
+    // block, in the unified 手動（方式名） form).
+    const manualResult = {
+      ...result,
+      characters: result.characters.map((entry) =>
+        entry.id === '10000098'
+          ? {
+              ...entry,
+              buildScore: {
+                ...entry.buildScore!,
+                selection: {
+                  state: 'manual',
+                  formulaId: 'genshin_atk_pct',
+                  version: 1,
+                  reason: 'manual',
+                  provisional: false,
+                },
+                formula: {
+                  id: 'genshin_atk_pct',
+                  version: 1,
+                  labelJa: '攻撃%簡易',
+                  family: 'jabrek',
+                  sourceUrl: 'https://example.com/guide',
+                  descriptionJa: '攻撃%で評価する',
+                },
+              },
+            }
+          : entry,
+      ),
+    } as ScoreResult;
+    const summary = buildScoreCardSummaryEmbed(manualResult, '10000098', 'cv', {
       ...SCORE_VIEW_DEFAULT_STATE,
       buildFormula: 'genshin_atk_pct',
+      headline: 'build',
     });
-    expect(summary?.fields?.[0]?.value).toContain('ビルドスコア 47.6');
-    expect(summary?.fields?.[0]?.value).toContain('計算基準：攻撃%簡易');
+    // #3508: the build score is always the headline (field
+    // name); the legacy score stays as a line next to it.
+    // #1305: the selection label is the unified 手動（方式名）
+    // form built from the API block.
+    expect(summary?.fields?.[0]?.name).toContain('ビルドスコア 47.6');
+    expect(summary?.fields?.[0]?.value).toContain('従来スコア 160.8');
+    expect(summary?.fields?.[0]?.value).toContain('計算基準：手動（攻撃%簡易）');
     expect(buildScoreCardSummaryEmbed(result, 'missing', 'cv')).toBeNull();
+  });
+});
+
+describe('S8-HERTA: labels, axis options, autocomplete, source and paging (#1305)', () => {
+  const baseScore = {
+    kind: 'score',
+    selection: {
+      state: 'auto',
+      formulaId: 'genshin.jabrek.def_pct',
+      version: 1,
+      reason: 'role_profile',
+      provisional: false,
+    },
+    settingsVersion: 2,
+    formula: {
+      id: 'genshin.jabrek.def_pct',
+      version: 1,
+      labelJa: '防御力%（簡易）',
+      family: 'jabrek-simple',
+      sourceUrl: 'https://v2.jabrek.net/genshin/help',
+      descriptionJa: 'サブステ評価・メイン補正なし。',
+    },
+    availableFormulaIds: [],
+    total: 47.6,
+    perPiece: [{ score: 47.6, contributions: [] }],
+    scoredPieceCount: 1,
+    historySupported: false,
+  };
+
+  it('unifies the selection label with the Member format', () => {
+    expect(buildScoreSelectionLabel(baseScore)).toBe('自動（防御力%（簡易））');
+    expect(
+      buildScoreSelectionLabel({
+        ...baseScore,
+        selection: { ...baseScore.selection, state: 'manual', reason: 'manual' },
+      }),
+    ).toBe('手動（防御力%（簡易））');
+    expect(
+      buildScoreSelectionLabel({
+        ...baseScore,
+        selection: { ...baseScore.selection, provisional: true, reason: 'game_default' },
+      }),
+    ).toBe('自動（ゲーム既定・暫定）');
+    expect(buildScoreSelectionLabel({ ...baseScore, kind: 'contribution_only' })).toBe(
+      '装備寄与（スコア式なし）',
+    );
+  });
+
+  it('keeps one option per axis in the card select, preferring the fixed-value family (D-11)', () => {
+    const catalogue = [
+      {
+        id: 'genshin.jabrek.def_pct',
+        labelJa: '防御力%（簡易）',
+        version: 1,
+        family: 'jabrek-simple',
+      },
+      { id: 'genshin.relicer.def', labelJa: '防御（固定値込み）', version: 1, family: 'relicer' },
+      {
+        id: 'genshin.relicer.def_er',
+        labelJa: '防御チャージ（固定値込み）',
+        version: 1,
+        family: 'relicer',
+      },
+      {
+        id: 'genshin.relicer.def_only',
+        labelJa: '防御のみ（固定値込み）',
+        version: 1,
+        family: 'relicer',
+      },
+      {
+        id: 'genshin.jabrek.crit_only',
+        labelJa: '率ダメのみ（簡易）',
+        version: 1,
+        family: 'jabrek-simple',
+      },
+      { id: 'starrail.relicer.break', labelJa: '撃破特効', version: 1, family: 'relicer' },
+    ];
+    const result = { buildScoreFormulas: catalogue } as unknown as ScoreResult;
+    const full = buildScoreFormulaOptions(result);
+    expect(full.map((option) => option.value)).toEqual([
+      'auto',
+      'genshin.jabrek.def_pct',
+      'genshin.relicer.def',
+      'genshin.relicer.def_er',
+      'genshin.relicer.def_only',
+      'genshin.jabrek.crit_only',
+      'starrail.relicer.break',
+    ]);
+    const axisOnly = buildScoreFormulaOptions(result, { axisOnly: true });
+    expect(axisOnly.map((option) => option.value)).toEqual([
+      'auto',
+      'genshin.relicer.def',
+      'genshin.relicer.def_only',
+      'genshin.jabrek.crit_only',
+      'starrail.relicer.break',
+    ]);
+  });
+
+  it('builds autocomplete choices by Japanese name and formula id, capped at 25', () => {
+    const catalogue = [
+      { id: 'genshin.relicer.def', labelJa: '防御（固定値込み）', version: 1, family: 'relicer' },
+      { id: 'genshin.relicer.atk', labelJa: '攻撃（固定値込み）', version: 1, family: 'relicer' },
+      { id: 'starrail.relicer.break', labelJa: '撃破特効', version: 1, family: 'relicer' },
+    ];
+    expect(buildScoreFormulaAutocompleteChoices(catalogue, '')).toEqual([
+      { name: '自動選択', value: 'auto' },
+      { name: '防御（固定値込み）', value: 'genshin.relicer.def' },
+      { name: '攻撃（固定値込み）', value: 'genshin.relicer.atk' },
+      { name: '撃破特効', value: 'starrail.relicer.break' },
+    ]);
+    expect(buildScoreFormulaAutocompleteChoices(catalogue, '撃破')).toEqual([
+      { name: '自動選択', value: 'auto' },
+      { name: '撃破特効', value: 'starrail.relicer.break' },
+    ]);
+    expect(buildScoreFormulaAutocompleteChoices(catalogue, 'RELICER.ATK')).toEqual([
+      { name: '自動選択', value: 'auto' },
+      { name: '攻撃（固定値込み）', value: 'genshin.relicer.atk' },
+    ]);
+    // No game / no catalogue yet: guidance only, never invented formulas.
+    expect(buildScoreFormulaAutocompleteChoices(null, 'def')).toEqual([
+      { name: 'ゲームを選ぶと計算基準の候補が表示されます', value: 'auto' },
+    ]);
+    expect(buildScoreFormulaAutocompleteChoices([], '')).toHaveLength(1);
+    const many = Array.from({ length: 40 }, (_, index) => ({
+      id: `genshin.relicer.f${index}`,
+      labelJa: `方式${index}`,
+      version: 1,
+      family: 'relicer',
+    }));
+    expect(buildScoreFormulaAutocompleteChoices(many, '')).toHaveLength(25);
+  });
+
+  const sourceRow = {
+    statId: 'critRate',
+    targetBasis: 'final',
+    unit: 'percent',
+    comparator: 'gte',
+    value: 60,
+    valueHigh: null,
+    sortOrder: 0,
+    currentValue: 58.2,
+    comparison: { status: 'short', diff: 1.8, diffUnit: 'pt' },
+    source: { kind: 'external', name: null, url: null, timestamp: null, checkedOn: null },
+  };
+  const estimateProfile = {
+    buildId: 'b1',
+    buildName: '標準ビルド',
+    isDefaultBuild: true,
+    mode: 'normal',
+    weaponConditionKind: 'weapon',
+    weaponId: 'w1',
+    weaponMatch: 'unmatched',
+    levelRequirement: null,
+    conditionNote: null,
+    gameVersion: null,
+    weaponNotice: '比較用：現在の装備武器とは異なる条件です',
+    source: {
+      kind: 'ivrm_estimate',
+      name: null,
+      url: null,
+      timestamp: null,
+      checkedOn: '2026-12-27',
+    },
+    targets: [sourceRow],
+  };
+
+  it('shows the API weaponNotice and the ivRooom 運営目安 source label', () => {
+    const groups = targetProfileLineGroups(estimateProfile);
+    expect(groups.conditions).toEqual(['比較用：現在の装備武器とは異なる条件です']);
+    expect(groups.source).toEqual(['出典：ivRooom 運営目安（2026-12-27確認）']);
+    // Without a weaponNotice the legacy weaponMatch wording returns.
+    const fallback = targetProfileLineGroups({ ...estimateProfile, weaponNotice: null });
+    expect(fallback.conditions).toEqual(['武器条件に一致していません']);
+  });
+
+  it('pages the detail by character and section instead of truncating', () => {
+    const longTargets = Array.from({ length: 30 }, (_, index) => ({
+      ...sourceRow,
+      statId: `stat${index}`,
+      sortOrder: index,
+    }));
+    const character = {
+      id: '10000098',
+      name: 'クロリンデ',
+      level: 80,
+      artifactScore: { total: 160.8, perPiece: [] },
+      buildScore: baseScore,
+      targetProfiles: [{ ...estimateProfile, targets: longTargets }],
+    };
+    const result = {
+      status: 'ok',
+      action: 'score',
+      gameCode: 'genshin',
+      uid: '812468719',
+      fetchedAt,
+      hasSnapshot: true,
+      characters: [character],
+      buildScoreFormulas: [],
+    } as unknown as ScoreResult;
+    expect(scoreDetailNeedsPaging(result, SCORE_VIEW_DEFAULT_STATE)).toBe(true);
+    const pages = buildScoreDetailPages(result, SCORE_VIEW_DEFAULT_STATE);
+    const keys = pages.map((page) => page.sectionKey);
+    expect(keys).toContain('contributions');
+    expect(keys).toContain('formula');
+    expect(keys).toContain('targets');
+    expect(keys).toContain('conditions');
+    expect(keys).toContain('source');
+    // Every target row survives on some page (no silent truncation).
+    const allText = pages.map((page) => page.lines.join('\n')).join('\n');
+    expect(allText).toContain('比較用：現在の装備武器とは異なる条件です');
+    expect(allText).toContain('ivRooom 運営目安');
+    const first = buildScoreDetailPageEmbed(result, SCORE_VIEW_DEFAULT_STATE, 0);
+    expect(first?.pageCount).toBe(pages.length);
+    expect(first?.embed.footer?.text).toContain(`ページ 1 / ${pages.length}`);
+    // Out-of-range pages clamp instead of failing.
+    const clamped = buildScoreDetailPageEmbed(result, SCORE_VIEW_DEFAULT_STATE, 999);
+    expect(clamped?.pageIndex).toBe(pages.length - 1);
   });
 });

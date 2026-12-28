@@ -95,6 +95,14 @@ with tempfile.TemporaryDirectory(prefix='herta-compose-') as temp:
     # topology change. The API guard stays fail-closed while it is
     # unset; only an explicit env-file value enables the relay.
     assert local['services']['api']['environment'].pop('HERTA_EXTERNAL_GAME_SESSIONS_SECRET') == values.get('HERTA_EXTERNAL_GAME_SESSIONS_SECRET', '')
+    # Phone chat relay settings (B1 #1291) are not a database topology
+    # change. The secret stays empty unless the operator env file
+    # provides it; the API guard stays fail-closed while it is unset.
+    # The guild / thread scope lock values ride along and fall back to
+    # the module defaults while unset.
+    assert local['services']['api']['environment'].pop('HERTA_PHONE_CHAT_SECRET') == values.get('HERTA_PHONE_CHAT_SECRET', '')
+    assert local['services']['api']['environment'].pop('HERTA_PHONE_CHAT_GUILD_ID') == values.get('HERTA_PHONE_CHAT_GUILD_ID', '')
+    assert local['services']['api']['environment'].pop('HERTA_PHONE_CHAT_THREAD_ID') == values.get('HERTA_PHONE_CHAT_THREAD_ID', '')
     # Welcome admin API settings (S4 #1250) are not a database topology
     # change. The secret stays empty unless the operator env file
     # provides it; the API guard stays fail-closed while it is unset.

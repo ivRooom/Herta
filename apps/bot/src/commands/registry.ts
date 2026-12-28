@@ -35,6 +35,9 @@ function toDiscordOption(option: CommandOption): DiscordCommandOption {
           name: choice.name,
           value: choice.value.toString(),
         })),
+        // Discord forbids choices + autocomplete together; the
+        // manifest never sets both (#1305 S8-HERTA).
+        autocomplete: option.autocomplete === true ? true : undefined,
       } as DiscordCommandOption;
     case 'integer':
       return {

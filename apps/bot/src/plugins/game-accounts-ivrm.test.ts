@@ -1552,6 +1552,7 @@ describe('score build-score blocks (#3385 S6)', () => {
                 weaponMatch: 'not_applicable',
                 levelRequirement: null,
                 conditionNote: null,
+                weaponNotice: null,
                 gameVersion: null,
                 source: {
                   kind: 'guide',

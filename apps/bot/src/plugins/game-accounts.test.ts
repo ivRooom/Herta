@@ -11,6 +11,7 @@ import {
   buildScoreViewReply,
   gameAccountsPlugin,
   handleGameAccountsRankingSelect,
+  handleGameAccountsScoreAutocomplete,
   handleGameAccountsScoreBuildSelect,
   handleGameAccountsScoreButton,
   handleGameAccountsScoreFormulaSelect,
@@ -645,37 +646,37 @@ describe('score card failure visibility (#1296 H-2)', () => {
   });
 });
 
-describe('score view formula dropdown (#1366 S3)', () => {
-  function selectRowJson(components: unknown): Record<string, unknown> | undefined {
-    const rows = componentsJson(components);
-    const last = rows.at(-1);
-    const menu = (last?.components as Array<Record<string, unknown>> | undefined)?.[0];
-    return menu;
-  }
-
-  it('renders the card with the chosen formula and carries it in every control', async () => {
+describe('score view formula state (#1366 S3, #3508 でセレクト廃止)', () => {
+  it('renders the card with the build-score keys and no legacy formula select', async () => {
     const api = makeScoreApi();
     const view = await buildScoreViewReply(guild, user, scoreResult, undefined, 'role', api);
 
+    // #3508: the card request always carries the build-score
+    // display keys (auto selection, normal mode in the default
+    // state); the legacy formula still rides along for API
+    // compatibility but no longer selects anything.
     expect(api).toHaveBeenCalledWith(guild, user, {
       action: 'card',
       gameCode: 'genshin',
       characterId: '10000098',
       formula: 'role',
+      buildFormula: 'auto',
+      buildScoreMode: 'normal',
     });
     expect(view.files).toHaveLength(1);
     // The character buttons carry the formula so a character switch
-    // keeps it; the dropdown shows it as the current selection.
+    // keeps the id shape; there is no formula dropdown any more.
     const buttons = componentsJson(view.components).flatMap(rowButtons);
     expect(buttons.map((button) => button.custom_id)).toEqual([
       `game-accounts:score:${user}:genshin:10000098:role`,
       `game-accounts:score:${user}:genshin:10000046:role`,
     ]);
-    const menu = selectRowJson(view.components);
-    expect(menu?.custom_id).toBe(`game-accounts:score-formula:${user}:genshin:10000098:role`);
-    const options = menu?.options as Array<{ value: string; default?: boolean }>;
-    expect(options.map((option) => option.value)).toEqual(['cv', 'rolls', 'role']);
-    expect(options.find((option) => option.default)?.value).toBe('role');
+    const ids = componentsJson(view.components).flatMap((row) =>
+      ((row.components as Array<Record<string, unknown>>) ?? []).map((c) => c.custom_id),
+    );
+    expect(
+      ids.some((id) => typeof id === 'string' && id.startsWith('game-accounts:score-formula:')),
+    ).toBe(false);
     // The embed follows the formula too: without a stored role score
     // it says so instead of showing CV numbers.
     expect(JSON.stringify(view.embeds)).toContain('ロール最適化 未計算');
@@ -693,8 +694,8 @@ describe('score view formula dropdown (#1366 S3)', () => {
       })),
     };
     const view = await buildScoreViewReply(guild, user, sixScored, undefined, 'cv', api);
-    // Two button rows (5 + 1) plus the formula dropdown row.
-    expect(view.components).toHaveLength(3);
+    // Two button rows (5 + 1); the formula dropdown row is gone (#3508).
+    expect(view.components).toHaveLength(2);
     expect(componentsJson(view.components).flatMap(rowButtons)).toHaveLength(6);
   });
 
@@ -714,14 +715,20 @@ describe('score view formula dropdown (#1366 S3)', () => {
         gameCode: 'genshin',
         characterId: '10000046',
         formula: 'rolls',
+        buildFormula: 'auto',
+        buildScoreMode: 'normal',
       },
       undefined,
       expect.any(Function),
     );
     const result = calls.filter((call) => call.method === 'editReply').at(-1);
     expect(JSON.stringify(result?.options?.embeds)).toContain('有効ロール数 3');
-    const menu = selectRowJson(result?.options?.components);
-    expect(menu?.custom_id).toBe(`game-accounts:score-formula:${user}:genshin:10000046:rolls`);
+    const ids = componentsJson(result?.options?.components).flatMap((row) =>
+      ((row.components as Array<Record<string, unknown>>) ?? []).map((c) => c.custom_id),
+    );
+    expect(
+      ids.some((id) => typeof id === 'string' && id.startsWith('game-accounts:score-formula:')),
+    ).toBe(false);
   });
 
   it('treats a legacy three-part button id as the default formula', async () => {
@@ -739,6 +746,8 @@ describe('score view formula dropdown (#1366 S3)', () => {
         gameCode: 'genshin',
         characterId: '10000046',
         formula: 'cv',
+        buildFormula: 'auto',
+        buildScoreMode: 'normal',
       },
       undefined,
       expect.any(Function),
@@ -817,6 +826,9 @@ describe('game accounts score formula dropdown handler', () => {
     await handleGameAccountsScoreFormulaSelect(makeContext(), fake.interaction, api);
 
     expect(api).toHaveBeenCalledWith(guild, user, { action: 'score', gameCode: 'genshin' });
+    // #3508: even on the legacy formula path (old messages), the
+    // rebuilt view's card request carries the build-score
+    // display keys — the unified view has no legacy select.
     expect(api).toHaveBeenCalledWith(
       guild,
       user,
@@ -825,6 +837,8 @@ describe('game accounts score formula dropdown handler', () => {
         gameCode: 'genshin',
         characterId: '10000098',
         formula: 'rolls',
+        buildFormula: 'auto',
+        buildScoreMode: 'normal',
       },
       undefined,
       expect.any(Function),
@@ -1697,13 +1711,17 @@ describe('score build-score controls (#3385 S6)', () => {
   it('shows the build select and view controls in the default state (#1295 H-1)', async () => {
     const api = makeS6Api();
     const view = await buildScoreViewReply(guild, user, s6Result, undefined, 'cv', api);
-    // The card request keeps the pre-S6 shape in the default state
-    // (no build keys); only the component rows changed.
+    // #3508: the card request carries the build-score keys even
+    // in the default state, so the PNG draws the build score the
+    // summary names (previously it kept the pre-S6 shape and drew
+    // the CV score — the card/text mismatch Kanata reported).
     expect(api).toHaveBeenCalledWith(guild, user, {
       action: 'card',
       gameCode: 'genshin',
       characterId: '10000098',
       formula: 'cv',
+      buildFormula: 'auto',
+      buildScoreMode: 'normal',
     });
     const buttons = componentsJson(view.components).flatMap(rowButtons);
     // The character buttons keep their tokenless legacy ids; the
@@ -1742,8 +1760,9 @@ describe('score build-score controls (#3385 S6)', () => {
     // rows whenever the state returned to the default, so switching
     // the headline back to the legacy score made the build select
     // disappear. The token below is the build-headline state
-    // (x0cn0b); pressing the headline toggle returns to the default
-    // state, and the build select must still be there.
+    // (x0cn0b); since #3508 the headline button no longer toggles
+    // (it converges to the build headline), and the build select
+    // must still be there either way.
     const timeline: string[] = [];
     const api = makeS6Api();
     const { calls, interaction } = makeScoreInteraction('10000098', user, timeline);
@@ -1778,8 +1797,9 @@ describe('score build-score controls (#3385 S6)', () => {
       })),
     };
     const view = await buildScoreViewReply(guild, user, sixScored, undefined, 'cv', api);
-    // 2 character rows + legacy select + build select + view buttons.
-    expect(view.components).toHaveLength(5);
+    // 2 character rows + build select + view buttons (the legacy
+    // select row is gone since #3508).
+    expect(view.components).toHaveLength(4);
     const ids = componentsJson(view.components).flatMap((row) =>
       ((row.components as Array<Record<string, unknown>>) ?? []).map((c) => c.custom_id),
     );
@@ -1854,6 +1874,7 @@ describe('score build-score controls (#3385 S6)', () => {
     weaponMatch: 'not_applicable',
     levelRequirement: null,
     conditionNote: null,
+    weaponNotice: null,
     gameVersion: null,
     source: {
       kind: 'guide',
@@ -1870,6 +1891,7 @@ describe('score build-score controls (#3385 S6)', () => {
     weaponMatch: 'unknown',
     levelRequirement: 'Lv.90以上',
     conditionNote: '戦闘中バフ込みの数値です（出典明記）',
+    weaponNotice: null,
     source: { ...anyVariantProfile.source, name: 'モチーフ攻略ガイド' },
     targets: [
       { ...variantTargetRow, source: { ...variantTargetRow.source, name: 'モチーフ攻略ガイド' } },
@@ -1956,5 +1978,241 @@ describe('score build-score controls (#3385 S6)', () => {
     const backToAny = await pressBuild('x0dn2l');
     expect(JSON.stringify(backToAny?.options?.embeds)).not.toContain('戦闘中バフ込み');
     expect(JSON.stringify(backToAny?.options?.embeds)).toContain('出典：攻略ガイド');
+  });
+});
+
+describe('S8-HERTA: autocomplete, detail paging and abnormal cases (#1305)', () => {
+  const catalogue = [
+    {
+      id: 'genshin.relicer.def',
+      labelJa: '防御（固定値込み）',
+      version: 1,
+      family: 'relicer',
+      sourceUrl: 'https://example.com/relicer',
+      descriptionJa: '固定値も含めて評価する',
+    },
+    {
+      id: 'genshin.relicer.atk',
+      labelJa: '攻撃（固定値込み）',
+      version: 1,
+      family: 'relicer',
+      sourceUrl: 'https://example.com/relicer',
+      descriptionJa: '固定値も含めて評価する',
+    },
+  ];
+  const acResult: ScoreResult = { ...scoreResult, buildScoreFormulas: catalogue };
+
+  function makeAutocompleteInteraction(options: {
+    game?: string | null;
+    focusedValue?: string;
+    subcommand?: string;
+  }) {
+    const responded: Array<Array<{ name: string; value: string }>> = [];
+    const interaction = {
+      guildId: guild,
+      user: { id: user },
+      commandName: 'game',
+      isAutocomplete: () => true,
+      options: {
+        getSubcommand: () => options.subcommand ?? 'score',
+        getFocused: () => ({ name: 'formula', value: options.focusedValue ?? '' }),
+        getString: (name: string) =>
+          name === 'game' ? (options.game === undefined ? 'genshin' : options.game) : null,
+      },
+      async respond(choices: Array<{ name: string; value: string }>) {
+        responded.push(choices);
+      },
+    };
+    return { interaction, responded };
+  }
+
+  it('answers formula autocomplete from the API catalogue for the chosen game', async () => {
+    const api = vi.fn(async () => acResult) as unknown as ScoreApi;
+    const { interaction, responded } = makeAutocompleteInteraction({ focusedValue: '防御' });
+    await handleGameAccountsScoreAutocomplete(makeContext(), interaction as never, api);
+    expect(responded).toEqual([
+      [
+        { name: '自動選択', value: 'auto' },
+        { name: '防御（固定値込み）', value: 'genshin.relicer.def' },
+      ],
+    ]);
+  });
+
+  it('answers guidance only while no game is chosen, and nothing on API failure', async () => {
+    const api = vi.fn(async () => acResult) as unknown as ScoreApi;
+    const noGame = makeAutocompleteInteraction({ game: null });
+    await handleGameAccountsScoreAutocomplete(makeContext(), noGame.interaction as never, api);
+    expect(noGame.responded).toEqual([
+      [{ name: 'ゲームを選ぶと計算基準の候補が表示されます', value: 'auto' }],
+    ]);
+    expect(api).not.toHaveBeenCalled();
+
+    const failing = vi.fn(async () => {
+      throw new Error('timeout');
+    }) as unknown as ScoreApi;
+    const failed = makeAutocompleteInteraction({});
+    await handleGameAccountsScoreAutocomplete(makeContext(), failed.interaction as never, failing);
+    expect(failed.responded).toEqual([[]]);
+  });
+
+  it('pages an overflowing detail and keeps the state on page switches', async () => {
+    const longTargets = Array.from({ length: 30 }, (_, index) => ({
+      statId: `stat${index}`,
+      targetBasis: 'final',
+      unit: 'percent',
+      comparator: 'gte',
+      value: 60,
+      valueHigh: null,
+      sortOrder: index,
+      currentValue: 58.2,
+      comparison: { status: 'short', diff: 1.8, diffUnit: 'pt' },
+      source: {
+        kind: 'guide',
+        name: '攻略ガイド',
+        url: null,
+        timestamp: null,
+        checkedOn: '2026-12-20',
+      },
+    }));
+    const pagedResult: ScoreResult = {
+      ...acResult,
+      characters: scoreResult.characters.map((character, index) =>
+        index === 0
+          ? {
+              ...character,
+              buildScore: {
+                kind: 'score',
+                selection: {
+                  state: 'auto',
+                  formulaId: 'genshin.relicer.def',
+                  version: 1,
+                  reason: 'role_profile',
+                  provisional: false,
+                },
+                settingsVersion: 2,
+                formula: catalogue[0] as never,
+                availableFormulaIds: ['genshin.relicer.def'],
+                total: 47.6,
+                perPiece: [{ score: 47.6, contributions: [] }],
+                scoredPieceCount: 1,
+                historySupported: false,
+              },
+              targetProfiles: [
+                {
+                  buildId: 'b1',
+                  buildName: '標準ビルド',
+                  isDefaultBuild: true,
+                  mode: 'normal',
+                  weaponConditionKind: 'any',
+                  weaponId: '',
+                  weaponMatch: 'not_applicable',
+                  levelRequirement: null,
+                  conditionNote: null,
+                  weaponNotice: null,
+                  gameVersion: null,
+                  source: {
+                    kind: 'guide',
+                    name: '攻略ガイド',
+                    url: null,
+                    timestamp: null,
+                    checkedOn: '2026-12-20',
+                  },
+                  targets: longTargets,
+                },
+              ],
+            }
+          : character,
+      ),
+    };
+    const api = vi.fn(
+      async (
+        _guildId: string,
+        _userId: string,
+        input: GameAccountsRequestInput,
+      ): Promise<IvrmGameAccountsResult> => {
+        if (input.action === 'score') return pagedResult;
+        throw new Error(`unexpected action: ${input.action}`);
+      },
+    ) as unknown as ScoreApi;
+    const detailState = {
+      buildFormula: 'auto',
+      view: 'detail' as const,
+      mode: 'normal' as const,
+      buildIndex: 0,
+      headline: 'build' as const,
+    };
+    const view = await buildScoreViewReply(
+      guild,
+      user,
+      pagedResult,
+      undefined,
+      'cv',
+      api,
+      detailState,
+    );
+    expect(JSON.stringify(view.embeds)).toContain('ページ 1 /');
+    const ids = componentsJson(view.components).flatMap((row) =>
+      ((row.components as Array<Record<string, unknown>>) ?? []).map((c) => c.custom_id),
+    );
+    const nextId = ids.find(
+      (id) => typeof id === 'string' && id.includes(':page:') && id.endsWith(':1'),
+    );
+    expect(nextId).toBeTruthy();
+
+    // Pressing 次へ re-reads the score and shows page 2 with the
+    // same state token (character / formula / mode / build kept).
+    const timeline: string[] = [];
+    const { calls, interaction } = makeScoreInteraction('10000098', user, timeline);
+    interaction.customId = nextId as string;
+    const withFollowUp = {
+      ...interaction,
+      async followUp(options: { content: string; flags: number }) {
+        timeline.push('followUp');
+        calls.push({ method: 'followUp', options });
+      },
+    };
+    await handleGameAccountsScoreViewButton(makeContext(), withFollowUp as never, api);
+    const edit = calls.filter((call) => call.method === 'editReply').at(-1);
+    expect(JSON.stringify(edit?.options?.embeds)).toContain('ページ 2 /');
+  });
+
+  it('leaves the message untouched when the interaction acknowledgement has expired', async () => {
+    const api = vi.fn(async () => acResult) as unknown as ScoreApi;
+    const timeline: string[] = [];
+    const { calls, interaction } = makeScoreInteraction('10000098', user, timeline);
+    interaction.customId = `game-accounts:score-view:view:${user}:genshin:10000098:cv`;
+    const expired = {
+      ...interaction,
+      async deferUpdate() {
+        throw new Error('Unknown interaction');
+      },
+      async followUp(options: { content: string; flags: number }) {
+        calls.push({ method: 'followUp', options });
+      },
+    };
+    await handleGameAccountsScoreViewButton(makeContext(), expired as never, api);
+    expect(calls.some((call) => call.method === 'editReply')).toBe(false);
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  it('notifies only the presser when the selected profile no longer exists', async () => {
+    // The build cycle button on a character whose target profiles
+    // were deleted since the message was posted resolves to no
+    // next state: the public message stays as-is.
+    const api = vi.fn(async () => acResult) as unknown as ScoreApi;
+    const timeline: string[] = [];
+    const { calls, interaction } = makeScoreInteraction('10000098', user, timeline);
+    interaction.customId = `game-accounts:score-view:build:${user}:genshin:10000098:cv:x0dh0l`;
+    const withFollowUp = {
+      ...interaction,
+      async followUp(options: { content: string; flags: number }) {
+        timeline.push('followUp');
+        calls.push({ method: 'followUp', options });
+      },
+    };
+    await handleGameAccountsScoreViewButton(makeContext(), withFollowUp as never, api);
+    expect(calls.some((call) => call.method === 'editReply')).toBe(false);
+    const followUp = calls.find((call) => call.method === 'followUp');
+    expect(followUp?.options?.content).toContain('その選択肢は現在利用できません');
   });
 });

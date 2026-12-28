@@ -669,12 +669,16 @@ export function buildScoreCharacterEmbed(
   if (position >= 0 && switcher.length > 1)
     footerParts.push(`${position + 1} / ${switcher.length}`);
   const fields = [buildCharacterScoreField(result.gameCode, character, formula)];
-  // #3385 S6: with the build-score headline the embed also
-  // carries the API's build-score block and the selected
-  // target profile. The legacy headline keeps the exact
-  // pre-S6 single-field shape.
-  if (state?.headline === 'build')
-    fields.push(...buildScoreCharacterFields(result.gameCode, character, state));
+  // #3385 S6: the embed also carries the API's build-score
+  // block and the selected target profile. #3508: whenever the
+  // character has a build score the block is always carried —
+  // the headline gate was abolished with the toggle. Characters
+  // without a build score keep the exact pre-S6 single-field
+  // shape.
+  if (character.buildScore)
+    fields.push(
+      ...buildScoreCharacterFields(result.gameCode, character, state ?? SCORE_VIEW_DEFAULT_STATE),
+    );
   return {
     title,
     color: EMBED_COLOR_PRIMARY,
@@ -692,12 +696,14 @@ export function buildScoreCharacterEmbed(
  * 旧 score をビルドスコアで上書きしない。計算基準の表示名は
  * API 応答 (カタログ / buildScore.formula) からだけ組み立て、
  * Bot 側に方式名・係数を複製しない。対象キャラが無い場合は null。
+ * state は呼び出し側との互換のため引数として残すが、選択ラベルは
+ * API ブロック (buildScore.selection) から組み立てるため未使用 (#1305)。
  */
 export function buildScoreCardSummaryEmbed(
   result: Extract<IvrmGameAccountsResult, { status: 'ok'; action: 'score' }>,
   characterId: string,
   formula: GameScoreFormula = 'cv',
-  state?: ScoreViewState,
+  _state?: ScoreViewState,
 ): GameEmbed | null {
   if (!result.hasSnapshot) return null;
   const character = result.characters.find((entry) => entry.id === characterId);
@@ -706,15 +712,19 @@ export function buildScoreCardSummaryEmbed(
   const title = truncate(`🎮 ${name}の${scoreLabel(result.gameCode)}`, MAX_EMBED_TITLE_CHARS);
   const label = character.name ?? `キャラクターID ${character.id}`;
   const buildScore = character.buildScore ?? null;
-  const buildHeadline = buildScore !== null && state?.headline === 'build';
+  // #3508: whenever a build score exists it is the headline —
+  // the legacy headline was abolished so the card PNG (which
+  // draws the build-score view) and the text can never disagree.
+  // Characters without a build score keep the legacy field.
+  const buildHeadline = buildScore !== null;
   // The legacy headline reuses the full character field's name
   // verbatim, so the summary shows exactly the same score label
   // and value as the text view for the selected formula (CV /
   // rolls / role) — never a differently computed number.
   let fieldName: string;
-  if (buildScore && buildHeadline && buildScore.kind === 'score' && buildScore.total !== null) {
+  if (buildScore && buildScore.kind === 'score' && buildScore.total !== null) {
     fieldName = `${label} Lv.${character.level} ・ ビルドスコア ${buildScore.total.toFixed(1)}`;
-  } else if (buildScore && buildHeadline && buildScore.kind === 'contribution_only') {
+  } else if (buildScore && buildScore.kind === 'contribution_only') {
     fieldName = `${label} Lv.${character.level} ・ 装備寄与（スコア換算なし）`;
   } else {
     fieldName = buildCharacterScoreField(result.gameCode, character, formula).name;
@@ -726,20 +736,21 @@ export function buildScoreCardSummaryEmbed(
     lines.push(`従来スコア ${character.artifactScore.total.toFixed(1)}`);
   }
   if (buildScore) {
-    if (!buildHeadline && buildScore.kind === 'score' && buildScore.total !== null) {
-      lines.push(`ビルドスコア ${buildScore.total.toFixed(1)}`);
-    }
-    const selected =
-      state && state.buildFormula !== 'auto'
-        ? ((result.buildScoreFormulas ?? []).find((entry) => entry.id === state.buildFormula)
-            ?.labelJa ?? state.buildFormula)
-        : buildScore.formula?.labelJa
-          ? `自動選択（${buildScore.formula.labelJa}）`
-          : '自動選択';
-    lines.push(`計算基準：${selected} ・ 設定版 ${buildScore.settingsVersion}`);
+    // #1305 S8-HERTA: Member と同じ「自動（方式名）」「手動（方式名）」
+    // の1文字列形式とし、決定理由は別行で出す (監査 R-11)。ラベルは
+    // API ブロック (buildScore.selection) から組み立てる。見出しは
+    // #3508 以降ビルドスコアが常時見出し (field name) になるため、
+    // B 側にあった「見出しでない場合の total 行」は重複するので入れない。
+    lines.push(
+      `計算基準：${buildScoreSelectionLabel(buildScore, result.buildScoreFormulas ?? [])} ・ 設定版 ${buildScore.settingsVersion}`,
+    );
+    if (buildScore.selection.state !== 'manual')
+      lines.push(`決定理由：${buildScoreReasonLabel(buildScore.selection.reason)}`);
     if (buildScore.selection.provisional) lines.push('計算基準は暫定表示です');
   }
-  if (formula !== 'cv') lines.push(`計算方法：${scoreFormulaLabel(formula)}`);
+  // #3508: no 計算方法 line — the legacy formula no longer
+  // drives anything in this view (its select was removed), so
+  // naming it would suggest a choice that does not exist.
   if (lines.length === 0) lines.push('詳細は「詳細表示」で確認できます');
   const switcher = scoreSwitcherCharacters(result);
   const position = switcher.findIndex((entry) => entry.id === characterId);
@@ -767,9 +778,11 @@ export function buildUnsupportedScoreEmbed(gameCode: string): GameEmbed {
 }
 
 // ---------------------------------------------------------------------------
-// スコア計算方法の切替 (#1366 S2/S3)。ビルドカード PNG は API 側が
-// formula を受けて描き分ける。切替 UI はプラグイン側の StringSelectMenu
-// で、ここでは選択肢・既定値・カード要求の組み立てだけを持つ。
+// スコア計算方法の語彙 (#1366 S2/S3)。#3508 で切替 UI
+// (StringSelectMenu) は廃止し、計算方法は計算基準に一本化した。
+// この語彙は、ビルドスコアを持たないキャラの従来テキスト表示と、
+// 旧メッセージの formula 付き custom id の解釈のために残す
+// (API の formula パラメータ自体も互換のため存続する)。
 // ランキングの formula (cv/rolls) とは別物で、こちらにはロール最適化
 // (role) がある。
 // ---------------------------------------------------------------------------
@@ -801,6 +814,11 @@ export function isScoreFormula(value: string): value is GameScoreFormula {
 /**
  * card アクションの入力。formula は常時明示する (API の既定は cv だが、
  * 表示中の計算方法と要求がずれないよう状態をそのまま送る)。
+ * #3508 以降、状態がある場合は目標モード (と対象ビルド) を常時
+ * 送る: API は buildFormula の存在でビルドスコア描画に切り替わる
+ * ため、見出しが従来表示だった頃の「build のときだけ送る」ゲート
+ * は、カードだけ CV のままになる食い違いの原因だった。見出しは
+ * ビルドスコアに一本化されたので、ゲートは廃止した。
  */
 export function scoreCardRequestInput(
   gameCode: string,
@@ -814,10 +832,8 @@ export function scoreCardRequestInput(
     // The build-score selection rides along so the card's
     // buildScore block matches the embed's (#3385 S6).
     input.buildFormula = state.buildFormula;
-    if (state.headline === 'build') {
-      input.buildScoreMode = state.mode;
-      if (targetBuildId) input.buildScoreBuild = targetBuildId;
-    }
+    input.buildScoreMode = state.mode;
+    if (targetBuildId) input.buildScoreBuild = targetBuildId;
   }
   return input;
 }
@@ -841,6 +857,11 @@ export interface ScoreViewState {
   mode: 'normal' | 'hard';
   /** 目標ビルドの index (モード内、1 始まり)。0 は自動選択。 */
   buildIndex: number;
+  /**
+   * 見出し種別。#3508 でビルドスコアに一本化され、常に 'build'。
+   * 型とトークンの桁は旧メッセージ互換のために残す ('legacy' は
+   * 過去のトークン・状態にだけ現れ、表示は build に倒れる)。
+   */
   headline: 'legacy' | 'build';
 }
 
@@ -851,16 +872,23 @@ export function isScoreViewDefaultState(state: ScoreViewState): boolean {
     state.view === 'card' &&
     state.mode === 'normal' &&
     state.buildIndex === 0 &&
-    state.headline === 'legacy'
+    state.headline === 'build'
   );
 }
 
+// #3508: the headline is always the build score (the legacy
+// headline toggle was abolished), so the default state carries
+// headline 'build'. Tokens written before #3508 may still carry
+// 'l'; parsing normalises them to 'build' (see
+// parseScoreViewStateToken), and the token writer always emits
+// 'b', so old messages converge to the unified view on the
+// first interaction.
 export const SCORE_VIEW_DEFAULT_STATE: ScoreViewState = {
   buildFormula: 'auto',
   view: 'card',
   mode: 'normal',
   buildIndex: 0,
-  headline: 'legacy',
+  headline: 'build',
 };
 
 /**
@@ -884,7 +912,9 @@ export function scoreViewStateToken(
     state.view === 'detail' ? 'd' : 'c',
     state.mode === 'hard' ? 'h' : 'n',
     state.buildIndex.toString(36),
-    state.headline === 'build' ? 'b' : 'l',
+    // #3508: the headline is unified to the build score; the
+    // token always writes 'b'.
+    'b',
   ].join('');
 }
 
@@ -901,28 +931,114 @@ export function parseScoreViewStateToken(
     view: token[2] === 'd' ? 'detail' : 'card',
     mode: token[3] === 'h' ? 'hard' : 'normal',
     buildIndex: parseInt(token[4] as string, 36),
-    headline: token[5] === 'b' ? 'build' : 'legacy',
+    // #3508: a pre-unification 'l' token still parses, but the
+    // headline is always the build score now.
+    headline: 'build',
   };
 }
 
 type ScoreResultData = Extract<IvrmGameAccountsResult, { status: 'ok'; action: 'score' }>;
 
-/** 計算基準セレクトの選択肢: 自動選択 + API カタログ (最大25件)。 */
+/**
+ * 計算基準の選択状態を Member と同じ1文字列で表す (#1305
+ * S8-HERTA、監査 R-11): 「自動（方式名）」「手動（方式名）」。
+ * 暫定 (ゲーム既定フォールバック) のときは方式名ではなく
+ * 「ゲーム既定・暫定」と明示する。決定理由はこの文字列には
+ * 含めず、呼び出し側が別行で出す。方式名は API 応答
+ * (buildScore.formula / カタログ) からのみ取り、Bot 側に
+ * 方式名・係数を複製しない。
+ */
+export function buildScoreSelectionLabel(
+  buildScore: NonNullable<ShowcaseCharacterScore['buildScore']>,
+  catalogue?: readonly BuildScoreFormulaCatalogueEntry[],
+): string {
+  if (buildScore.kind === 'contribution_only') return '装備寄与（スコア式なし）';
+  const label =
+    buildScore.formula?.labelJa ??
+    catalogue?.find((entry) => entry.id === buildScore.selection.formulaId)?.labelJa ??
+    buildScore.selection.formulaId ??
+    '方式不明';
+  if (buildScore.selection.state === 'manual') return `手動（${label}）`;
+  if (buildScore.selection.provisional) return '自動（ゲーム既定・暫定）';
+  return `自動（${label}）`;
+}
+
+/**
+ * D-11 (Kanata 決定 2026-12-27) の「軸」キー: 方式 ID の
+ * ゲーム・系統プレフィックスを除いた残りから、チャージ複合
+ * バリアント (_er) を基本軸へ寄せたもの。例: genshin.jabrek.def_pct
+ * / genshin.relicer.def / genshin.relicer.def_er は全て軸 def、
+ * genshin.relicer.def_only / def_only_er は軸 def_only。
+ * ID の構造だけから導くもので、係数・方式名は扱わない。
+ */
+function buildScoreFormulaAxisKey(formulaId: string): string {
+  const rest = formulaId.split('.').slice(2).join('.');
+  return rest.replace(/_er$/, '').replace(/_pct$/, '');
+}
+
+/**
+ * 計算基準セレクトの選択肢: 自動選択 + API カタログ (最大25件)。
+ * 既定 (axisOnly なし) はカタログ全件。axisOnly のときは D-11 に
+ * 従い軸ごとに1件だけを残し、同じ軸では固定値込み (relicer 系)
+ * を標準として優先する。簡易系など標準でない方式は詳細表示側
+ * (全件) のセレクトから切り替えられる。
+ */
 export function buildScoreFormulaOptions(
   result: ScoreResultData,
+  options?: { axisOnly?: boolean },
 ): { value: string; label: string; description: string }[] {
   const catalogue = result.buildScoreFormulas ?? [];
+  let entries = catalogue;
+  if (options?.axisOnly) {
+    const byAxis = new Map<string, BuildScoreFormulaCatalogueEntry>();
+    for (const entry of catalogue) {
+      const axis = buildScoreFormulaAxisKey(entry.id);
+      const current = byAxis.get(axis);
+      if (!current || (current.family !== 'relicer' && entry.family === 'relicer')) {
+        byAxis.set(axis, entry);
+      }
+    }
+    entries = catalogue.filter((entry) => byAxis.get(buildScoreFormulaAxisKey(entry.id)) === entry);
+  }
   return [
     {
       value: 'auto',
       label: '自動選択',
       description: 'キャラ・役割・運営設定から自動で選ぶ',
     },
-    ...catalogue.map((entry) => ({
+    ...entries.map((entry) => ({
       value: entry.id,
       label: entry.labelJa,
       description: `計算基準 v${entry.version}`,
     })),
+  ].slice(0, 25);
+}
+
+/**
+ * /game score の formula autocomplete 候補 (#1305 S8-HERTA)。
+ * ゲームのカタログ (API 応答由来) を日本語名・方式 ID の部分一致
+ * (大小文字を区別しない) で絞り、自動選択を先頭に置いて最大25件。
+ * ゲーム未指定・未対応のときは方式を提示せず、ゲーム選択を促す
+ * 案内候補 (値は auto で、選んでも自動選択として安全) だけを返す。
+ * カタログが空 (API 未取得) のときも同様に案内だけを返す。
+ */
+export function buildScoreFormulaAutocompleteChoices(
+  catalogue: readonly BuildScoreFormulaCatalogueEntry[] | null,
+  focused: string,
+): { name: string; value: string }[] {
+  if (!catalogue || catalogue.length === 0) {
+    return [{ name: 'ゲームを選ぶと計算基準の候補が表示されます', value: 'auto' }];
+  }
+  const query = focused.trim().toLowerCase();
+  const matches = catalogue.filter(
+    (entry) =>
+      query.length === 0 ||
+      entry.labelJa.toLowerCase().includes(query) ||
+      entry.id.toLowerCase().includes(query),
+  );
+  return [
+    { name: '自動選択', value: 'auto' },
+    ...matches.map((entry) => ({ name: entry.labelJa, value: entry.id })),
   ].slice(0, 25);
 }
 
@@ -1176,7 +1292,10 @@ export function buildBuildScoreField(
   }
   const label = buildScore.formula?.labelJa ?? '計算基準';
   const lines = [
-    `選択：${buildScore.selection.state === 'manual' ? '手動' : '自動'}（${buildScoreReasonLabel(buildScore.selection.reason)}） ・ 設定版 ${buildScore.settingsVersion}`,
+    // #1305 S8-HERTA: 選択状態は Member と同じ1文字列形式にし、
+    // 決定理由は別項目として分ける (監査 R-11)。
+    `計算基準：${buildScoreSelectionLabel(buildScore)}`,
+    `決定理由：${buildScoreReasonLabel(buildScore.selection.reason)} ・ 設定版 ${buildScore.settingsVersion}`,
   ];
   if (buildScore.perPiece && buildScore.perPiece.length > 0) {
     lines.push(
@@ -1196,6 +1315,59 @@ export function buildBuildScoreField(
   };
 }
 
+/**
+ * 目標プロファイルの表示行を、目標ステータス／条件／出典の
+ * 3グループに分けて返す (#1305 S8-HERTA)。詳細のページ分割は
+ * このグループ単位でセクションを作る。通常の目標フィールドは
+ * 全グループを連結したもので、従来表示と同一に保つ。
+ */
+export function targetProfileLineGroups(profile: BuildScoreTargetProfile): {
+  targets: string[];
+  conditions: string[];
+  source: string[];
+} {
+  const targets = profile.targets.map((row) => {
+    const status = TARGET_STATUS_LABELS[row.comparison.status] ?? row.comparison.status;
+    const diff =
+      row.comparison.status === 'achieved' || row.comparison.diff === null
+        ? ''
+        : `（あと ${formatTargetValue(row.comparison.diff, row.unit)}）`;
+    return `${targetStatLabel(row.statId)} ${formatTargetValue(row.currentValue, row.unit)} / 目標 ${formatTargetValue(row.value, row.unit)} ・ ${status}${diff}`;
+  });
+  const conditions: string[] = [];
+  const source: string[] = [];
+  const lines = conditions;
+  // 武器条件の注記 (#1305 S8-HERTA): API の weaponNotice が正本
+  // (ivrm-web #3491)。異なる武器を明示選択した場合は API 文言に
+  // 従い「比較用」と出る。weaponNotice が無い (旧 API) ときだけ
+  // 従来の weaponMatch ベースの警告に倒す。
+  if (profile.weaponNotice) {
+    lines.push(profile.weaponNotice);
+  } else {
+    if (profile.weaponMatch === 'unmatched') lines.push('武器条件に一致していません');
+    if (profile.weaponMatch === 'unknown') lines.push('武器条件は判定できません');
+  }
+  // 前提注記 (#1302、S7 拡張3)。Member の notes と同じ並び・文言で、
+  // 戦闘中バフ込み等の数値の前提が Discord でも読めるようにする。
+  if (profile.levelRequirement) lines.push(profile.levelRequirement);
+  if (profile.conditionNote) lines.push(profile.conditionNote);
+  // 出典 (#1305 S8-HERTA、監査 R-16): 運営独自目安は Member と
+  // 同じ「ivRooom 運営目安」と明示する。出典名がある場合は
+  // 名前を優先し、区分は ivrm_estimate のときだけ併記する。
+  if (profile.source.kind === 'ivrm_estimate') {
+    source.push(
+      profile.source.name
+        ? `出典：ivRooom 運営目安（${profile.source.name}）${profile.source.checkedOn ? ` ・ ${profile.source.checkedOn}確認` : ''}`
+        : `出典：ivRooom 運営目安${profile.source.checkedOn ? `（${profile.source.checkedOn}確認）` : ''}`,
+    );
+  } else if (profile.source.name) {
+    source.push(
+      `出典：${profile.source.name}${profile.source.checkedOn ? `（${profile.source.checkedOn}確認）` : ''}`,
+    );
+  }
+  return { targets, conditions, source };
+}
+
 /** 選択中プロファイルの目標フィールド。プロファイルが無ければ出さない。 */
 export function buildTargetProfileField(
   character: ShowcaseCharacterScore,
@@ -1204,24 +1376,8 @@ export function buildTargetProfileField(
   const profile = selectedTargetProfile(character, state);
   if (!profile) return null;
   const achieved = profile.targets.filter((row) => row.comparison.status === 'achieved').length;
-  const lines = profile.targets.map((row) => {
-    const status = TARGET_STATUS_LABELS[row.comparison.status] ?? row.comparison.status;
-    const diff =
-      row.comparison.status === 'achieved' || row.comparison.diff === null
-        ? ''
-        : `（あと ${formatTargetValue(row.comparison.diff, row.unit)}）`;
-    return `${targetStatLabel(row.statId)} ${formatTargetValue(row.currentValue, row.unit)} / 目標 ${formatTargetValue(row.value, row.unit)} ・ ${status}${diff}`;
-  });
-  if (profile.weaponMatch === 'unmatched') lines.push('武器条件に一致していません');
-  if (profile.weaponMatch === 'unknown') lines.push('武器条件は判定できません');
-  // 前提注記 (#1302、S7 拡張3)。Member の notes と同じ並び・文言で、
-  // 戦闘中バフ込み等の数値の前提が Discord でも読めるようにする。
-  if (profile.levelRequirement) lines.push(profile.levelRequirement);
-  if (profile.conditionNote) lines.push(profile.conditionNote);
-  if (profile.source.name)
-    lines.push(
-      `出典：${profile.source.name}${profile.source.checkedOn ? `（${profile.source.checkedOn}確認）` : ''}`,
-    );
+  const groups = targetProfileLineGroups(profile);
+  const lines = [...groups.targets, ...groups.conditions, ...groups.source];
   return {
     name: truncate(
       `目標（${profile.mode === 'hard' ? 'ガチ' : '通常'}${profile.buildName ? `・${profile.buildName}` : ''}）達成 ${achieved}/${profile.targets.length}`,
@@ -1298,7 +1454,196 @@ export function buildScoreDetailEmbed(result: ScoreResultData, state: ScoreViewS
 }
 
 // ---------------------------------------------------------------------------
-// 探索度 Embed (#923)。HoYoLAB 戦績の保存済みスナップショットを表示する。
+// 詳細のページ分割 (#1305 S8-HERTA、監査 R-12)。詳細表示が Embed の
+// 予算 (25 フィールド / 全体 6000 字) に収まらないとき、無言で
+// 切り詰めず、キャラ × セクション (従来スコア／部位別寄与／
+// 方式の説明／目標ステータス／条件／出典) 単位でページに分ける。
+// ページ番号は状態トークンには含めない (トークン形式は不変で、
+// 旧 customId もそのまま解釈できる)。ページャーの customId が
+// 対象ページを直接指し、ページ変更でもトークン内の状態
+// (キャラ・方式・モード・ビルド・武器条件) はそのまま運ばれる。
+// ---------------------------------------------------------------------------
+
+export interface ScoreDetailPage {
+  characterId: string;
+  sectionKey: 'legacy' | 'contributions' | 'formula' | 'targets' | 'conditions' | 'source';
+  title: string;
+  lines: string[];
+}
+
+/** 1ページに載せる行テキストの上限 (フィールド値 1024 字に余裕を持たせる)。 */
+const SCORE_DETAIL_PAGE_MAX_CHARS = 900;
+
+function chunkDetailLines(lines: string[]): string[][] {
+  const chunks: string[][] = [];
+  let current: string[] = [];
+  let used = 0;
+  for (const line of lines) {
+    const cost = line.length + 1;
+    if (current.length > 0 && used + cost > SCORE_DETAIL_PAGE_MAX_CHARS) {
+      chunks.push(current);
+      current = [];
+      used = 0;
+    }
+    current.push(line);
+    used += cost;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks.length > 0 ? chunks : [[]];
+}
+
+/** 1キャラ分の詳細セクション (空のセクションは作らない)。 */
+export function buildScoreDetailSections(
+  gameCode: string,
+  character: ShowcaseCharacterScore,
+  state: ScoreViewState,
+): Omit<ScoreDetailPage, 'characterId'>[] {
+  const sections: Omit<ScoreDetailPage, 'characterId'>[] = [];
+  const legacy = buildCharacterScoreField(gameCode, character);
+  sections.push({
+    sectionKey: 'legacy',
+    title: legacy.name,
+    lines: legacy.value.split('\n'),
+  });
+  const buildScore = character.buildScore ?? null;
+  if (buildScore && buildScore.kind !== 'contribution_only' && buildScore.perPiece) {
+    sections.push({
+      sectionKey: 'contributions',
+      title: `部位別寄与（${buildScore.formula?.labelJa ?? '計算基準'}）`,
+      lines: [
+        ...buildScore.perPiece.map(
+          (piece, index) => `${scorePieceLabel(gameCode, index)} ${piece.score.toFixed(1)}`,
+        ),
+        `総合 ${buildScore.total === null ? '—' : buildScore.total.toFixed(1)}`,
+      ],
+    });
+  }
+  if (buildScore && buildScore.formula) {
+    const lines = [
+      `計算基準：${buildScoreSelectionLabel(buildScore)}`,
+      `決定理由：${buildScoreReasonLabel(buildScore.selection.reason)} ・ 設定版 ${buildScore.settingsVersion}`,
+      buildScore.formula.descriptionJa,
+      `方式 v${buildScore.formula.version} ・ 出典：${buildScore.formula.sourceUrl}`,
+    ];
+    if (buildScore.selection.provisional) lines.push('計算基準は暫定表示です');
+    sections.push({ sectionKey: 'formula', title: '方式の説明', lines });
+  } else if (buildScore?.kind === 'contribution_only') {
+    sections.push({
+      sectionKey: 'formula',
+      title: '方式の説明',
+      lines: [
+        '装備寄与（スコア換算なし）',
+        `計算基準はゲーム既定 ・ 設定版 ${buildScore.settingsVersion}`,
+        '装備の寄与はカード画像で表示します',
+      ],
+    });
+  }
+  const profile = selectedTargetProfile(character, state);
+  if (profile) {
+    const groups = targetProfileLineGroups(profile);
+    const achieved = profile.targets.filter((row) => row.comparison.status === 'achieved').length;
+    if (groups.targets.length > 0)
+      sections.push({
+        sectionKey: 'targets',
+        title: `目標ステータス（${profile.mode === 'hard' ? 'ガチ' : '通常'}${profile.buildName ? `・${profile.buildName}` : ''}）達成 ${achieved}/${profile.targets.length}`,
+        lines: groups.targets,
+      });
+    if (groups.conditions.length > 0)
+      sections.push({ sectionKey: 'conditions', title: '条件', lines: groups.conditions });
+    if (groups.source.length > 0)
+      sections.push({ sectionKey: 'source', title: '出典', lines: groups.source });
+  }
+  return sections;
+}
+
+/** 詳細全体のページ一覧 (キャラ順 × セクション順、長いセクションは行で分割)。 */
+export function buildScoreDetailPages(
+  result: ScoreResultData,
+  state: ScoreViewState,
+): ScoreDetailPage[] {
+  const pages: ScoreDetailPage[] = [];
+  for (const character of scoreSwitcherCharacters(result)) {
+    for (const section of buildScoreDetailSections(result.gameCode, character, state)) {
+      for (const lines of chunkDetailLines(section.lines)) {
+        pages.push({ characterId: character.id, ...section, lines });
+      }
+    }
+  }
+  return pages;
+}
+
+/**
+ * 詳細をページ分割する必要があるか。従来の一括 Embed が
+ * フィールド数・総文字数の予算を超える場合に真を返す
+ * (一括表示でキャラが落とされたり値が切り詰められたりする
+ * ケースと対応する)。
+ */
+export function scoreDetailNeedsPaging(result: ScoreResultData, state: ScoreViewState): boolean {
+  // Measure the UNtruncated section text: a single section that
+  // exceeds one field, more sections than the field cap, or a
+  // total beyond the embed budget all mean the combined detail
+  // embed would drop or truncate content.
+  let fieldCount = 0;
+  let totalChars = 0;
+  for (const character of scoreSwitcherCharacters(result)) {
+    for (const section of buildScoreDetailSections(result.gameCode, character, state)) {
+      const joined = section.lines.join('\n').length;
+      if (joined > MAX_EMBED_FIELD_VALUE_CHARS) return true;
+      fieldCount += 1;
+      totalChars += section.title.length + joined;
+    }
+  }
+  return fieldCount > MAX_EMBED_FIELDS || totalChars > MAX_EMBED_TOTAL_CHARS;
+}
+
+export interface ScoreDetailPageView {
+  embed: GameEmbed;
+  pageIndex: number;
+  pageCount: number;
+  characterId: string;
+}
+
+/** 指定ページの詳細 Embed。ページ番号は範囲内に丸める (fail-soft)。 */
+export function buildScoreDetailPageEmbed(
+  result: ScoreResultData,
+  state: ScoreViewState,
+  pageIndex: number,
+): ScoreDetailPageView | null {
+  const pages = buildScoreDetailPages(result, state);
+  if (pages.length === 0) return null;
+  const clamped = Math.min(
+    Math.max(Number.isInteger(pageIndex) ? pageIndex : 0, 0),
+    pages.length - 1,
+  );
+  const page = pages[clamped]!;
+  const character = result.characters.find((entry) => entry.id === page.characterId);
+  const label = character?.name ?? `キャラクターID ${page.characterId}`;
+  const name = gameName(result.gameCode);
+  return {
+    embed: {
+      title: truncate(`🎮 ${name}の${scoreLabel(result.gameCode)}`, MAX_EMBED_TITLE_CHARS),
+      color: EMBED_COLOR_PRIMARY,
+      fields: [
+        {
+          name: truncate(`${label} ・ ${page.title}`, MAX_EMBED_FIELD_NAME_CHARS),
+          value: truncate(
+            page.lines.length > 0 ? page.lines.join('\n') : '表示できる内容がありません',
+            MAX_EMBED_FIELD_VALUE_CHARS,
+          ),
+        },
+      ],
+      footer: {
+        text: truncate(
+          `UID ${result.uid} ・ 取得：${formatJstDateTime(result.fetchedAt)} ・ 表示：詳細 ・ ページ ${clamped + 1} / ${pages.length}`,
+          MAX_EMBED_FOOTER_CHARS,
+        ),
+      },
+    },
+    pageIndex: clamped,
+    pageCount: pages.length,
+    characterId: page.characterId,
+  };
+}
 // スナップショットは API 側で表示向けに正規化済みなので、ここでは
 // Discord の制限 (25 フィールド / 値 1024 字 / 全体 6000 字) に収める
 // 整形だけを行う。
