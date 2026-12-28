@@ -113,3 +113,5 @@ export type { Season, SeasonWordEntry } from './season-words.js';
 export { countMora, isKatakanaReadingChar, SMALL_KANA } from './mora.js';
 export { KuromojiMorphologicalAnalyzer, getDefaultAnalyzer } from './tokenizer.js';
 export type { KuromojiAnalyzerOptions, Morpheme, MorphologicalAnalyzer } from './tokenizer.js';
+export { MAX_SENRYU_WORD_LENGTH, validateSenryuWord } from './word-validation.js';
+export type { SenryuWordValidationResult } from './word-validation.js';

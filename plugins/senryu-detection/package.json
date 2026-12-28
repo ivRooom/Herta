@@ -40,6 +40,10 @@
     "./ranking": {
       "default": "./dist/ranking.js",
       "types": "./src/ranking.ts"
+    },
+    "./word-validation": {
+      "default": "./dist/word-validation.js",
+      "types": "./src/word-validation.ts"
     }
   },
   "main": "./dist/index.js",
