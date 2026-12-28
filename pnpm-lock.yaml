@@ -98,6 +98,9 @@ importers:
       ioredis:
         specifier: ^5.4.2
         version: 5.11.1
+      kuromoji:
+        specifier: ^0.1.2
+        version: 0.1.2
       passport:
         specifier: ^0.7.0
         version: 0.7.0

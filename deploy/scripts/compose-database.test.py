@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory(prefix='herta-compose-') as temp:
     def render(file, changes=None, profiles=()):
         entries = {**values, **(changes or {})}
         envfile.write_text('\n'.join(f'{k}={v}' for k, v in entries.items()), encoding='utf-8')
-        env = {k: v for k, v in os.environ.items() if k not in entries and k not in {'HERTA_DATABASE_MODE', 'HERTA_XP_EMITTER_ENABLED', 'HERTA_ACTIVITY_DAILY_SYNC_ENABLED', 'HERTA_MODERATION_ADMIN_SECRET', 'SAFE_BROWSING_API_KEY'}}
+        env = {k: v for k, v in os.environ.items() if k not in entries and k not in {'HERTA_DATABASE_MODE', 'HERTA_XP_EMITTER_ENABLED', 'HERTA_ACTIVITY_DAILY_SYNC_ENABLED', 'HERTA_MODERATION_ADMIN_SECRET', 'HERTA_SENRYU_ADMIN_SECRET', 'SAFE_BROWSING_API_KEY'}}
         profile_args = [arg for name in profiles for arg in ('--profile', name)]
         result = subprocess.run(['docker', 'compose', '--project-directory', str(ROOT), '--project-name', 'herta', '--env-file', str(envfile), '-f', str(file), *profile_args, 'config', '--format', 'json'], env=env, capture_output=True, text=True)
         if result.returncode:
@@ -118,6 +118,11 @@ with tempfile.TemporaryDirectory(prefix='herta-compose-') as temp:
     # operator env file provides it; the API guard stays fail-closed
     # while it is unset.
     assert local['services']['api']['environment'].pop('HERTA_SENRYU_RANKING_SECRET') == values.get('HERTA_SENRYU_RANKING_SECRET', '')
+    # Senryu admin API settings (S7b #1285) are not a database
+    # topology change. The secret stays empty unless the operator
+    # env file provides it; the API guard stays fail-closed while
+    # it is unset.
+    assert local['services']['api']['environment'].pop('HERTA_SENRYU_ADMIN_SECRET') == values.get('HERTA_SENRYU_ADMIN_SECRET', '')
     # Daily bonus card test-send admin API settings (#1273) are not a
     # database topology change. The API reuses the bot's existing
     # HERTA_POINTS_SECRET for HMAC auth; it stays empty unless the
