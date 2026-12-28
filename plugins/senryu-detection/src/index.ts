@@ -81,6 +81,20 @@ export type {
   SenryuVoteEventInput,
   SenryuVoteEventType,
 } from './events.js';
+export {
+  SENRYU_RULES_TTL_MS,
+  buildBuiltinSenryuRuleSnapshot,
+  buildSenryuRuleSnapshot,
+  createSenryuRuleStore,
+} from './rules.js';
+export type {
+  CreateSenryuRuleStoreOptions,
+  SenryuExclusionWordRow,
+  SenryuRuleSnapshot,
+  SenryuRuleStore,
+  SenryuRulesPrismaClient,
+  SenryuSeasonWordRow,
+} from './rules.js';
 export { senryuDetectionManifest } from './manifest.js';
 export {
   DEFAULT_SENRYU_DETECTION_CONFIG,

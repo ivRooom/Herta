@@ -44,6 +44,10 @@
     "./word-validation": {
       "default": "./dist/word-validation.js",
       "types": "./src/word-validation.ts"
+    },
+    "./rules": {
+      "default": "./dist/rules.js",
+      "types": "./src/rules.ts"
     }
   },
   "main": "./dist/index.js",

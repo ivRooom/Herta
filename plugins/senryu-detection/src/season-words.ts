@@ -103,19 +103,28 @@ export const SEASON_WORDS: readonly SeasonWordEntry[] = [
   { word: '書き初め', season: 'new-year' },
 ];
 
-const SEASON_WORD_SET: ReadonlySet<string> = new Set(SEASON_WORDS.map((entry) => entry.word));
-
 /**
- * 形態素の基本形を内蔵季語リストと照合する判定器。
+ * 形態素の基本形を季語リストと照合する判定器。
  * 一致した季語を出現順 (重複なし) で返す。基本形が取れない形態素は
  * MorphemeInfo 側で表層形が基本形に代入されるため、表層一致も拾う。
+ *
+ * 既定は内蔵季語リスト (SEASON_WORDS)。S7a2 では DB から読み込んだ
+ * 季語リストで構築した判定器をプラグインが差し替える
+ * (src/rules.ts の SenryuRuleStore)。内蔵リストは DB 未読込時の
+ * フォールバック兼、初期データの出所として残す。
  */
 export class ListSeasonWordDetector implements SeasonWordDetector {
+  private readonly wordSet: ReadonlySet<string>;
+
+  constructor(words: readonly SeasonWordEntry[] = SEASON_WORDS) {
+    this.wordSet = new Set(words.map((entry) => entry.word));
+  }
+
   detectSeasonWords(morphemes: readonly MorphemeInfo[]): string[] {
     const found: string[] = [];
     for (const morpheme of morphemes) {
       const key = morpheme.basicForm;
-      if (SEASON_WORD_SET.has(key) && !found.includes(key)) {
+      if (this.wordSet.has(key) && !found.includes(key)) {
         found.push(key);
       }
     }

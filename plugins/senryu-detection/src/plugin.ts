@@ -24,6 +24,7 @@ import {
   type SenryuRankingSegmenter,
   type SenryuRankingStore,
 } from './ranking.js';
+import { createSenryuRuleStore, type SenryuRuleStore } from './rules.js';
 import { defaultSeasonWordDetector } from './season-words.js';
 import {
   createSenryuVoteStore,
@@ -124,6 +125,13 @@ export interface SenryuDetectionDependencies {
   rankingStore?: SenryuRankingStore;
   /** ランキング集計時の区切り復元処理の差し替え (テスト用、S6) */
   segmentText?: SenryuRankingSegmenter;
+  /**
+   * 季語・除外語のルールストアの差し替え (テスト用、S7a2)。既定は
+   * context.prisma から組み立てるプロセス全体の共有ストア。
+   * delegate が無い環境では undefined になり、季語判定は内蔵リスト、
+   * 除外語は無しで検出を続ける (fail-soft)。
+   */
+  rules?: SenryuRuleStore;
 }
 
 const processedMessageIds = new Set<string>();
@@ -169,9 +177,40 @@ export function resetSenryuDetectionState(): void {
   processedMessageIds.clear();
   lastDetectionAtByGuildUser.clear();
   pendingReplyDeletions.clear();
+  senryuRuleStore = undefined;
   for (const guildId of [...rankingTimers.keys()]) {
     stopSenryuRankingScheduler(guildId);
   }
+}
+
+/**
+ * 季語・除外語のルールストア (S7a2)。季語・除外語は全 Guild 共通の
+ * グローバルリストのため、Guild 単位ではなく Bot プロセス全体で1つの
+ * スナップショットを共有する。ホスト (loader) はロードのたびに最新
+ * config のコンテキストで provideEvents を呼び直すが、onEnable は
+ * 有効化済みの間は再実行されない (TTL 回復経路)。そのため初回ロード
+ * は onEnable で kick し、TTL 満了時の再読込は provideEvents と
+ * メッセージ処理のたびに refreshIfStale で kick する。delegate が無い
+ * 環境では undefined のままで、検出は内蔵リストで続く (fail-soft)。
+ */
+let senryuRuleStore: SenryuRuleStore | undefined;
+
+function resolveRuleStore(
+  context: SenryuRuntimeContext,
+  dependencies: SenryuDetectionDependencies,
+): SenryuRuleStore | undefined {
+  if (dependencies.rules) return dependencies.rules;
+  if (!senryuRuleStore) {
+    senryuRuleStore = createSenryuRuleStore(context.prisma, {
+      onLoadError: (error) => {
+        context.logger.warn(
+          { err: error, guildId: context.guildId },
+          '川柳・俳句検出の季語・除外語の読み込みに失敗しました。内蔵リストで検出を続けます',
+        );
+      },
+    });
+  }
+  return senryuRuleStore;
 }
 
 /** ランキングスナップショット生成の定期 tick 間隔 (S6) */
@@ -263,6 +302,17 @@ export const senryuDetectionPlugin = definePlugin<SenryuDetectionConfig, unknown
 
   async onEnable(context) {
     context.logger.info('川柳・俳句・短歌検出 Pluginを有効化しました');
+    // 季語・除外語の初回ロードを kick する (S7a2)。読み込みは非同期で、
+    // 完了までは内蔵リストのスナップショットで検出する (有効化を
+    // ブロックしない)。delegate が無い環境では何もしない。
+    // 無条件の load() ではなく refreshIfStale() 経由にする (S7a2 修正):
+    // ホストは Guild ごとに onEnable を呼ぶため、無条件 load() では
+    // 1 Guild 目のロード失敗後に TTL 内で別 Guild が有効化されると
+    // 再度読み込み＋警告が発生し、rules.ts の「再試行は次回 TTL 満了
+    // 時まで行わない」と食い違う。初回は lastAttemptAt が null のため
+    // refreshIfStale() が load() を呼ぶので、初回ロードは維持される。
+    const store = resolveRuleStore(context as SenryuRuntimeContext, {});
+    store?.refreshIfStale();
     startSenryuRankingScheduler(context as SenryuRuntimeContext);
   },
 
@@ -274,9 +324,11 @@ export const senryuDetectionPlugin = definePlugin<SenryuDetectionConfig, unknown
   provideEvents(context) {
     // ホストはロードのたび (TTL 回復含む) に最新 config のコンテキストで
     // provideEvents を呼ぶ。onEnable は再実行されないため、ここで
-    // スケジューラの参照コンテキストを差し替える。
+    // スケジューラの参照コンテキストを差し替え、季語・除外語の
+    // TTL 満了時の再読込も kick する (S7a2)。
     if (context) {
       refreshSenryuRankingSchedulerContext(context as SenryuRuntimeContext);
+      resolveRuleStore(context as SenryuRuntimeContext, {})?.refreshIfStale();
     }
     return [
       {
@@ -327,14 +379,21 @@ export async function handleSenryuMessage(
   if (!rememberProcessedMessageId(message.id)) return;
 
   // 短歌 (31音) は config.detectTanka が有効な Guild でのみパターンへ加える
-  // (S3 で実効化、Issue #1217)。季語判定は内蔵リストの判定器を常時渡し、
-  // 結果は文案の推定表示 (俳句っぽい/川柳っぽい) に使う。
+  // (S3 で実効化、Issue #1217)。季語判定と除外語は DB 由来のルール
+  // スナップショット (S7a2) を渡す。未ロード・読み込み失敗時は内蔵
+  // 季語リスト＋除外語なしで検出を続ける (fail-soft)。TTL 満了時の
+  // 再読込はバックグラウンドで kick し、当該メッセージは旧スナップ
+  // ショットで処理する。
+  const rules = resolveRuleStore(context, dependencies);
+  rules?.refreshIfStale();
+  const snapshot = rules?.getSnapshot();
   const detect =
     dependencies.detect ??
     ((text: string) =>
       detectVerse(text, {
         patterns: config.detectTanka ? [...DEFAULT_PATTERNS, TANKA_PATTERN] : DEFAULT_PATTERNS,
-        seasonWordDetector: defaultSeasonWordDetector,
+        seasonWordDetector: snapshot?.seasonWordDetector ?? defaultSeasonWordDetector,
+        exclusionWords: snapshot?.exclusionWords,
       }));
   const result = await detect(message.content);
   if (!result.matched) {
