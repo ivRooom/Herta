@@ -116,6 +116,8 @@ const healthServer = healthConfig.enabled
         bot.reconcileMbtiRoleForWebQuiz(guildId, input.discordUserId, input.resultType),
       runManualBirthdayDelivery: (guildId, input) => bot.runManualBirthdayDelivery(guildId, input),
       getOnboardingWelcomeChannels: (guildId) => bot.getOnboardingWelcomeChannels(guildId),
+      getPhoneChatMessages: (guildId, threadId, limit, after) =>
+        bot.getPhoneChatThreadMessages(guildId, threadId, limit, after),
       runOnboardingWelcomeTestSend: (guildId, input) =>
         bot.runOnboardingWelcomeTestSend(guildId, input),
       getDailyBonusTestChannels: (guildId) => bot.getDailyBonusTestChannels(guildId),

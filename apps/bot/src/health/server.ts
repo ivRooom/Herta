@@ -34,6 +34,7 @@ import {
   type DailyBonusTestSendResult,
 } from './daily-bonus-test-send.js';
 import { parseMbtiRoleReconciliationInput } from './mbti-role-reconciliation-input.js';
+import { PhoneChatFetchError, type PhoneChatThreadMessages } from './phone-chat.js';
 import type { ManualBirthdayDeliveryResult } from '../plugins/birthday-role.js';
 import type { MbtiRoleReconciliationResult } from '../plugins/mbti-roles.js';
 import {
@@ -76,6 +77,12 @@ export interface HealthHttpServerOptions {
   getOnboardingWelcomeChannels?: (
     guildId: string,
   ) => Promise<OnboardingWelcomeChannelItem[] | null>;
+  getPhoneChatMessages?: (
+    guildId: string,
+    threadId: string,
+    limit: number,
+    after?: string,
+  ) => Promise<PhoneChatThreadMessages | null>;
   runOnboardingWelcomeTestSend?: (
     guildId: string,
     input: { channelId: string; deadlineAt?: number; requestId?: string },
@@ -374,6 +381,20 @@ export class HealthHttpServer {
         response,
         method,
         onboardingTestSendMatch[1]!,
+      );
+      return;
+    }
+
+    const phoneChatMessagesMatch = /^\/internal\/guilds\/(\d+)\/phone-chat\/messages$/u.exec(
+      pathname,
+    );
+    if (phoneChatMessagesMatch) {
+      await this.handlePhoneChatMessagesRequest(
+        request,
+        response,
+        method,
+        phoneChatMessagesMatch[1]!,
+        requestUrl,
       );
       return;
     }
@@ -1021,6 +1042,68 @@ export class HealthHttpServer {
       this.options.logger.warn(
         { err: error, guildId },
         'Onboarding Welcomeチャンネル一覧(内部API)の取得に失敗しました',
+      );
+      this.sendJson(response, 503, { status: 'unavailable' });
+    }
+  }
+
+  private async handlePhoneChatMessagesRequest(
+    request: IncomingMessage,
+    response: import('node:http').ServerResponse,
+    method: string,
+    guildId: string,
+    requestUrl: URL,
+  ): Promise<void> {
+    const internalApiSecret = this.options.internalApiSecret;
+    if (!isConfiguredInternalApiSecret(internalApiSecret)) {
+      this.sendJson(response, 503, { status: 'internal_api_not_configured' });
+      return;
+    }
+    if (!isAuthorizedInternalApiRequest(request.headers.authorization, internalApiSecret)) {
+      this.sendJson(response, 401, { status: 'unauthorized' });
+      return;
+    }
+    if (method !== 'GET') {
+      response.setHeader('Allow', 'GET');
+      this.sendJson(response, 405, { status: 'method_not_allowed' });
+      return;
+    }
+    if (!this.options.getPhoneChatMessages) {
+      this.sendJson(response, 404, { status: 'not_found' });
+      return;
+    }
+
+    const threadId = requestUrl.searchParams.get('threadId')?.trim() ?? '';
+    if (!/^\d{17,20}$/u.test(threadId)) {
+      this.sendJson(response, 400, { status: 'invalid_thread_id' });
+      return;
+    }
+    const after = requestUrl.searchParams.get('after')?.trim() ?? '';
+    if (after && !/^\d{17,20}$/u.test(after)) {
+      this.sendJson(response, 400, { status: 'invalid_after' });
+      return;
+    }
+    const requestedLimit = Number.parseInt(requestUrl.searchParams.get('limit') ?? '50', 10);
+    const limit = Number.isFinite(requestedLimit) ? Math.max(1, Math.min(50, requestedLimit)) : 50;
+
+    try {
+      const page = await withTimeout(
+        this.options.getPhoneChatMessages(guildId, threadId, limit, after || undefined),
+        this.options.config.checkTimeoutMs + 5_000,
+      );
+      if (!page) {
+        this.sendJson(response, 404, { status: 'guild_not_found' });
+        return;
+      }
+      this.sendJson(response, 200, { thread: page.thread, messages: page.messages });
+    } catch (error) {
+      if (error instanceof PhoneChatFetchError) {
+        this.sendJson(response, error.status, { status: error.code });
+        return;
+      }
+      this.options.logger.warn(
+        { err: error, guildId, threadId },
+        'スマホチャット中継(内部API)の取得に失敗しました',
       );
       this.sendJson(response, 503, { status: 'unavailable' });
     }
