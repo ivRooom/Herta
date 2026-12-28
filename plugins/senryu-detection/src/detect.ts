@@ -45,6 +45,7 @@ export type NonMatchReason =
   | 'unknown-reading'
   | 'mora-mismatch'
   | 'boundary-mismatch'
+  | 'excluded-word'
   | 'analyzer-error';
 
 export interface MorphemeInfo {
@@ -94,6 +95,12 @@ export interface DetectOptions {
   /** 有効化するパターン。既定は五七五のみ (31 音は S3 で有効化)。 */
   patterns?: readonly (readonly number[])[];
   seasonWordDetector?: SeasonWordDetector;
+  /**
+   * 除外語集合 (S7a2)。形態素の基本形が含まれていれば不成立にする。
+   * 構造的除外 (§3.5) の後段、パターン照合の前段で適用する。
+   * 未指定時は除外語なし (従来どおり)。
+   */
+  exclusionWords?: ReadonlySet<string>;
 }
 
 const URL_PATTERN = /https?:\/\/|www\./i;
@@ -264,6 +271,17 @@ export async function detectVerse(
         return { matched: false, reason: 'unknown-reading' };
       }
       infos.push(info);
+    }
+    // 除外語の適用 (S7a2、Issue #1283 §6)。形態素の基本形で照合し、
+    // いずれか1形態素でも一致すれば不成立にする。構造的除外 (§3.5)
+    // の後段、パターン照合の前段。
+    const exclusionWords = options.exclusionWords;
+    if (exclusionWords !== undefined && exclusionWords.size > 0) {
+      for (const info of infos) {
+        if (exclusionWords.has(info.basicForm)) {
+          return { matched: false, reason: 'excluded-word' };
+        }
+      }
     }
     const patterns = options.patterns ?? DEFAULT_PATTERNS;
     let sawMoraMatch = false;

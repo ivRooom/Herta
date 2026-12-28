@@ -21,6 +21,8 @@ import {
   type SenryuDetectionDependencies,
 } from './plugin.js';
 import type { SenryuRankingStore } from './ranking.js';
+import { SENRYU_RULES_TTL_MS, type SenryuRuleSnapshot, type SenryuRuleStore } from './rules.js';
+import { ListSeasonWordDetector, type SeasonWordEntry } from './season-words.js';
 import type { SenryuVoteKind, SenryuVoteStore } from './votes.js';
 
 type Context = PluginRuntimeContext<SenryuDetectionConfig, unknown, unknown>;
@@ -1233,5 +1235,120 @@ describe('ランキングスケジューラのコンテキスト差し替え', (
     const context = createContext({ enabled: true });
     expect(() => senryuDetectionPlugin.provideEvents?.(context)).not.toThrow();
     expect(senryuDetectionPlugin.provideEvents?.(context)).toHaveLength(3);
+  });
+});
+
+describe('季語・除外語の DB 読み替え (S7a2、#1286)', () => {
+  function createFakeRuleStore(
+    words: SeasonWordEntry[],
+    exclusionWords: string[] = [],
+  ): { store: SenryuRuleStore; setSnapshot: (snapshot: SenryuRuleSnapshot) => void } {
+    let snapshot: SenryuRuleSnapshot = {
+      seasonWordDetector: new ListSeasonWordDetector(words),
+      exclusionWords: new Set(exclusionWords),
+    };
+    return {
+      store: {
+        getSnapshot: () => snapshot,
+        load: async () => {},
+        refreshIfStale: () => {},
+      },
+      setSnapshot: (next) => {
+        snapshot = next;
+      },
+    };
+  }
+
+  it('DB 由来の季語を含む文は「俳句っぽい」になる (Admin 追加季語の反映)', async () => {
+    const { store } = createFakeRuleStore([{ word: '雪', season: 'winter' }]);
+    const message = createMessage({ content: '雪が降る夜は静かに眠りたい' });
+    await handleSenryuMessage(createContext(), message, { rules: store });
+    expect(message.reply).toHaveBeenCalledWith(
+      expect.objectContaining({ content: expect.stringContaining('俳句っぽいのを検出しました！') }),
+    );
+  }, 30_000);
+
+  it('季語を削除すると同じ文が「川柳っぽい」に戻る', async () => {
+    const { store, setSnapshot } = createFakeRuleStore([{ word: '雪', season: 'winter' }]);
+    const first = createMessage({ content: '雪が降る夜は静かに眠りたい' });
+    await handleSenryuMessage(createContext(), first, { rules: store });
+    expect(first.reply).toHaveBeenCalledWith(
+      expect.objectContaining({ content: expect.stringContaining('俳句っぽいのを検出しました！') }),
+    );
+
+    setSnapshot({
+      seasonWordDetector: new ListSeasonWordDetector([]),
+      exclusionWords: new Set(),
+    });
+    // 同一ユーザーはクールダウン (既定60秒) で弾かれるため別ユーザーで送る
+    const second = createMessage({
+      id: 'msg-2',
+      content: '雪が降る夜は静かに眠りたい',
+      author: { id: '334', bot: false },
+    });
+    await handleSenryuMessage(createContext(), second, { rules: store });
+    expect(second.reply).toHaveBeenCalledWith(
+      expect.objectContaining({ content: expect.stringContaining('川柳っぽいのを検出しました！') }),
+    );
+  }, 30_000);
+
+  it('除外語を含む文は返信しない', async () => {
+    const { store } = createFakeRuleStore([{ word: '蛙', season: 'spring' }], ['蛙']);
+    const message = createMessage({ content: '古池や蛙飛び込む水の音' });
+    await handleSenryuMessage(createContext(), message, { rules: store });
+    expect(message.reply).not.toHaveBeenCalled();
+  }, 30_000);
+
+  it('ルールストアが無い環境では内蔵リストで検出を続ける (fail-soft)', async () => {
+    // context.prisma が undefined のためモジュール内ストアは作られない。
+    // 内蔵リストの蛙が季語として効き、「俳句っぽい」になる。
+    const message = createMessage({ content: '古池や蛙飛び込む水の音' });
+    await handleSenryuMessage(createContext(), message, {});
+    expect(message.reply).toHaveBeenCalledWith(
+      expect.objectContaining({ content: expect.stringContaining('俳句っぽいのを検出しました！') }),
+    );
+  }, 30_000);
+
+  it('onEnable で季語・除外語の初回ロードを kick する', async () => {
+    const seasonFindMany = vi.fn(async () => [{ word: '雪', season: 'winter', enabled: true }]);
+    const exclusionFindMany = vi.fn(async () => [{ word: 'ガチャ' }]);
+    const context = createContext();
+    (context as unknown as { prisma: unknown }).prisma = {
+      senryuSeasonWord: { findMany: seasonFindMany },
+      senryuExclusionWord: { findMany: exclusionFindMany },
+    };
+    await senryuDetectionPlugin.onEnable?.(context);
+    await vi.waitFor(() => expect(seasonFindMany).toHaveBeenCalled());
+    expect(exclusionFindMany).toHaveBeenCalled();
+  });
+
+  it('provideEvents で TTL 満了時の再読込を kick する', async () => {
+    vi.useFakeTimers();
+    try {
+      const seasonFindMany = vi.fn(async () => [{ word: '雪', season: 'winter', enabled: true }]);
+      const exclusionFindMany = vi.fn(async () => []);
+      const context = createContext();
+      (context as unknown as { prisma: unknown }).prisma = {
+        senryuSeasonWord: { findMany: seasonFindMany },
+        senryuExclusionWord: { findMany: exclusionFindMany },
+      };
+      await senryuDetectionPlugin.onEnable?.(context);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seasonFindMany).toHaveBeenCalledTimes(1);
+
+      // TTL 内の provideEvents では再読込しない
+      senryuDetectionPlugin.provideEvents?.(context);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seasonFindMany).toHaveBeenCalledTimes(1);
+
+      // TTL 満了後の provideEvents で再読込する
+      await vi.advanceTimersByTimeAsync(SENRYU_RULES_TTL_MS);
+      senryuDetectionPlugin.provideEvents?.(context);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seasonFindMany).toHaveBeenCalledTimes(2);
+    } finally {
+      resetSenryuDetectionState();
+      vi.useRealTimers();
+    }
   });
 });

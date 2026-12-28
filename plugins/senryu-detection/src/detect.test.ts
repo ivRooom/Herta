@@ -218,6 +218,58 @@ describe('detectVerse 除外条件 (設計書 §3.5 のうちコア判定分)', 
   });
 });
 
+describe('detectVerse 除外語 (S7a2)', () => {
+  // 古池や(5)／蛙飛び込む(7)／水の音(5) の 17 音。スタブ解析器で形態素列を固定する。
+  const classicMorphemes = [
+    { surface: '古池', reading: 'フルイケ' },
+    { surface: 'や', reading: 'ヤ' },
+    { surface: '蛙', reading: 'カエル', basicForm: '蛙' },
+    { surface: '飛び込む', reading: 'トビコム' },
+    { surface: '水', reading: 'ミズ' },
+    { surface: 'の', reading: 'ノ' },
+    { surface: '音', reading: 'オト' },
+  ];
+
+  it('除外語に基本形が一致する形態素を含む 17 音文は excluded-word で不成立になる', async () => {
+    const result = await detectVerse('古池や蛙飛び込む水の音', {
+      analyzer: stubAnalyzer(classicMorphemes),
+      exclusionWords: new Set(['蛙']),
+    });
+    expect(result).toEqual({ matched: false, reason: 'excluded-word' });
+  });
+
+  it('除外語が無ければ従来どおり成立する', async () => {
+    const result = await detectVerse('古池や蛙飛び込む水の音', {
+      analyzer: stubAnalyzer(classicMorphemes),
+    });
+    expect(result.matched).toBe(true);
+    const withEmpty = await detectVerse('古池や蛙飛び込む水の音', {
+      analyzer: stubAnalyzer(classicMorphemes),
+      exclusionWords: new Set(),
+    });
+    expect(withEmpty.matched).toBe(true);
+  });
+
+  it('照合は表層形ではなく基本形で行う (さくら → 桜)', async () => {
+    const morphemes = classicMorphemes.map((morpheme) =>
+      morpheme.surface === '蛙'
+        ? { surface: 'さくら', reading: 'サクラ', basicForm: '桜' }
+        : morpheme,
+    );
+    const byBasicForm = await detectVerse('古池やさくら飛び込む水の音', {
+      analyzer: stubAnalyzer(morphemes),
+      exclusionWords: new Set(['桜']),
+    });
+    expect(byBasicForm).toEqual({ matched: false, reason: 'excluded-word' });
+    // 表層形 (さくら) だけでは除外されない
+    const bySurface = await detectVerse('古池やさくら飛び込む水の音', {
+      analyzer: stubAnalyzer(morphemes),
+      exclusionWords: new Set(['さくら']),
+    });
+    expect(bySurface.matched).toBe(true);
+  });
+});
+
 describe('detectVerse fail-soft', () => {
   it('解析器が例外を投げても例外を外へ出さず不成立を返す', async () => {
     const analyzer: MorphologicalAnalyzer = {
