@@ -62,6 +62,7 @@ import {
   type DailyBonusTestSendInput,
   type DailyBonusTestSendResult,
 } from './health/daily-bonus-test-send.js';
+import { fetchPhoneChatThreadMessages, type PhoneChatThreadMessages } from './health/phone-chat.js';
 import { getHertaDailyBonusCardConfigProvider } from './plugins/daily-bonus-card-config.js';
 import {
   CONSENT_CUSTOM_ID_PREFIX,
@@ -1892,6 +1893,20 @@ export class HertaBot {
     guildId: string,
   ): Promise<OnboardingWelcomeChannelItem[] | null> {
     return listOnboardingWelcomeChannels(this.client, guildId);
+  }
+
+  /**
+   * スマホチャット中継の内部 API (Herta #1291) 用:
+   * 対象スレッドの最新メッセージを都度 Discord から取得する。
+   * 履歴は保存しない (Bot 側にもキャッシュを置かない)。
+   */
+  async getPhoneChatThreadMessages(
+    guildId: string,
+    threadId: string,
+    limit: number,
+    after?: string,
+  ): Promise<PhoneChatThreadMessages | null> {
+    return fetchPhoneChatThreadMessages(this.client, guildId, threadId, limit, after);
   }
 
   /**
