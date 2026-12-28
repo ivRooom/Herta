@@ -528,6 +528,99 @@ describe('card action (build-card PNG)', () => {
     }
   });
 
+  it('reports card failures with reason, status and error code (#1296 H-2)', async () => {
+    const diagnostics: unknown[] = [];
+    const report = (diagnostic: unknown) => {
+      diagnostics.push(diagnostic);
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({ status: 'error', error: 'card_render_failed' }, { status: 502 }),
+      ),
+    );
+    const result = await callIvrmGameAccounts(
+      guild,
+      user,
+      { action: 'card', gameCode: 'genshin', characterId: '10000098' },
+      config,
+      report,
+    );
+    expect(result).toEqual({ status: 'unavailable' });
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]).toMatchObject({
+      action: 'card',
+      reason: 'http_error',
+      httpStatus: 502,
+      errorCode: 'card_render_failed',
+    });
+    expect((diagnostics[0] as { durationMs: number }).durationMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it('reports a card timeout distinctly from other network failures (#1296 H-2)', async () => {
+    const diagnostics: unknown[] = [];
+    const report = (diagnostic: unknown) => {
+      diagnostics.push(diagnostic);
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new DOMException('The operation timed out', 'TimeoutError');
+      }),
+    );
+    const result = await callIvrmGameAccounts(
+      guild,
+      user,
+      { action: 'card', gameCode: 'genshin', characterId: '10000098' },
+      config,
+      report,
+    );
+    expect(result).toEqual({ status: 'unavailable' });
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]).toMatchObject({ action: 'card', reason: 'timeout' });
+
+    diagnostics.length = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('fetch failed');
+      }),
+    );
+    await callIvrmGameAccounts(
+      guild,
+      user,
+      { action: 'card', gameCode: 'genshin', characterId: '10000098' },
+      config,
+      report,
+    );
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]).toMatchObject({ action: 'card', reason: 'network_error' });
+  });
+
+  it('does not report a successful card fetch (#1296 H-2)', async () => {
+    const diagnostics: unknown[] = [];
+    vi.stubGlobal(
+      'fetch',
+      mockJson(() => ({
+        gameCode: 'genshin',
+        uid: '812468719',
+        fetchedAt: '2026-11-15T14:43:29.060Z',
+        cards: [{ characterId: 10000098, name: 'クロリンデ', score: 160.8, pngBase64 }],
+      })),
+    );
+    const result = await callIvrmGameAccounts(
+      guild,
+      user,
+      { action: 'card', gameCode: 'genshin', characterId: '10000098' },
+      config,
+      (diagnostic) => {
+        diagnostics.push(diagnostic);
+      },
+    );
+    expect(result).toMatchObject({ status: 'ok', action: 'card' });
+    expect(diagnostics).toEqual([]);
+  });
+
   it('accepts a card body above the score cap but rejects one above the card cap', async () => {
     // ~100 KiB of valid PNG-prefixed base64: over the 64 KiB score cap,
     // well under the card cap.
@@ -1394,5 +1487,183 @@ describe('ranking_card action (#1402 S3)', () => {
         config,
       ),
     ).toEqual({ status: 'unavailable' });
+  });
+});
+
+describe('score build-score blocks (#3385 S6)', () => {
+  const buildScore = {
+    kind: 'score',
+    selection: {
+      state: 'auto',
+      formulaId: 'genshin_def_pct',
+      version: 1,
+      reason: 'role_profile',
+      provisional: false,
+    },
+    settingsVersion: 2,
+    formula: {
+      id: 'genshin_def_pct',
+      version: 1,
+      labelJa: '防御%簡易',
+      family: 'jabrek',
+      sourceUrl: 'https://example.com/guide',
+      descriptionJa: '防御%で評価する',
+    },
+    availableFormulaIds: ['genshin_def_pct'],
+    total: 47.6,
+    perPiece: [
+      {
+        score: 7.3,
+        contributions: [{ key: 'defPercent', value: 5.8, coefficient: 1, points: 5.8 }],
+      },
+    ],
+    scoredPieceCount: 1,
+    historySupported: false,
+  };
+
+  it('parses buildScore, targetProfiles, cardAvailable and the catalogue', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockJson(() => ({
+        gameCode: 'genshin',
+        uid: '812468719',
+        showcaseStatus: 'ok',
+        fetchedAt: '2026-11-15T14:43:29.060Z',
+        hasSnapshot: true,
+        buildScoreFormulas: [
+          { id: 'genshin_def_pct', labelJa: '防御%簡易', version: 1, family: 'jabrek' },
+        ],
+        characters: [
+          {
+            id: 10000098,
+            name: 'クロリンデ',
+            level: 80,
+            artifactScore: null,
+            cardAvailable: true,
+            buildScore,
+            targetProfiles: [
+              {
+                buildId: 'b1',
+                buildName: '標準ビルド',
+                isDefaultBuild: true,
+                mode: 'normal',
+                weaponConditionKind: 'any',
+                weaponId: '',
+                weaponMatch: 'not_applicable',
+                levelRequirement: null,
+                conditionNote: null,
+                weaponNotice: null,
+                gameVersion: null,
+                source: {
+                  kind: 'guide',
+                  name: '攻略ガイド',
+                  url: null,
+                  timestamp: null,
+                  checkedOn: '2026-12-20',
+                },
+                targets: [
+                  {
+                    statId: 'critRate',
+                    targetBasis: 'final',
+                    unit: 'percent',
+                    comparator: 'gte',
+                    value: 60,
+                    valueHigh: null,
+                    sortOrder: 0,
+                    currentValue: 58.2,
+                    comparison: { status: 'short', diff: 1.8, diffUnit: 'pt' },
+                    source: {
+                      kind: 'guide',
+                      name: '攻略ガイド',
+                      url: null,
+                      timestamp: null,
+                      checkedOn: '2026-12-20',
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      })),
+    );
+    const result = await callIvrmGameAccounts(
+      guild,
+      user,
+      { action: 'score', gameCode: 'genshin', buildFormula: 'genshin_def_pct' },
+      config,
+    );
+    expect(result.status).toBe('ok');
+    if (result.status === 'ok' && result.action === 'score') {
+      expect(result.buildScoreFormulas).toEqual([
+        { id: 'genshin_def_pct', labelJa: '防御%簡易', version: 1, family: 'jabrek' },
+      ]);
+      expect(result.characters[0]?.cardAvailable).toBe(true);
+      expect(result.characters[0]?.buildScore?.total).toBe(47.6);
+      expect(result.characters[0]?.buildScore?.perPiece?.[0]?.contributions[0]?.key).toBe(
+        'defPercent',
+      );
+      expect(result.characters[0]?.targetProfiles?.[0]?.targets[0]?.comparison.status).toBe(
+        'short',
+      );
+    }
+  });
+
+  it('degrades a malformed buildScore to null without failing the response', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockJson(() => ({
+        gameCode: 'genshin',
+        uid: '812468719',
+        showcaseStatus: 'ok',
+        fetchedAt: '2026-11-15T14:43:29.060Z',
+        hasSnapshot: true,
+        characters: [
+          {
+            id: 10000098,
+            name: 'クロリンデ',
+            level: 80,
+            artifactScore: null,
+            buildScore: { kind: 'score', selection: 'broken' },
+          },
+        ],
+      })),
+    );
+    const result = await callIvrmGameAccounts(
+      guild,
+      user,
+      { action: 'score', gameCode: 'genshin' },
+      config,
+    );
+    expect(result.status).toBe('ok');
+    if (result.status === 'ok' && result.action === 'score') {
+      expect(result.characters[0]?.buildScore).toBeNull();
+    }
+  });
+
+  it('sends the S6 request keys inside the contract bundle', () => {
+    const request = buildGameAccountsRequest(
+      config,
+      guild,
+      user,
+      {
+        action: 'card',
+        gameCode: 'genshin',
+        characterId: '10000098',
+        formula: 'cv',
+        buildFormula: 'genshin_def_pct',
+        buildScoreMode: 'hard',
+        buildScoreBuild: 'b1',
+      },
+      'req-s6',
+      '2023-11-14T22:13:20.000Z',
+    );
+    const body = JSON.parse(request.init.body) as Record<string, unknown>;
+    expect(body.buildFormula).toBe('genshin_def_pct');
+    expect(body.buildScoreMode).toBe('hard');
+    expect(body.buildScoreBuild).toBe('b1');
+    const optional = (contract.request.actions.card.optional ?? []) as string[];
+    for (const key of ['buildFormula', 'buildScoreMode', 'buildScoreBuild'])
+      expect(optional).toContain(key);
   });
 });

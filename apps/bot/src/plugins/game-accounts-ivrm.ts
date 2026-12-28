@@ -20,8 +20,44 @@ const MAX_RESPONSE_BYTES = 65_536;
 const MAX_CARD_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 const REQUEST_TIMEOUT_MS = 5_000;
-/** Rendering a card runs sharp plus CDN asset fetches on the API side. */
+/**
+ * Rendering a card runs sharp plus CDN asset fetches on the API side.
+ *
+ * #1296 H-2 timeout review (kept at 20s, deliberately): the W-1
+ * production measurement (2026-12-27) showed a single cold render
+ * completing in a median of ~1.2s (max ~2.8s), i.e. about 1/17 of
+ * this budget, with zero 502s in 21 trials. The canary failure mode
+ * was not a slow single render but the API's process-wide serial
+ * render queue: ~15 queued cold renders can exceed any per-request
+ * budget the bot could pick, and raising this value would only make
+ * the bot wait longer on a stuck queue (and hold the Discord
+ * interaction open). The fix for that mode belongs to W-1 (queue /
+ * warm-up on the API side); what the bot must do is surface and log
+ * the failure instead of swallowing it — see CardFailureDiagnostic.
+ */
 const CARD_REQUEST_TIMEOUT_MS = 20_000;
+
+/** Why a card (image) request failed, in log-safe terms (#1296 H-2). */
+export type CardFailureReason =
+  'timeout' | 'http_error' | 'network_error' | 'invalid_response' | 'unexpected_status';
+
+/**
+ * Diagnostic for a failed card request. Carries only operational
+ * facts (action, reason, HTTP status, API error code, duration) —
+ * never URLs, response bodies, UIDs or other member values.
+ */
+export interface CardFailureDiagnostic {
+  action: 'card' | 'ranking_card';
+  reason: CardFailureReason;
+  httpStatus?: number;
+  /** The API's machine-readable error code (e.g. card_render_failed), when it sent one. */
+  errorCode?: string;
+  /** The mapped client status, for non-HTTP failures of a parsed body. */
+  resultStatus?: string;
+  durationMs: number;
+}
+
+export type CardFailureReporter = (diagnostic: CardFailureDiagnostic) => void;
 
 export interface GameAccountsConfig {
   apiBaseUrl: string;
@@ -45,6 +81,17 @@ export interface GameAccountsRequestInput {
   formula?: string;
   /** Ranking action only: the card renders the same top entries, so it takes no limit. */
   limit?: number;
+  /**
+   * Score / card actions (#3385 S6): the build-score formula
+   * selection — "auto" or a formula ID from the score response's
+   * buildScoreFormulas catalogue. The bot never computes with
+   * it; the API validates and scores.
+   */
+  buildFormula?: string;
+  /** Card action only (#3385 S6): target mode for the PNG build-score view. */
+  buildScoreMode?: string;
+  /** Card action only (#3385 S6): target build ID for the PNG build-score view. */
+  buildScoreBuild?: string;
 }
 
 export interface GameCardPng {
@@ -52,6 +99,8 @@ export interface GameCardPng {
   /** Japanese character name when the Web snapshot resolved one. */
   name: string | null;
   score: number | null;
+  /** Additive build-score block (#3385 S6); null when absent or malformed. */
+  buildScore?: BuildScore | null;
   png: Buffer;
 }
 
@@ -95,12 +144,125 @@ export interface ArtifactScore {
   roleScore?: ArtifactRoleScore;
 }
 
+/**
+ * The additive build-score block (#3385 S2/S6): the API's
+ * calculation-basis selection and per-piece contributions for
+ * one character. The bot displays it verbatim — coefficients
+ * and formulas are never replicated here.
+ */
+export interface BuildScoreContribution {
+  key: string;
+  value: number | null;
+  coefficient: number;
+  points: number;
+}
+
+export interface BuildScorePiece {
+  score: number;
+  contributions: BuildScoreContribution[];
+}
+
+export interface BuildScore {
+  kind: string;
+  selection: {
+    state: string;
+    formulaId: string | null;
+    version: number | null;
+    reason: string;
+    provisional: boolean;
+  };
+  settingsVersion: number;
+  formula: {
+    id: string;
+    version: number;
+    labelJa: string;
+    family: string;
+    sourceUrl: string;
+    descriptionJa: string;
+  } | null;
+  availableFormulaIds: string[];
+  total: number | null;
+  perPiece: BuildScorePiece[] | null;
+  scoredPieceCount: number | null;
+  historySupported: boolean;
+}
+
+export interface BuildScoreTargetSource {
+  kind: string | null;
+  name: string | null;
+  url: string | null;
+  timestamp: string | null;
+  checkedOn: string | null;
+}
+
+export interface BuildScoreTargetRow {
+  statId: string;
+  targetBasis: string;
+  unit: string;
+  comparator: string;
+  value: number;
+  valueHigh: number | null;
+  sortOrder: number;
+  currentValue: number | null;
+  comparison: {
+    status: string;
+    diff: number | null;
+    diffUnit: string | null;
+  };
+  source: BuildScoreTargetSource;
+}
+
+/**
+ * One published target profile (#3385 S5/S6), served only when
+ * the game's published Admin settings carry one for the
+ * character. An empty list means "no target section" — the bot
+ * never invents a target.
+ */
+export interface BuildScoreTargetProfile {
+  buildId: string;
+  buildName: string;
+  isDefaultBuild: boolean;
+  mode: string;
+  weaponConditionKind: string;
+  weaponId: string;
+  weaponMatch: string;
+  levelRequirement: string | null;
+  conditionNote: string | null;
+  gameVersion: string | null;
+  // Canonical weapon-condition notice owned by the API (#3491
+  // S7-EXT5): e.g. the comparison wording for an explicitly
+  // selected different weapon. Null when the API sent none
+  // (older API deployments) — display falls back to the local
+  // weaponMatch wording.
+  weaponNotice: string | null;
+  source: BuildScoreTargetSource;
+  targets: BuildScoreTargetRow[];
+}
+
+/** One entry of the score response's build-score formula catalogue (#3385 S6). */
+export interface BuildScoreFormulaCatalogueEntry {
+  id: string;
+  labelJa: string;
+  version: number;
+  family: string;
+}
+
 export interface ShowcaseCharacterScore {
   id: string;
   /** Japanese character name when the Web snapshot resolved one. */
   name: string | null;
   level: number;
   artifactScore: ArtifactScore | null;
+  /** Additive build-score block (#3385 S6); null when absent or malformed. */
+  buildScore?: BuildScore | null;
+  /** Published target profiles (#3385 S6); empty when none are published. */
+  targetProfiles?: BuildScoreTargetProfile[];
+  /**
+   * Whether the API can render a build card for this character
+   * (#3385 S6). Absent on pre-S6 API responses; the switcher
+   * falls back to the artifactScore condition then.
+   */
+  cardAvailable?: boolean;
 }
 
 export interface LinkShowcaseState {
@@ -226,6 +388,8 @@ export type IvrmGameAccountsResult =
       showcaseStatus: string | null;
       fetchedAt: string | null;
       hasSnapshot: boolean;
+      /** Build-score formula catalogue for the game (#3385 S6); empty on pre-S6 responses. */
+      buildScoreFormulas?: BuildScoreFormulaCatalogueEntry[];
       characters: ShowcaseCharacterScore[];
     }
   | {
@@ -335,6 +499,9 @@ export function buildGameAccountsRequest(
   if (input.slot !== undefined) payload.slot = input.slot;
   if (input.formula !== undefined) payload.formula = input.formula;
   if (input.limit !== undefined) payload.limit = input.limit;
+  if (input.buildFormula !== undefined) payload.buildFormula = input.buildFormula;
+  if (input.buildScoreMode !== undefined) payload.buildScoreMode = input.buildScoreMode;
+  if (input.buildScoreBuild !== undefined) payload.buildScoreBuild = input.buildScoreBuild;
   const body = JSON.stringify(payload);
   const key = createHmac('sha256', config.secret).update(GAME_ACCOUNTS_PURPOSE).digest();
   const signature = createHmac('sha256', key)
@@ -447,6 +614,217 @@ function parseArtifactScore(value: unknown): ArtifactScore | null | undefined {
 
 function isNumberOrNull(value: unknown): value is number | null {
   return value === null || isFiniteNumber(value);
+}
+
+/**
+ * Parses the additive build-score block (#3385 S6). Unlike the
+ * legacy fields, a malformed block never fails the response:
+ * the block is display-only, so it degrades to null and the
+ * character keeps its legacy score view.
+ */
+function parseBuildScore(value: unknown): BuildScore | null {
+  if (!isRecord(value)) return null;
+  if (typeof value.kind !== 'string' || !isRecord(value.selection)) return null;
+  const selection = value.selection;
+  if (
+    typeof selection.state !== 'string' ||
+    !isStringOrNull(selection.formulaId) ||
+    !isNumberOrNull(selection.version) ||
+    typeof selection.reason !== 'string' ||
+    typeof selection.provisional !== 'boolean' ||
+    !isFiniteNumber(value.settingsVersion) ||
+    !Array.isArray(value.availableFormulaIds) ||
+    !value.availableFormulaIds.every((id) => typeof id === 'string') ||
+    !isNumberOrNull(value.total) ||
+    !isNumberOrNull(value.scoredPieceCount) ||
+    typeof value.historySupported !== 'boolean'
+  )
+    return null;
+  let formula: BuildScore['formula'] = null;
+  if (value.formula !== null) {
+    if (!isRecord(value.formula)) return null;
+    if (
+      typeof value.formula.id !== 'string' ||
+      !isFiniteNumber(value.formula.version) ||
+      typeof value.formula.labelJa !== 'string' ||
+      typeof value.formula.family !== 'string' ||
+      typeof value.formula.sourceUrl !== 'string' ||
+      typeof value.formula.descriptionJa !== 'string'
+    )
+      return null;
+    formula = {
+      id: value.formula.id,
+      version: value.formula.version,
+      labelJa: value.formula.labelJa,
+      family: value.formula.family,
+      sourceUrl: value.formula.sourceUrl,
+      descriptionJa: value.formula.descriptionJa,
+    };
+  }
+  let perPiece: BuildScorePiece[] | null = null;
+  if (value.perPiece !== null) {
+    if (!Array.isArray(value.perPiece)) return null;
+    perPiece = [];
+    for (const piece of value.perPiece) {
+      if (!isRecord(piece) || !isFiniteNumber(piece.score) || !Array.isArray(piece.contributions))
+        return null;
+      const contributions: BuildScoreContribution[] = [];
+      for (const line of piece.contributions) {
+        if (
+          !isRecord(line) ||
+          typeof line.key !== 'string' ||
+          !isNumberOrNull(line.value) ||
+          !isFiniteNumber(line.coefficient) ||
+          !isFiniteNumber(line.points)
+        )
+          return null;
+        contributions.push({
+          key: line.key,
+          value: line.value,
+          coefficient: line.coefficient,
+          points: line.points,
+        });
+      }
+      perPiece.push({ score: piece.score, contributions });
+    }
+  }
+  return {
+    kind: value.kind,
+    selection: {
+      state: selection.state,
+      formulaId: selection.formulaId,
+      version: selection.version,
+      reason: selection.reason,
+      provisional: selection.provisional,
+    },
+    settingsVersion: value.settingsVersion,
+    formula,
+    availableFormulaIds: value.availableFormulaIds as string[],
+    total: value.total,
+    perPiece,
+    scoredPieceCount: value.scoredPieceCount,
+    historySupported: value.historySupported,
+  };
+}
+
+function parseTargetSource(value: unknown): BuildScoreTargetSource {
+  const empty: BuildScoreTargetSource = {
+    kind: null,
+    name: null,
+    url: null,
+    timestamp: null,
+    checkedOn: null,
+  };
+  if (!isRecord(value)) return empty;
+  return {
+    kind: isStringOrNull(value.kind) ? value.kind : null,
+    name: isStringOrNull(value.name) ? value.name : null,
+    url: isStringOrNull(value.url) ? value.url : null,
+    timestamp: isStringOrNull(value.timestamp) ? value.timestamp : null,
+    checkedOn: isStringOrNull(value.checkedOn) ? value.checkedOn : null,
+  };
+}
+
+/**
+ * Parses one character's target profiles (#3385 S6). Tolerant
+ * by design: a malformed profile or row is skipped, never
+ * fatal — targets are display data layered over the score.
+ */
+function parseTargetProfiles(value: unknown): BuildScoreTargetProfile[] {
+  if (!Array.isArray(value)) return [];
+  const profiles: BuildScoreTargetProfile[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry)) continue;
+    if (
+      typeof entry.buildId !== 'string' ||
+      typeof entry.buildName !== 'string' ||
+      typeof entry.isDefaultBuild !== 'boolean' ||
+      (entry.mode !== 'normal' && entry.mode !== 'hard') ||
+      typeof entry.weaponConditionKind !== 'string' ||
+      typeof entry.weaponId !== 'string' ||
+      typeof entry.weaponMatch !== 'string' ||
+      !Array.isArray(entry.targets)
+    )
+      continue;
+    const targets: BuildScoreTargetRow[] = [];
+    let malformed = false;
+    for (const row of entry.targets) {
+      if (
+        !isRecord(row) ||
+        typeof row.statId !== 'string' ||
+        typeof row.targetBasis !== 'string' ||
+        typeof row.unit !== 'string' ||
+        typeof row.comparator !== 'string' ||
+        !isFiniteNumber(row.value) ||
+        !isNumberOrNull(row.valueHigh) ||
+        !isFiniteNumber(row.sortOrder) ||
+        !isNumberOrNull(row.currentValue) ||
+        !isRecord(row.comparison) ||
+        typeof row.comparison.status !== 'string' ||
+        !isNumberOrNull(row.comparison.diff) ||
+        !isStringOrNull(row.comparison.diffUnit)
+      ) {
+        malformed = true;
+        break;
+      }
+      targets.push({
+        statId: row.statId,
+        targetBasis: row.targetBasis,
+        unit: row.unit,
+        comparator: row.comparator,
+        value: row.value,
+        valueHigh: row.valueHigh,
+        sortOrder: row.sortOrder,
+        currentValue: row.currentValue,
+        comparison: {
+          status: row.comparison.status,
+          diff: row.comparison.diff,
+          diffUnit: row.comparison.diffUnit,
+        },
+        source: parseTargetSource(row.source),
+      });
+    }
+    if (malformed) continue;
+    profiles.push({
+      buildId: entry.buildId,
+      buildName: entry.buildName,
+      isDefaultBuild: entry.isDefaultBuild,
+      mode: entry.mode,
+      weaponConditionKind: entry.weaponConditionKind,
+      weaponId: entry.weaponId,
+      weaponMatch: entry.weaponMatch,
+      levelRequirement: isStringOrNull(entry.levelRequirement) ? entry.levelRequirement : null,
+      conditionNote: isStringOrNull(entry.conditionNote) ? entry.conditionNote : null,
+      gameVersion: isStringOrNull(entry.gameVersion) ? entry.gameVersion : null,
+      weaponNotice: isStringOrNull(entry.weaponNotice) ? entry.weaponNotice : null,
+      source: parseTargetSource(entry.source),
+      targets,
+    });
+  }
+  return profiles;
+}
+
+/** Parses the score response's formula catalogue (#3385 S6); absent means empty. */
+function parseBuildScoreFormulas(value: unknown): BuildScoreFormulaCatalogueEntry[] {
+  if (!Array.isArray(value)) return [];
+  const entries: BuildScoreFormulaCatalogueEntry[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry)) continue;
+    if (
+      typeof entry.id !== 'string' ||
+      typeof entry.labelJa !== 'string' ||
+      !isFiniteNumber(entry.version) ||
+      typeof entry.family !== 'string'
+    )
+      continue;
+    entries.push({
+      id: entry.id,
+      labelJa: entry.labelJa,
+      version: entry.version,
+      family: entry.family,
+    });
+  }
+  return entries;
 }
 
 const HOYOLAB_ENDGAME_KINDS: readonly string[] = [
@@ -731,6 +1109,18 @@ function parseSuccessBody(
           name: character.name,
           level: character.level,
           artifactScore,
+          // #3385 S6 additive keys: only present when the API
+          // sent them, so pre-S6 responses parse to the exact
+          // pre-S6 shape.
+          ...(character.buildScore !== undefined
+            ? { buildScore: parseBuildScore(character.buildScore) }
+            : {}),
+          ...(character.targetProfiles !== undefined
+            ? { targetProfiles: parseTargetProfiles(character.targetProfiles) }
+            : {}),
+          ...(typeof character.cardAvailable === 'boolean'
+            ? { cardAvailable: character.cardAvailable }
+            : {}),
         });
       }
       return {
@@ -741,6 +1131,9 @@ function parseSuccessBody(
         showcaseStatus: value.showcaseStatus,
         fetchedAt: value.fetchedAt,
         hasSnapshot: value.hasSnapshot,
+        ...(Array.isArray(value.buildScoreFormulas)
+          ? { buildScoreFormulas: parseBuildScoreFormulas(value.buildScoreFormulas) }
+          : {}),
         characters,
       };
     }
@@ -768,6 +1161,9 @@ function parseSuccessBody(
           characterId: String(card.characterId),
           name: card.name,
           score: card.score,
+          ...(card.buildScore !== undefined
+            ? { buildScore: parseBuildScore(card.buildScore) }
+            : {}),
           png,
         });
       }
@@ -995,6 +1391,7 @@ export async function callIvrmGameAccounts(
   userId: string,
   input: GameAccountsRequestInput,
   config = resolveGameAccountsConfig(process.env),
+  onCardFailure?: CardFailureReporter,
 ): Promise<IvrmGameAccountsResult> {
   if (!config) return { status: 'unconfigured' };
   if (config.guildId !== guildId) return { status: 'ineligible-guild' };
@@ -1011,6 +1408,24 @@ export async function callIvrmGameAccounts(
   // Both card actions render on the API side, so both get the
   // longer timeout and the larger response cap.
   const isImage = input.action === 'card' || input.action === 'ranking_card';
+  const startedAt = Date.now();
+  // #1296 H-2: card failures used to collapse into a silent
+  // 'unavailable', indistinguishable from each other. Report the
+  // operational shape of the failure (never the body or any member
+  // value) so the caller can log why the card is missing. Reporting
+  // itself must never break the call.
+  const reportCardFailure = (diagnostic: Omit<CardFailureDiagnostic, 'action' | 'durationMs'>) => {
+    if (!isImage || !onCardFailure) return;
+    try {
+      onCardFailure({
+        action: input.action as 'card' | 'ranking_card',
+        durationMs: Date.now() - startedAt,
+        ...diagnostic,
+      });
+    } catch {
+      // A broken reporter is not a failed API call.
+    }
+  };
   try {
     const response = await fetch(request.url, {
       ...request.init,
@@ -1020,15 +1435,37 @@ export async function callIvrmGameAccounts(
     });
     if (!response.ok) {
       const { value } = await readBoundedJson(response, 4096);
+      const errorCode =
+        isRecord(value) && typeof value.error === 'string' ? value.error : undefined;
+      reportCardFailure({
+        reason: 'http_error',
+        httpStatus: response.status,
+        ...(errorCode ? { errorCode } : {}),
+      });
       return mapErrorResponse(response.status, value, input);
     }
     const { parsed, value } = await readBoundedJson(
       response,
       isImage ? MAX_CARD_RESPONSE_BYTES : MAX_RESPONSE_BYTES,
     );
-    if (!parsed) return { status: 'unavailable' };
-    return parseSuccessBody(value, input, requestId, userId);
-  } catch {
+    if (!parsed) {
+      reportCardFailure({ reason: 'invalid_response' });
+      return { status: 'unavailable' };
+    }
+    const result = parseSuccessBody(value, input, requestId, userId);
+    if (isImage && result.status !== 'ok') {
+      reportCardFailure({
+        reason: result.status === 'unavailable' ? 'invalid_response' : 'unexpected_status',
+        resultStatus: result.status,
+      });
+    }
+    return result;
+  } catch (error) {
+    const errorName = error instanceof Error ? error.name : 'UnknownError';
+    reportCardFailure({
+      reason:
+        errorName === 'TimeoutError' || errorName === 'AbortError' ? 'timeout' : 'network_error',
+    });
     return { status: 'unavailable' };
   } // Never log URLs, response bodies, UIDs or other member values.
 }
