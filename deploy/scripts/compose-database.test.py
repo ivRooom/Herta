@@ -113,6 +113,11 @@ with tempfile.TemporaryDirectory(prefix='herta-compose-') as temp:
     # topology change. The secret stays empty unless the operator env
     # file provides it; the API guard stays fail-closed while unset.
     assert local['services']['api']['environment'].pop('HERTA_MODERATION_ADMIN_SECRET') == values.get('HERTA_MODERATION_ADMIN_SECRET', '')
+    # Senryu ranking projection API settings (S6 #1282) are not a
+    # database topology change. The secret stays empty unless the
+    # operator env file provides it; the API guard stays fail-closed
+    # while it is unset.
+    assert local['services']['api']['environment'].pop('HERTA_SENRYU_RANKING_SECRET') == values.get('HERTA_SENRYU_RANKING_SECRET', '')
     # Daily bonus card test-send admin API settings (#1273) are not a
     # database topology change. The API reuses the bot's existing
     # HERTA_POINTS_SECRET for HMAC auth; it stays empty unless the

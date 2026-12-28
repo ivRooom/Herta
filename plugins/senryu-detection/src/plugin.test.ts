@@ -6,6 +6,7 @@ import { senryuDetectionManifest } from './manifest.js';
 import {
   DELETE_BUTTON_CUSTOM_ID_PREFIX,
   MAX_PROCESSED_MESSAGE_IDS,
+  SENRYU_RANKING_TICK_INTERVAL_MS,
   VOTE_BUTTON_CUSTOM_ID_PREFIX,
   buildDetectionContent,
   buildVoteButtonCustomId,
@@ -15,8 +16,11 @@ import {
   handleSenryuMessageDelete,
   parseVoteButtonCustomId,
   resetSenryuDetectionState,
+  senryuDetectionPlugin,
+  startSenryuRankingScheduler,
   type SenryuDetectionDependencies,
 } from './plugin.js';
+import type { SenryuRankingStore } from './ranking.js';
 import type { SenryuVoteKind, SenryuVoteStore } from './votes.js';
 
 type Context = PluginRuntimeContext<SenryuDetectionConfig, unknown, unknown>;
@@ -1178,5 +1182,56 @@ describe('イベント記録 (S7a、#1284)', () => {
         deletionKey: 'deleted',
       },
     ]);
+  });
+});
+
+describe('ランキングスケジューラのコンテキスト差し替え', () => {
+  function createFakeRankingStore(): SenryuRankingStore {
+    return {
+      generateDraft: vi.fn(async () => ({
+        snapshot: { payload: { hasCandidates: false } },
+        created: false,
+      })),
+      publish: vi.fn(async () => ({
+        snapshot: { payload: { hasCandidates: false } },
+        published: false,
+      })),
+      findPublished: vi.fn(async () => null),
+      findSnapshot: vi.fn(async () => null),
+    } as unknown as SenryuRankingStore;
+  }
+
+  it('provideEvents で差し替わった最新 config を tick が参照する (TTL 回復相当)', async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createFakeRankingStore();
+      // 2026-12-15 09:00 JST。tick は前月分の確定確認で publish を呼ぶ
+      const now = () => Date.parse('2026-12-15T00:00:00.000Z');
+      const disabled = createContext({ enabled: false });
+      expect(startSenryuRankingScheduler(disabled, { rankingStore: store, now })).toBe(true);
+
+      // 起動直後と1周期分の tick は enabled=false のため何もしない
+      await vi.advanceTimersByTimeAsync(SENRYU_RANKING_TICK_INTERVAL_MS);
+      expect(store.publish).not.toHaveBeenCalled();
+      expect(store.generateDraft).not.toHaveBeenCalled();
+
+      // TTL 回復: loader は onEnable を再実行せず、最新 config の
+      // コンテキストで provideEvents だけを呼び直す
+      const enabled = createContext({ enabled: true });
+      senryuDetectionPlugin.provideEvents?.(enabled);
+
+      // 次の tick は差し替わった config (enabled=true) で実行される
+      await vi.advanceTimersByTimeAsync(SENRYU_RANKING_TICK_INTERVAL_MS);
+      expect(store.publish).toHaveBeenCalled();
+    } finally {
+      resetSenryuDetectionState();
+      vi.useRealTimers();
+    }
+  });
+
+  it('スケジューラ未起動の Guild では provideEvents は何もしない', () => {
+    const context = createContext({ enabled: true });
+    expect(() => senryuDetectionPlugin.provideEvents?.(context)).not.toThrow();
+    expect(senryuDetectionPlugin.provideEvents?.(context)).toHaveLength(3);
   });
 });

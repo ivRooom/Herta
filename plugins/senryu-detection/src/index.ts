@@ -15,7 +15,11 @@ export {
   handleSenryuMessageDelete,
   parseDeleteButtonCustomId,
   parseVoteButtonCustomId,
+  refreshSenryuRankingSchedulerContext,
   resetSenryuDetectionState,
+  startSenryuRankingScheduler,
+  stopSenryuRankingScheduler,
+  SENRYU_RANKING_TICK_INTERVAL_MS,
   type ParsedSenryuVoteButton,
   type SenryuDetectionDependencies,
 } from './plugin.js';
@@ -32,6 +36,40 @@ export type {
   ToggleSenryuVoteInput,
   ToggleSenryuVoteResult,
 } from './votes.js';
+export {
+  SENRYU_RANKING_CATEGORY_LABELS,
+  SENRYU_RANKING_CATEGORY_ORDER,
+  SENRYU_RANKING_TOP_RANK,
+  buildSenryuRankingPayload,
+  categorizeSenryuDetection,
+  createSenryuRankingStore,
+  currentMonthlyPeriod,
+  defaultSenryuRankingSegmenter,
+  formatJstIso,
+  isLastDayOfMonthJst,
+  jstParts,
+  monthlyPeriod,
+  previousMonthlyPeriod,
+  runSenryuRankingTick,
+  yearlyPeriod,
+} from './ranking.js';
+export type {
+  CreateSenryuRankingStoreOptions,
+  SenryuRankingCandidate,
+  SenryuRankingCategory,
+  SenryuRankingCategoryBest,
+  SenryuRankingEntry,
+  SenryuRankingPayload,
+  SenryuRankingPeriod,
+  SenryuRankingPeriodType,
+  SenryuRankingPrismaClient,
+  SenryuRankingSegmenter,
+  SenryuRankingSnapshotRecord,
+  SenryuRankingStatus,
+  SenryuRankingStore,
+  SenryuRankingTickLogger,
+  SenryuRankingTickResult,
+} from './ranking.js';
 export { createSenryuEventRecorder } from './events.js';
 export type {
   CreateSenryuEventRecorderOptions,
