@@ -25,7 +25,7 @@ const INSUFFICIENT_GROUNDING_ARTIFACT_REPLY =
 
 const EXPLICIT_DETAIL_REQUEST_PATTERN =
   /(?:詳しく|詳細に|丁寧に|手順(?:を)?(?:全部|すべて|全て)|(?:全部|すべて|全て)の?手順|比較して|比較してください|比較を|step[- ]by[- ]step|all\s+(?:the\s+)?steps|compare\b|comparison\b|in\s+detail|detailed)/i;
-const EXPLICIT_SOURCE_REQUEST_PATTERN =
+export const EXPLICIT_SOURCE_REQUEST_PATTERN =
   /(?:出典|引用元|citation|citations|(?:^\s*(?:please\s+)?|\b(?:can|could|would)\s+you\s+)(?:cite|reference)\b|\b(?:provide|include|show|give|list)\b.{0,30}\breferences?\b|\b(?:provide|show|give|list|cite|include|find|check|verify|look\s+up)\b.{0,30}\bsources?\b|(?<!open[\s_-])\bsources?\b(?:\s*[?？]|.{0,30}\b(?:for|of|about|used|behind)\b)|(?<!オープン)ソース(?!コード)(?:を|が|は)(?:[?？]|.{0,20}(?:教えて|示して|見せて|確認して|調べて|提示して))|web\s*検索|ウェブ\s*検索|(?:Google|Bing|オンライン|ネット)(?:で|を)?検索(?:して|する|してください)?|search\s+(?:(?:the\s+)?web|online|(?:on\s+)?(?:google|bing)|(?:the\s+)?internet)|browse\s+(?:the\s+)?web)/i;
 const CURRENT_EXTERNAL_FACT_PATTERN =
   /(?:最新|現在の|今の|今日の|本日の).{0,60}(?:状態|状況|価格|料金|バージョン|version|リリース|release|PR|Issue|CI|デプロイ|deploy|稼働|障害|ニュース|天気|株価|為替)|(?:状態|状況|価格|料金|バージョン|リリース|PR|Issue|CI|デプロイ|稼働|障害|ニュース|天気|株価|為替).{0,60}(?:最新|現在|今|今日|本日)|\b(?:latest|current|today(?:'s)?|now)\b.{0,60}\b(?:status|price|pricing|version|release|pull request|issue|ci|deployment|outage|news|weather|stock|exchange rate)\b|\b(?:status|price|pricing|version|release|pull request|issue|ci|deployment|outage|news|weather|stock|exchange rate)\b.{0,60}\b(?:latest|current|today(?:'s)?|now)\b/i;
@@ -272,7 +272,7 @@ function resolveAiDiscordIntent(input: string): AiArtifactIntent {
   return EXPLICIT_DETAIL_REQUEST_PATTERN.test(routingInput) ? 'detailed_answer' : 'chat';
 }
 
-function validateDiscordConversationReply(value: string): string {
+export function validateDiscordConversationReply(value: string): string {
   if (typeof value !== 'string') throw new AiFoundationError('malformed_response');
   const normalized = value.trim();
   if (normalized.length < 1) throw new AiFoundationError('malformed_response');

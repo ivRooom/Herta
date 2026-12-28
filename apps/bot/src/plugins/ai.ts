@@ -8,7 +8,10 @@ import {
 } from '@herta/db';
 import { createLogger, type Logger } from '@herta/logger';
 import { aiManifest } from '@herta/plugin-catalog';
-import { resolveAiArtifactConfig } from '@herta/plugin-catalog/ai-artifact';
+import {
+  resolveAiArtifactConfig,
+  resolveAiArtifactIntent,
+} from '@herta/plugin-catalog/ai-artifact';
 import type { AiTelemetryEvent } from '@herta/plugin-catalog/ai-service';
 import {
   AI_MODEL_PROFILES,
@@ -39,10 +42,15 @@ import {
   getVerifiedAiReplyContext,
   isAiArtifactMessageCandidate,
   normalizeAiTriggerRoleId,
+  stripBotMention,
   verifyAiReplyToBot,
   type AiArtifactDiscordMessage,
 } from '../ai/artifact-message-handler.js';
-import { handleAiConversationMessage } from '../ai/conversation-message-handler.js';
+import {
+  EXPLICIT_SOURCE_REQUEST_PATTERN,
+  handleAiConversationMessage,
+  validateDiscordConversationReply,
+} from '../ai/conversation-message-handler.js';
 import {
   withAiDirectReplyCodeExecutionContext,
   withAiDirectReplyContext,
@@ -50,6 +58,12 @@ import {
 } from '../ai/direct-reply-context.js';
 import { createAiFoundationRuntime } from '../ai/factory.js';
 import { withAiJmaWeatherGroundingContext } from '../ai/jma-weather-service.js';
+import {
+  KnowledgeGatewaySourceStore,
+  formatKnowledgeGatewaySources,
+  resolveKnowledgeGatewayClient,
+  type KnowledgeGatewayClient,
+} from '../ai/knowledge-gateway.js';
 import type { AiRuntimeGenerationService } from '../ai/runtime-service.js';
 import { withAiRuntimeOverrideContext } from '../ai/runtime-override-context.js';
 import { startAiTypingIndicator } from '../ai/typing-indicator.js';
@@ -62,6 +76,16 @@ export interface AiPluginConfig {
   weatherGroundingEnabled?: boolean;
   premiumModelRoleId?: string | null;
   mcpEnabled?: boolean;
+  /**
+   * Knowledge gateway opt-in (#321 / #1298): when true, plain conversation
+   * candidates are first offered to the platform gateway, which answers from
+   * the guild's past-conversation Memory corpus. The gateway endpoint and
+   * shared secret live in the runtime environment
+   * (HERTA_KNOWLEDGE_GATEWAY_URL / HERTA_KNOWLEDGE_GATEWAY_SECRET), never in
+   * Guild config. Field name is provisional (DESIGN U9), following the
+   * mcpEnabled explicit opt-in pattern.
+   */
+  knowledgeGatewayEnabled?: boolean;
   /**
    * Guild-level runtime pin (provider + optional model profile), managed by server admins.
    * The global ai.runtime setting stays a single server-wide value; this pin is how a
@@ -80,12 +104,14 @@ export interface NormalizedAiPluginConfig {
   weatherGroundingEnabled: boolean;
   premiumModelRoleId: string | null;
   mcpEnabled: boolean;
+  knowledgeGatewayEnabled: boolean;
   providerOverride: AiProviderName | null;
   modelProfileOverride: AiModelProfile | null;
 }
 
 /** 既定は従来どおり全機能有効(`!== false`)。古いGuild configに新フィールドが無くても壊れない。
- * `mcpEnabled`は新しい外部ツール連携機能のため例外的に既定OFF(`=== true`の明示opt-inのみ)。 */
+ * `mcpEnabled`と`knowledgeGatewayEnabled`は新しい外部連携機能のため例外的に既定OFF
+ * (`=== true`の明示opt-inのみ)。 */
 export function normalizeAiPluginConfig(value: AiPluginConfig): NormalizedAiPluginConfig {
   return {
     enabled: value.enabled === true,
@@ -95,6 +121,7 @@ export function normalizeAiPluginConfig(value: AiPluginConfig): NormalizedAiPlug
     weatherGroundingEnabled: value.weatherGroundingEnabled !== false,
     premiumModelRoleId: normalizeAiTriggerRoleId(value.premiumModelRoleId ?? null),
     mcpEnabled: value.mcpEnabled === true,
+    knowledgeGatewayEnabled: value.knowledgeGatewayEnabled === true,
     // Guild runtime pin: validated against the same provider/profile allowlists as the
     // per-user preference below. An unrecognized value means "no pin" rather than a hard
     // failure, mirroring resolveUserRuntimeOverride's fail-soft handling of stale rows.
@@ -223,6 +250,15 @@ async function handleAiMessage(
   const typingIndicator = startAiTypingIndicator(message, botUserId, context.logger, triggerRoleId);
   const handlerMessage = normalizeConfiguredRoleTriggerMessage(message, botUserId, triggerRoleId);
   try {
+    // Knowledge gateway pre-route (#321 / #1298 S1): only runs when the Guild
+    // explicitly opted in AND the gateway is configured in the environment.
+    // With the flag OFF (the default) this returns 'continue' immediately and
+    // the legacy composition below runs exactly as before.
+    if (
+      (await tryKnowledgeGatewayRoute(context, config, handlerMessage, botUserId)) === 'handled'
+    ) {
+      return;
+    }
     const runtime = await getSharedRuntime(context);
     const directReplyContext = getVerifiedAiReplyContext(message);
     // Guild pin wins over the per-user preference: the pin is how an admin confines a
@@ -305,6 +341,171 @@ async function handleAiMessage(
   } finally {
     typingIndicator.stop();
   }
+}
+
+let knowledgeGatewayClientCache: KnowledgeGatewayClient | null | undefined;
+const knowledgeGatewaySourceStore = new KnowledgeGatewaySourceStore();
+
+function getKnowledgeGatewayClient(): KnowledgeGatewayClient | null {
+  knowledgeGatewayClientCache ??= resolveKnowledgeGatewayClient(process.env);
+  return knowledgeGatewayClientCache;
+}
+
+/**
+ * Knowledge gateway pre-route (#321 / #1298 S1, DESIGN §2).
+ *
+ * Runs only for Guilds that opted in via `knowledgeGatewayEnabled`; every
+ * failure mode (gateway unconfigured, `status: "fallback"`, transport error,
+ * unresolvable channel permissions) returns 'continue' so the legacy
+ * generation path answers instead — member-facing replies never stop here.
+ * Sources from a gateway answer are kept internally (never attached to the
+ * answer) and are shown only when a later turn explicitly asks for them,
+ * reusing the conversation handler's source-request detection.
+ */
+async function tryKnowledgeGatewayRoute(
+  context: AiPluginRuntimeContext,
+  config: NormalizedAiPluginConfig,
+  message: AiArtifactDiscordMessage,
+  botUserId: string,
+): Promise<'handled' | 'continue'> {
+  if (!config.knowledgeGatewayEnabled) return 'continue';
+  try {
+    const client = getKnowledgeGatewayClient();
+    if (!client) return 'continue';
+
+    const text = stripBotMention(message.content, botUserId).trim();
+    if (!text) return 'continue';
+
+    // Source-request turn: present the stored sources for the referenced
+    // gateway answer without a new model call (DESIGN §2.4). When nothing is
+    // stored, fall through to the legacy path rather than inventing sources.
+    const referencedMessageId = message.reference?.messageId ?? null;
+    if (referencedMessageId && EXPLICIT_SOURCE_REQUEST_PATTERN.test(text)) {
+      const sources = knowledgeGatewaySourceStore.get(referencedMessageId);
+      if (sources) {
+        await message.reply({
+          content: formatKnowledgeGatewaySources(sources, (channelId) => {
+            const channel = context.client.channels.cache.get(channelId);
+            return channel && 'name' in channel && typeof channel.name === 'string'
+              ? channel.name
+              : null;
+          }),
+          allowedMentions: { parse: [] },
+        });
+        return 'handled';
+      }
+    }
+
+    // Provisional (DESIGN U7): artifact / image / code-execution candidates
+    // stay on the legacy path; only plain conversation goes to the gateway.
+    if (resolveAiArtifactIntent(text) !== 'chat') return 'continue';
+
+    const guildId = message.guildId;
+    const channelId = message.channelId ?? null;
+    if (!guildId || !channelId) return 'continue';
+
+    const accessibleChannelIds = computeAccessibleChannelIds(
+      context.client,
+      guildId,
+      message.author.id,
+    );
+    if (!accessibleChannelIds) {
+      // Fail-closed (DESIGN §2.5): an unresolvable permission set must not
+      // be sent as an empty list — the legacy path answers instead.
+      context.logger.warn(
+        { guildId: context.guildId, result: 'knowledge_gateway_channels_unresolved' },
+        '知識ゲートウェイ用の閲覧可能チャンネルを計算できなかったため従来経路で生成します',
+      );
+      return 'continue';
+    }
+
+    const result = await client.ask({
+      guildId,
+      channelId,
+      askerDiscordId: message.author.id,
+      text,
+      accessibleChannelIds,
+      hasCodeBlock: text.includes('```'),
+      // Provisional (DESIGN U6/U8): the current message abstraction does
+      // not expose attachments, thread depth or an admin-channel marker,
+      // so these stay at the contract defaults in S1.
+      hasAttachment: false,
+      threadDepth: 0,
+      inAdminChannel: false,
+      dissatisfiedWithPrevious: false,
+    });
+    if (result.kind === 'fallback') {
+      context.logger.info(
+        {
+          guildId: context.guildId,
+          route: 'knowledge_gateway',
+          gatewayReason: result.gatewayReason ?? null,
+          reason: result.reason,
+          result: 'fallback',
+        },
+        '知識ゲートウェイがfallbackのため従来経路で生成します',
+      );
+      return 'continue';
+    }
+
+    const sent = await message.reply({
+      content: validateDiscordConversationReply(result.answer),
+      allowedMentions: { parse: [] },
+    });
+    const sentId = (sent as { id?: unknown } | null)?.id;
+    if (typeof sentId === 'string') {
+      knowledgeGatewaySourceStore.set(sentId, result.sources);
+    }
+    context.logger.info(
+      {
+        guildId: context.guildId,
+        route: 'knowledge_gateway',
+        tier: result.tier,
+        escalated: result.escalated,
+        result: 'handled',
+      },
+      '知識ゲートウェイ経由で回答しました',
+    );
+    return 'handled';
+  } catch (error) {
+    context.logger.warn(
+      {
+        guildId: context.guildId,
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+        result: 'knowledge_gateway_error',
+      },
+      '知識ゲートウェイ試行に失敗したため従来経路で生成します',
+    );
+    return 'continue';
+  }
+}
+
+/**
+ * Computes the channels the asker may view, using Discord's own permission
+ * resolution (roles + channel overwrites) via discord.js `permissionsFor`.
+ * Returns null when the set cannot be computed — the guild is not cached,
+ * or nothing resolves (e.g. the member is not cached) — so the caller can
+ * distinguish "cannot compute" from a genuinely empty set (DESIGN §2.5).
+ * Provisional (DESIGN U5): computed per request, no cache yet.
+ */
+function computeAccessibleChannelIds(
+  client: Client,
+  guildId: string,
+  askerId: string,
+): string[] | null {
+  const guild = client.guilds.cache.get(guildId);
+  if (!guild) return null;
+  const channelIds: string[] = [];
+  for (const channel of guild.channels.cache.values()) {
+    try {
+      if (channel.permissionsFor(askerId)?.has(PermissionFlagsBits.ViewChannel)) {
+        channelIds.push(channel.id);
+      }
+    } catch {
+      // Channel kinds without permission overwrites are not corpus channels.
+    }
+  }
+  return channelIds.length > 0 ? channelIds : null;
 }
 
 /** 保存済みの個人設定を読み、provider/modelProfileとして依然有効な場合だけoverrideとして返す。 */
