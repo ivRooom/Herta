@@ -2186,6 +2186,35 @@ model SenryuDetectionEvent {
 }
 
 /**
+ * いいね集計ランキングの確定スナップショット (S6 #1282)。
+ * 期間 (月間／年間) ごとに集計結果を payload (JSON) へ凍結保存し、
+ * 月次ハイライト (ivrm-web Epic #2727) が published のみを署名付き
+ * 読み取り API で投影する。生成フローは月末に draft を作り、翌月
+ * 1日 9:00 JST に公開時点の票で再集計して published 化する
+ * (12月は yearly も同時)。published 後の再生成・書き換えはしない
+ * (凍結)。候補0件の期間も payload.hasCandidates=false の行を作る。
+ * periodType は 'monthly' / 'yearly'、status は 'draft' /
+ * 'published'。periodStart / periodEnd は JST 境界の瞬間
+ * (periodEnd は次期間の開始 = 排他境界)。
+ */
+model SenryuRankingSnapshot {
+  id          String    @id @default(uuid())
+  guildId     String    @map("guild_id")
+  periodType  String    @map("period_type") @db.VarChar(10)
+  periodStart DateTime  @map("period_start") @db.Timestamptz(3)
+  periodEnd   DateTime  @map("period_end") @db.Timestamptz(3)
+  status      String    @default("draft") @db.VarChar(10)
+  payload     Json
+  publishedAt DateTime? @map("published_at") @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([guildId, periodType, periodStart])
+  @@index([guildId, periodType, status])
+  @@map("senryu_ranking_snapshots")
+}
+
+/**
  * 否定フィードバックを受けた検出への分類レビュー (S7a #1284)。
  * 分類タグの付与・更新は S7b の Admin 連携 API から行う (本モデルは
  * テーブルと型の用意のみ)。tag は誤検出の型を表す値で、初期候補は

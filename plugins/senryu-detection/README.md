@@ -1,6 +1,6 @@
 # @herta/plugin-senryu-detection
 
-川柳／俳句／短歌 検出プラグイン (Epic #1214、S1 = #1215、S2 = #1216、S3 = #1217、S5 = #1275、S7a = #1284)。
+川柳／俳句／短歌 検出プラグイン (Epic #1214、S1 = #1215、S2 = #1216、S3 = #1217、S5 = #1275、S6 = #1282、S7a = #1284)。
 
 Discord 非依存の純粋モジュールとして、メッセージ本文全体が五七五 (17 音) や
 五七五七七 (31 音) にぴったり一致するかだけを判定する。
@@ -66,6 +66,33 @@ Discord 非依存の純粋モジュールとして、メッセージ本文全体
     読み替えは S7a2、Admin 連携 API (読み取り投影と季語・除外語の
     書き込み) は S7b、ivrm-web Admin 画面は S7c (ivrm-web #3456)。
     **migration の本番適用は列車の前提ステップで別途承認が必要。**
+- S6: いいね集計ランキングのスナップショット生成と投影 (Issue #1282、
+  設計の正は設計書 §11)。
+  - `src/ranking.ts` が S5 の現在票を期間集計し、結果を
+    `senryu_ranking_snapshots` (migration
+    `20261228210000_add_senryu_ranking_snapshots`) へ凍結保存する。
+    ランキングは総合 TOP5＋種別 (俳句っぽい／川柳っぽい／短歌っぽい)
+    ごとの1位併記、足切りはいいね1以上、微妙数も併記し、順位は
+    いいね降順→微妙の少ない順→検出の早い順 (同点は同順位で併記)。
+    S7a の削除イベントがある検出は除外する。
+  - 生成フロー: 定期 tick (onEnable で開始する setInterval、10分間隔)
+    が月末最終日に draft を生成し、翌月1日 9:00 JST 以降に公開時点の
+    票で再集計して published 化する。12月は yearly も同時に生成・
+    確定する。生成・確定は (guild_id, period_type, period_start) の
+    一意制約を正として冪等で、published は以後書き換えない。
+    候補0件の期間も payload.hasCandidates=false のスナップショットを
+    作り、月次ハイライト側が「候補なし」と「未確定」を区別できる。
+    SDK の PluginContext.schedule は現行ホストが definePlugin の実行
+    コンテキストへ配線していないため setInterval 方式を採る (詳細は
+    ranking.ts 冒頭コメント)。
+  - 投影は apps/api の `senryu-ranking` モジュールが担う
+    (GET /api/v1/senryu-ranking/guilds/:guildId/snapshots/...)。
+    published のみを、投影専用シークレット
+    `HERTA_SENRYU_RANKING_SECRET` の HMAC 署名で返す (未設定時は
+    503 fail-closed)。表示先は川柳単独ではなく月次ハイライト
+    (ivrm-web Epic #2727) の1要素で、取り込み側は ivrm-web #3476。
+    **migration の本番適用とシークレットの発行・env 反映は個別承認
+    ゲート。**
 
 ## 形態素解析の選定 (kuromoji)
 

@@ -3,7 +3,7 @@ import type { PluginManifest } from '@herta/shared';
 export const senryuDetectionManifest: PluginManifest = {
   id: 'senryu-detection',
   name: '川柳・俳句・短歌検出',
-  version: '1.0.0',
+  version: '1.1.0',
   description:
     'メッセージ全体が五七五 (17音) や五七五七七 (31音) にぴったり一致したときに、区切り表示付きで返信して知らせます。17音は季語の有無で俳句/川柳を推定表示します',
   author: { name: 'Herta' },

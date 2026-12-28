@@ -5,6 +5,7 @@ import { OnboardingAdminModule } from './admin-onboarding/onboarding-admin.modul
 import { DailyBonusAdminModule } from './admin-daily-bonus/daily-bonus-admin.module';
 import { ExternalGameSessionsModule } from './external-game-sessions/external-game-sessions.module';
 import { PhoneChatRelayModule } from './phone-chat-relay/phone-chat-relay.module';
+import { SenryuRankingModule } from './senryu-ranking/senryu-ranking.module';
 import { HealthModule } from './health/health.module';
 
 @Module({
@@ -16,6 +17,7 @@ import { HealthModule } from './health/health.module';
     DailyBonusAdminModule,
     ExternalGameSessionsModule,
     PhoneChatRelayModule,
+    SenryuRankingModule,
     // Rate limitはCloudflareからOriginまでの信頼済みProxy chainを構築してから有効化する。
     // Origin直アクセスを遮断する前にX-Forwarded-Forを信頼すると送信元を偽装でき、
     // 逆にremoteAddressだけを使うと全利用者がnginxの同一IPとして扱われる。

@@ -36,6 +36,10 @@
     "./events": {
       "default": "./dist/events.js",
       "types": "./src/events.ts"
+    },
+    "./ranking": {
+      "default": "./dist/ranking.js",
+      "types": "./src/ranking.ts"
     }
   },
   "main": "./dist/index.js",
