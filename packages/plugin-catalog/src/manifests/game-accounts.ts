@@ -12,7 +12,7 @@ const gameChoices = [
 export const gameAccountsManifest: PluginManifest = {
   id: 'game-accounts',
   name: 'ゲームアカウント連携',
-  version: '1.1.0',
+  version: '1.2.0',
   description:
     'Discordからivrm-webのゲームアカウントへUIDを登録・解除し、Enkaショーケースの聖遺物スコアやHoYoLABの探索度を確認できます。祈願・調達履歴のポータルへの取り込みもできます。登録内容はWebのマイページと同期します',
   author: { name: 'Herta' },
@@ -82,9 +82,10 @@ export const gameAccountsManifest: PluginManifest = {
             },
             {
               name: 'formula',
-              description: 'ビルドスコアの計算基準ID（未指定は自動選択）',
+              description: 'ビルドスコアの計算基準（候補から選択、未指定は自動選択）',
               type: 'string',
               required: false,
+              autocomplete: true,
             },
             {
               name: 'view',

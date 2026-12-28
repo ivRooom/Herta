@@ -33,9 +33,12 @@ import {
   buildScoreCardSummaryEmbed,
   buildScoreCharacterEmbed,
   buildScoreDetailEmbed,
+  buildScoreDetailPageEmbed,
   buildScoreEmbed,
+  buildScoreFormulaAutocompleteChoices,
   buildScoreFormulaOptions,
   isBuildScoreFormulaValue,
+  scoreDetailNeedsPaging,
   isScoreViewDefaultState,
   parseScoreViewStateToken,
   SCORE_VIEW_DEFAULT_STATE,
@@ -372,8 +375,8 @@ function parsePrefixedScoreCustomId(prefix: string, customId: string): ScoreCust
   return { userId, gameCode, characterId, formula, ...(token ? { token } : {}) };
 }
 
-type ScoreViewButtonKind = 'view' | 'mode' | 'build' | 'headline';
-const SCORE_VIEW_BUTTON_KINDS: readonly string[] = ['view', 'mode', 'build', 'headline'];
+type ScoreViewButtonKind = 'view' | 'mode' | 'build' | 'headline' | 'page';
+const SCORE_VIEW_BUTTON_KINDS: readonly string[] = ['view', 'mode', 'build', 'headline', 'page'];
 
 function buildScoreViewCustomId(
   kind: ScoreViewButtonKind,
@@ -389,11 +392,30 @@ function buildScoreViewCustomId(
   );
 }
 
+/**
+ * The detail pager button id (#1305 S8-HERTA): the view-button id
+ * shape plus a trailing base36 target page. The page is carried
+ * ONLY here — the state token keeps its existing format, so ids
+ * posted before paging existed parse exactly as before, and any
+ * other switch (character / formula / mode / build) rebuilds the
+ * detail from page 0.
+ */
+function buildScorePageCustomId(
+  userId: string,
+  gameCode: string,
+  characterId: string,
+  formula: GameScoreFormula,
+  token: string | undefined,
+  pageIndex: number,
+) {
+  return `${buildScoreViewCustomId('page', userId, gameCode, characterId, formula, token)}:${pageIndex.toString(36)}`;
+}
+
 function parseScoreViewCustomId(
   customId: string,
-): (ScoreCustomIdParts & { kind: ScoreViewButtonKind }) | null {
+): (ScoreCustomIdParts & { kind: ScoreViewButtonKind; pageIndex?: number }) | null {
   const parts = customId.slice(SCORE_VIEW_CUSTOM_ID_PREFIX.length).split(':');
-  if (parts.length !== 5 && parts.length !== 6) return null;
+  if (parts.length !== 5 && parts.length !== 6 && parts.length !== 7) return null;
   const [kind, userId, gameCode, characterId, formula] = parts as [
     string,
     string,
@@ -405,7 +427,18 @@ function parseScoreViewCustomId(
   if (!/^\d{17,20}$/.test(userId) || !isKnownGameCode(gameCode)) return null;
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(characterId)) return null;
   if (!isScoreFormula(formula)) return null;
-  const token = parts[5];
+  // The trailing page segment exists only on pager buttons; with
+  // no state token it sits directly after the formula segment.
+  let token = parts[5];
+  let pageIndex: number | undefined;
+  if (kind === 'page') {
+    const rawPage = parts.length === 7 ? parts[6]! : parts.length === 6 ? parts[5]! : null;
+    if (rawPage === null || !/^[0-9a-z]+$/.test(rawPage)) return null;
+    pageIndex = parseInt(rawPage, 36);
+    if (parts.length === 6) token = undefined;
+  } else if (parts.length === 7) {
+    return null;
+  }
   if (token !== undefined && !/^x[0-9a-z][cd][nh][0-9a-z][lb]$/.test(token)) return null;
   return {
     kind: kind as ScoreViewButtonKind,
@@ -414,6 +447,7 @@ function parseScoreViewCustomId(
     characterId,
     formula,
     ...(token ? { token } : {}),
+    ...(pageIndex !== undefined ? { pageIndex } : {}),
   };
 }
 
@@ -500,6 +534,7 @@ function scoreBuildSelectRow(
   result: ScoreResult,
   state: ScoreViewState,
   token?: string,
+  axisOnly = false,
 ): ActionRowBuilder<StringSelectMenuBuilder> {
   const menu = new StringSelectMenuBuilder()
     .setCustomId(
@@ -514,7 +549,7 @@ function scoreBuildSelectRow(
     )
     .setPlaceholder('計算基準（ビルドスコア）')
     .addOptions(
-      buildScoreFormulaOptions(result).map((option) =>
+      buildScoreFormulaOptions(result, { axisOnly }).map((option) =>
         new StringSelectMenuOptionBuilder()
           .setLabel(option.label)
           .setDescription(option.description)
@@ -612,7 +647,8 @@ export interface CardFailureLogger {
   warn(obj: Record<string, unknown>, message: string): void;
 }
 
-const CARD_FAILURE_NOTICE = 'カード画像を表示できませんでした。時間をおいて再度お試しください。';
+const CARD_FAILURE_NOTICE =
+  'カード画像を表示できませんでした。画像が残っている場合は前回の結果の画像です。時間をおいて再度お試しください。';
 
 /**
  * Marks a text fallback embed as a failed card fetch (#1296 H-2),
@@ -694,6 +730,7 @@ export async function buildScoreViewReply(
   callApi: typeof callIvrmGameAccounts = callIvrmGameAccounts,
   state: ScoreViewState = SCORE_VIEW_DEFAULT_STATE,
   logger?: CardFailureLogger,
+  detailPage = 0,
 ): Promise<ScoreViewReply> {
   const characters = scoreSwitcherCharacters(result);
   if (characters.length === 0) return { embeds: [buildScoreEmbed(result)], components: [] };
@@ -727,16 +764,57 @@ export async function buildScoreViewReply(
       components.push(
         scoreProfileSelectRow(userId, result.gameCode, selected, formula, state, token),
       );
-    components.push(
-      new ActionRowBuilder<ButtonBuilder>().addComponents(
-        new ButtonBuilder()
-          .setCustomId(
-            buildScoreViewCustomId('view', userId, result.gameCode, selected.id, formula, token),
-          )
-          .setLabel('カード表示に戻る')
-          .setStyle(ButtonStyle.Secondary),
-      ),
-    );
+    const backButton = new ButtonBuilder()
+      .setCustomId(
+        buildScoreViewCustomId('view', userId, result.gameCode, selected.id, formula, token),
+      )
+      .setLabel('カード表示に戻る')
+      .setStyle(ButtonStyle.Secondary);
+    // #1305 S8-HERTA: when the combined detail would overflow the
+    // embed budget, page it by character × section instead of
+    // truncating silently. The pager row carries 前へ / 次へ /
+    // カードに戻る together, keeping the same 5-row budget. The
+    // detail build select keeps the FULL catalogue here (D-11:
+    // the simple family stays switchable from the detail side).
+    if (scoreDetailNeedsPaging(result, state)) {
+      const pageView = buildScoreDetailPageEmbed(result, state, detailPage);
+      if (pageView) {
+        const pagerRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(
+              buildScorePageCustomId(
+                userId,
+                result.gameCode,
+                selected.id,
+                formula,
+                token,
+                Math.max(pageView.pageIndex - 1, 0),
+              ),
+            )
+            .setLabel('前へ')
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(pageView.pageIndex <= 0),
+          new ButtonBuilder()
+            .setCustomId(
+              buildScorePageCustomId(
+                userId,
+                result.gameCode,
+                selected.id,
+                formula,
+                token,
+                Math.min(pageView.pageIndex + 1, pageView.pageCount - 1),
+              ),
+            )
+            .setLabel('次へ')
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(pageView.pageIndex >= pageView.pageCount - 1),
+          backButton,
+        );
+        components.push(pagerRow);
+        return { embeds: [pageView.embed], components: components.slice(0, 5) };
+      }
+    }
+    components.push(new ActionRowBuilder<ButtonBuilder>().addComponents(backButton));
     return { embeds: [buildScoreDetailEmbed(result, state)], components: components.slice(0, 5) };
   }
   const embed =
@@ -764,7 +842,19 @@ export async function buildScoreViewReply(
   const components: ScoreViewReply['components'] = [...switcherRows];
   if (catalogue.length > 0)
     components.push(
-      scoreBuildSelectRow(userId, result.gameCode, selected.id, formula, result, state, token),
+      // D-11: the card view select offers one option per axis
+      // (the fixed-value-included standard); the full catalogue
+      // stays available in the detail view's select.
+      scoreBuildSelectRow(
+        userId,
+        result.gameCode,
+        selected.id,
+        formula,
+        result,
+        state,
+        token,
+        true,
+      ),
     );
   const showViewControls =
     catalogue.length > 0 ||
@@ -1112,6 +1202,7 @@ async function switchScoreViewState(
   parsed: ScoreCustomIdParts,
   mutate: (state: ScoreViewState, result: ScoreResult) => ScoreViewState | null,
   callApi: typeof callIvrmGameAccounts,
+  detailPage?: number,
 ): Promise<void> {
   if (!interaction.guildId || interaction.guildId !== context.guildId) return;
   if (context.config.enabled === false) {
@@ -1185,6 +1276,7 @@ async function switchScoreViewState(
       callApi,
       next,
       context.logger,
+      detailPage ?? 0,
     );
     // #1296 H-2: when the card fetch failed, keep the previous
     // card attachment (omit `attachments`) instead of clearing it
@@ -1289,6 +1381,11 @@ export async function handleGameAccountsScoreViewButton(
     (state, result) => {
       const character = result.characters.find((entry) => entry.id === parsed.characterId);
       switch (parsed.kind) {
+        case 'page':
+          // #1305 S8-HERTA: paging changes only which detail page
+          // is shown; every state axis (character, formula, mode,
+          // build, weapon condition) is carried over untouched.
+          return { ...state, view: 'detail' };
         case 'view':
           return { ...state, view: state.view === 'detail' ? 'card' : 'detail' };
         case 'mode':
@@ -1315,7 +1412,91 @@ export async function handleGameAccountsScoreViewButton(
       }
     },
     callApi,
+    parsed.kind === 'page' ? parsed.pageIndex : undefined,
   );
+}
+
+/** The slice of an autocomplete interaction this plugin reads. */
+export interface GameAutocompleteInteraction {
+  guildId: string | null;
+  user: { id: string };
+  commandName?: string;
+  options?: {
+    getSubcommand?: () => string | null;
+    getFocused?: (withValue?: boolean) => string | { name: string; value: string };
+    getString?: (name: string) => string | null;
+  };
+  isAutocomplete?: () => boolean;
+  respond(choices: { name: string; value: string }[]): Promise<unknown>;
+}
+
+/**
+ * Autocomplete for /game score's formula option (#1305 S8-HERTA).
+ * The catalogue lives behind the API (it differs per game and the
+ * bot never duplicates formula names), so the handler reads the
+ * invoker's own score response and filters its catalogue by the
+ * focused text. Every failure — API error, timeout, unsupported
+ * game, a respond that arrives too late — degrades to no (or only
+ * guidance) choices and never throws: an autocomplete failure must
+ * not break the command the member is still typing. An invalid
+ * game/formula combination typed by hand is still rejected at
+ * execution time by the score handler, never silently accepted.
+ */
+export async function handleGameAccountsScoreAutocomplete(
+  context: PluginRuntimeContext<GameAccountsConfig, unknown, PrismaClient>,
+  interaction: GameAutocompleteInteraction | undefined,
+  callApi: typeof callIvrmGameAccounts = callIvrmGameAccounts,
+): Promise<void> {
+  if (!interaction?.isAutocomplete?.() || interaction.commandName !== 'game') return;
+  if (!interaction.guildId || interaction.guildId !== context.guildId) return;
+  const respond = async (choices: { name: string; value: string }[]): Promise<void> => {
+    await interaction.respond(choices).catch(() => undefined);
+  };
+  if (context.config.enabled === false) {
+    await respond([]);
+    return;
+  }
+  let subcommand: string | null = null;
+  let focusedName = '';
+  let focusedValue = '';
+  try {
+    subcommand = interaction.options?.getSubcommand?.() ?? null;
+    const focused = interaction.options?.getFocused?.(true);
+    if (typeof focused === 'string') {
+      focusedValue = focused;
+    } else if (focused) {
+      focusedName = focused.name;
+      focusedValue = focused.value;
+    }
+  } catch {
+    return;
+  }
+  if (subcommand !== 'score' || (focusedName !== '' && focusedName !== 'formula')) {
+    await respond([]);
+    return;
+  }
+  const gameCode = interaction.options?.getString?.('game') ?? null;
+  if (!gameCode || !isShowcaseSupported(gameCode)) {
+    // No game chosen yet (or a game without a showcase): never
+    // invent formula choices — guidance only.
+    await respond(buildScoreFormulaAutocompleteChoices(null, focusedValue));
+    return;
+  }
+  try {
+    const result = await callApi(interaction.guildId, interaction.user.id, {
+      action: 'score',
+      gameCode,
+    });
+    if (result.status !== 'ok' || result.action !== 'score') {
+      await respond([]);
+      return;
+    }
+    await respond(
+      buildScoreFormulaAutocompleteChoices(result.buildScoreFormulas ?? [], focusedValue),
+    );
+  } catch {
+    await respond([]);
+  }
 }
 
 const RANKING_CUSTOM_ID_PREFIX = 'game-accounts:ranking:';
@@ -2152,6 +2333,10 @@ export const gameAccountsPlugin = definePlugin<GameAccountsConfig, unknown, Pris
           await handleGameAccountsScoreViewButton(
             context,
             args[0] as (GameButtonInteraction & GameScoreSelectInteraction) | undefined,
+          );
+          await handleGameAccountsScoreAutocomplete(
+            context,
+            args[0] as GameAutocompleteInteraction | undefined,
           );
           await handleGameAccountsRankingSelect(
             context,
