@@ -331,6 +331,7 @@ describe('normalizeAiPluginConfig', () => {
       weatherGroundingEnabled: true,
       premiumModelRoleId: null,
       mcpEnabled: false,
+      knowledgeGatewayEnabled: false,
       providerOverride: null,
       modelProfileOverride: null,
     });
@@ -352,6 +353,18 @@ describe('normalizeAiPluginConfig', () => {
     expect(normalizeAiPluginConfig({ enabled: true }).mcpEnabled).toBe(false);
     expect(normalizeAiPluginConfig({ enabled: true, mcpEnabled: true }).mcpEnabled).toBe(true);
     expect(normalizeAiPluginConfig({ enabled: true, mcpEnabled: false }).mcpEnabled).toBe(false);
+  });
+
+  it('knowledgeGatewayEnabledはtrueを明示しない限りfalseになる(#321の新機能のためオプトイン)', () => {
+    expect(normalizeAiPluginConfig({ enabled: true }).knowledgeGatewayEnabled).toBe(false);
+    expect(
+      normalizeAiPluginConfig({ enabled: true, knowledgeGatewayEnabled: true })
+        .knowledgeGatewayEnabled,
+    ).toBe(true);
+    expect(
+      normalizeAiPluginConfig({ enabled: true, knowledgeGatewayEnabled: false })
+        .knowledgeGatewayEnabled,
+    ).toBe(false);
   });
 
   it('enabledはtrueを明示しない限りfalseになる(オプトイン)', () => {
