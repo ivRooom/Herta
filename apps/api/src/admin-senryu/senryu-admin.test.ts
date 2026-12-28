@@ -38,6 +38,13 @@ function codeOf(error: unknown): string {
   throw error;
 }
 
+/** Prisma の既知エラー相当 (code 付き)。fake の create / update / delete が投げる */
+function prismaError(code: string): Error {
+  const error = new Error(`Prisma error ${code}`);
+  (error as { code?: string }).code = code;
+  return error;
+}
+
 // ---- 認証 ----
 
 describe('verifySenryuAdminRequest', () => {
@@ -279,7 +286,12 @@ function applyOrder<T extends AnyRow>(rows: T[], orderBy?: unknown): T[] {
   return sorted;
 }
 
-function makeDelegate<T extends AnyRow>(store: T[], keyOf: (row: T) => string) {
+function makeDelegate<T extends AnyRow>(
+  store: T[],
+  keyOf: (row: T) => string,
+  uniqueKeyOf?: (row: T) => string,
+) {
+  const uniqueKey = uniqueKeyOf ?? keyOf;
   return {
     async findMany(args: Record<string, unknown> = {}) {
       let rows = store.filter((row) => matchesWhere(row, (args.where as AnyRow) ?? {}));
@@ -308,6 +320,10 @@ function makeDelegate<T extends AnyRow>(store: T[], keyOf: (row: T) => string) {
         updatedAt: T0,
         ...((args.data as AnyRow) ?? {}),
       } as unknown as T;
+      // 実 Prisma と同様、ユニーク制約に触れると P2002 を投げる
+      if (store.some((row) => uniqueKey(row) === uniqueKey(data))) {
+        throw prismaError('P2002');
+      }
       store.push(data);
       return data;
     },
@@ -315,7 +331,7 @@ function makeDelegate<T extends AnyRow>(store: T[], keyOf: (row: T) => string) {
       const where = (args.where as AnyRow) ?? {};
       const key = where.word as string;
       const row = store.find((r) => keyOf(r) === key);
-      if (!row) throw new Error('not found');
+      if (!row) throw prismaError('P2025');
       Object.assign(row, (args.data as AnyRow) ?? {});
       return row;
     },
@@ -343,8 +359,23 @@ function makeDelegate<T extends AnyRow>(store: T[], keyOf: (row: T) => string) {
       const where = (args.where as AnyRow) ?? {};
       const key = where.word as string;
       const index = store.findIndex((r) => keyOf(r) === key);
-      if (index === -1) throw new Error('not found');
+      if (index === -1) throw prismaError('P2025');
       return store.splice(index, 1)[0]!;
+    },
+    async updateMany(args: Record<string, unknown> = {}) {
+      const rows = store.filter((row) => matchesWhere(row, (args.where as AnyRow) ?? {}));
+      for (const row of rows) Object.assign(row, (args.data as AnyRow) ?? {});
+      return { count: rows.length };
+    },
+    async deleteMany(args: Record<string, unknown> = {}) {
+      let count = 0;
+      for (let i = store.length - 1; i >= 0; i--) {
+        if (matchesWhere(store[i]!, (args.where as AnyRow) ?? {})) {
+          store.splice(i, 1);
+          count += 1;
+        }
+      }
+      return { count };
     },
     async groupBy(args: Record<string, unknown> = {}) {
       const where = (args.where as AnyRow) ?? {};
@@ -498,7 +529,20 @@ function seedDb(): FakeDb {
   };
 }
 
-function makeService(db: FakeDb, validator?: SenryuWordValidator) {
+function makeService(
+  db: FakeDb,
+  validator?: SenryuWordValidator,
+  hooks?: { beforeTransaction?: () => void },
+) {
+  const stores = [
+    db.detections,
+    db.votes,
+    db.events,
+    db.reviews,
+    db.seasonWords,
+    db.exclusionWords,
+    db.ruleChanges,
+  ] as unknown as AnyRow[][];
   const prisma = {
     guild: {
       async findUnique(args: Record<string, unknown>) {
@@ -509,7 +553,11 @@ function makeService(db: FakeDb, validator?: SenryuWordValidator) {
     senryuDetection: makeDelegate(db.detections as unknown as AnyRow[], (r) => r.id as string),
     senryuDetectionVote: makeDelegate(db.votes as unknown as AnyRow[], (r) => r.id as string),
     senryuDetectionEvent: makeDelegate(db.events as unknown as AnyRow[], (r) => r.id as string),
-    senryuDetectionReview: makeDelegate(db.reviews as unknown as AnyRow[], (r) => r.id as string),
+    senryuDetectionReview: makeDelegate(
+      db.reviews as unknown as AnyRow[],
+      (r) => r.id as string,
+      (r) => `${r.guildId as string}:${r.sourceMessageId as string}`,
+    ),
     senryuSeasonWord: makeDelegate(db.seasonWords as unknown as AnyRow[], (r) => r.word as string),
     senryuExclusionWord: makeDelegate(
       db.exclusionWords as unknown as AnyRow[],
@@ -517,7 +565,19 @@ function makeService(db: FakeDb, validator?: SenryuWordValidator) {
     ),
     senryuRuleChange: makeDelegate(db.ruleChanges as unknown as AnyRow[], (r) => r.id as string),
     async $transaction<T>(callback: (tx: SenryuAdminPrismaClient) => Promise<T>): Promise<T> {
-      return callback(prisma as unknown as SenryuAdminPrismaClient);
+      // beforeTransaction は「別トランザクションが先にコミットした」競合の
+      // シミュレーション用で、トランザクションの外側の出来事として扱う。
+      hooks?.beforeTransaction?.();
+      // 実 Prisma と同様、コールバックが例外を投げたらロールバックする。
+      const snapshots = stores.map((store) => structuredClone(store));
+      try {
+        return await callback(prisma as unknown as SenryuAdminPrismaClient);
+      } catch (error) {
+        stores.forEach((store, i) => {
+          store.splice(0, store.length, ...(snapshots[i] as AnyRow[]));
+        });
+        throw error;
+      }
     },
   };
   const wordValidator: SenryuWordValidator = validator ?? {
@@ -534,6 +594,7 @@ function makeService(db: FakeDb, validator?: SenryuWordValidator) {
   return {
     service: new SenryuAdminService(prisma as unknown as SenryuAdminPrismaClient, wordValidator),
     db,
+    prisma: prisma as unknown as SenryuAdminPrismaClient,
   };
 }
 
@@ -729,5 +790,206 @@ describe('SenryuAdminService: 季語・除外語の書き込み', () => {
     const onlySeason = await service.listRuleChanges({ target: 'season' });
     expect(onlySeason.total).toBe(1);
     expect(onlySeason.items[0]?.word).toBe('兎');
+  });
+});
+
+describe('SenryuAdminService: 書き込みの競合 (CodeRabbit 指摘7件の回帰)', () => {
+  it('季語の同時追加は P2002 を 409 へ変換する', async () => {
+    const db = seedDb();
+    const { service } = makeService(db, undefined, {
+      beforeTransaction: () => {
+        // 並行リクエストが存在チェックと create の間に先に作った
+        if (!db.seasonWords.some((w) => w.word === '兎')) {
+          db.seasonWords.push({
+            word: '兎',
+            season: 'winter',
+            enabled: true,
+            createdAt: T0,
+            updatedAt: T0,
+            updatedBy: 'admin-other',
+          });
+        }
+      },
+    });
+    await expect(
+      service.addSeasonWord({ actorId: 'a', word: '兎', season: 'spring' }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(db.seasonWords.filter((w) => w.word === '兎')).toHaveLength(1);
+    expect(db.ruleChanges).toHaveLength(0);
+  });
+
+  it('除外語の同時追加は P2002 を 409 へ変換する', async () => {
+    const db = seedDb();
+    const { service } = makeService(db, undefined, {
+      beforeTransaction: () => {
+        if (!db.exclusionWords.some((w) => w.word === 'ガチャ')) {
+          db.exclusionWords.push({ word: 'ガチャ', createdAt: T0, createdBy: 'admin-other' });
+        }
+      },
+    });
+    await expect(service.addExclusionWord({ actorId: 'a', word: 'ガチャ' })).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(db.exclusionWords.filter((w) => w.word === 'ガチャ')).toHaveLength(1);
+    expect(db.ruleChanges).toHaveLength(0);
+  });
+
+  it('レビュー更新の並行変更は読み直してリトライし、履歴の直前値が正しい', async () => {
+    const { service, db, prisma } = makeService(seedDb());
+    const reviewDelegate = prisma.senryuDetectionReview;
+    const originalUpdateMany = reviewDelegate.updateMany;
+    let raced = false;
+    reviewDelegate.updateMany = async (args) => {
+      if (!raced) {
+        raced = true;
+        // 並行更新が先にタグを boundary へ変えてコミットした
+        const row = db.reviews.find((r) => r.sourceMessageId === '100000000000000001');
+        if (row) row.tag = 'boundary';
+        return { count: 0 };
+      }
+      return originalUpdateMany(args);
+    };
+    const result = await service.updateReview(GUILD_ID, '100000000000000001', {
+      actorId: 'admin-1',
+      tag: 'kind-mismatch',
+    });
+    expect(result.review.tag).toBe('kind-mismatch');
+    expect(db.ruleChanges).toHaveLength(1);
+    expect(db.ruleChanges[0]).toMatchObject({
+      previousValue: 'boundary',
+      newValue: 'kind-mismatch',
+    });
+  });
+
+  it('レビュー作成の並行作成は P2002 を検知して読み直し、更新経路へ進む', async () => {
+    const db = seedDb();
+    const { service, prisma } = makeService(db);
+    const reviewDelegate = prisma.senryuDetectionReview;
+    const originalFindFirst = reviewDelegate.findFirst;
+    let inserted = false;
+    reviewDelegate.findFirst = async (args) => {
+      const result = await originalFindFirst(args);
+      if (!inserted && result === null) {
+        inserted = true;
+        // 並行リクエストがトランザクション内の読み取りと create の間に作った
+        db.reviews.push({
+          id: 'r-other',
+          guildId: GUILD_ID,
+          sourceMessageId: '100000000000000002',
+          tag: 'boundary',
+          note: null,
+          reviewer: 'admin-other',
+          createdAt: T0,
+          updatedAt: T0,
+        });
+      }
+      return result;
+    };
+    const result = await service.updateReview(GUILD_ID, '100000000000000002', {
+      actorId: 'admin-1',
+      tag: 'not-error',
+    });
+    expect(result.review.tag).toBe('not-error');
+    expect(db.reviews.filter((r) => r.sourceMessageId === '100000000000000002')).toHaveLength(1);
+    expect(db.ruleChanges).toHaveLength(1);
+    expect(db.ruleChanges[0]).toMatchObject({
+      previousValue: 'boundary',
+      newValue: 'not-error',
+    });
+  });
+
+  it('季語の季節変更で並行削除された行は 404、並行変更は読み直してリトライする', async () => {
+    const db = seedDb();
+    const { service } = makeService(db, undefined, {
+      beforeTransaction: () => {
+        const index = db.seasonWords.findIndex((w) => w.word === '桜');
+        if (index !== -1) db.seasonWords.splice(index, 1);
+      },
+    });
+    await expect(
+      service.changeSeasonWordSeason('桜', { actorId: 'a', season: 'winter' }),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(db.ruleChanges).toHaveLength(0);
+
+    const db2 = seedDb();
+    const { service: service2, db: db2ref, prisma } = makeService(db2);
+    const seasonDelegate = prisma.senryuSeasonWord;
+    const originalUpdateMany = seasonDelegate.updateMany;
+    let raced = false;
+    seasonDelegate.updateMany = async (args) => {
+      if (!raced) {
+        raced = true;
+        // 並行変更が先に桜を winter へ移してコミットした
+        const row = db2ref.seasonWords.find((w) => w.word === '桜');
+        if (row) row.season = 'winter';
+        return { count: 0 };
+      }
+      return originalUpdateMany(args);
+    };
+    const changed = await service2.changeSeasonWordSeason('桜', {
+      actorId: 'admin-1',
+      season: 'summer',
+    });
+    expect(changed.seasonWord.season).toBe('summer');
+    expect(db2ref.ruleChanges).toHaveLength(1);
+    expect(db2ref.ruleChanges[0]).toMatchObject({
+      action: 'season_change',
+      previousValue: 'winter',
+      newValue: 'summer',
+    });
+  });
+
+  it('季語の季節変更で最後の1語の移動は 400 で拒否する', async () => {
+    const { service, db } = makeService(seedDb());
+    // 雪は winter の最後の1語
+    await expect(
+      service.changeSeasonWordSeason('雪', { actorId: 'a', season: 'spring' }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(db.seasonWords.find((w) => w.word === '雪')?.season).toBe('winter');
+    expect(db.ruleChanges).toHaveLength(0);
+    // winter にもう1語あれば移動できる
+    await service.addSeasonWord({ actorId: 'a', word: '兎', season: 'winter' });
+    await expect(
+      service.changeSeasonWordSeason('雪', { actorId: 'a', season: 'spring' }),
+    ).resolves.toMatchObject({ seasonWord: { word: '雪', season: 'spring' } });
+  });
+
+  it('季語の削除で並行削除された行は 404', async () => {
+    const db = seedDb();
+    const { service } = makeService(db, undefined, {
+      beforeTransaction: () => {
+        const index = db.seasonWords.findIndex((w) => w.word === '桜');
+        if (index !== -1) db.seasonWords.splice(index, 1);
+      },
+    });
+    await expect(service.removeSeasonWord('桜', { actorId: 'a' })).rejects.toMatchObject({
+      status: 404,
+    });
+    expect(db.ruleChanges).toHaveLength(0);
+  });
+
+  it('季語の削除でカバーを壊す場合は 400 になり、行も履歴も残らない (ロールバック)', async () => {
+    const { service, db } = makeService(seedDb());
+    await expect(service.removeSeasonWord('雪', { actorId: 'a' })).rejects.toMatchObject({
+      status: 400,
+    });
+    // 削除してから残数を数えて例外になるため、行が残っていることが正しい
+    expect(db.seasonWords.find((w) => w.word === '雪')).toBeDefined();
+    expect(db.ruleChanges).toHaveLength(0);
+  });
+
+  it('除外語の削除で並行削除された行は 404', async () => {
+    const db = seedDb();
+    const { service } = makeService(db, undefined, {
+      beforeTransaction: () => {
+        const index = db.exclusionWords.findIndex((w) => w.word === 'ガチャ');
+        if (index !== -1) db.exclusionWords.splice(index, 1);
+      },
+    });
+    await service.addExclusionWord({ actorId: 'a', word: 'ガチャ' });
+    await expect(service.removeExclusionWord('ガチャ', { actorId: 'a' })).rejects.toMatchObject({
+      status: 404,
+    });
+    expect(db.ruleChanges).toHaveLength(1);
   });
 });

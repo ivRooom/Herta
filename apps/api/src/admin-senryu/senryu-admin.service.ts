@@ -51,6 +51,18 @@ const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
 const MAX_REVIEW_NOTE_LENGTH = 2000;
 const MAX_ACTOR_ID_LENGTH = 128;
+/** 書き込みの競合リトライ上限 (S6 の publishDraftRow と同型の楽観ロック) */
+const MAX_WRITE_ATTEMPTS = 3;
+
+/** Prisma の既知エラーコード判定 (external-game-sessions と同型) */
+function isPrismaErrorCode(error: unknown, code: string): boolean {
+  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === code;
+}
+
+/** リトライ上限まで競合が続いた場合。Admin 側の再試行を促す */
+function concurrentUpdateError() {
+  return validationError('同時に更新されたため保存できませんでした。もう一度お試しください');
+}
 
 // ---- Prisma 構造的インターフェース (@herta/db の実クライアントを module で注入) ----
 
@@ -135,6 +147,9 @@ interface Delegate<T> {
   update(args?: Record<string, unknown>): Promise<T>;
   upsert(args?: Record<string, unknown>): Promise<T>;
   delete(args?: Record<string, unknown>): Promise<T>;
+  /** 条件付き書き込み (楽観ロック相当。P2025 を投げず { count } を返す) */
+  updateMany(args?: Record<string, unknown>): Promise<{ count: number }>;
+  deleteMany(args?: Record<string, unknown>): Promise<{ count: number }>;
   groupBy(args?: Record<string, unknown>): Promise<unknown[]>;
 }
 
@@ -327,10 +342,16 @@ export class SenryuAdminService {
   // ---- 書き込み: 分類タグ ----
 
   /**
-   * 分類タグの付与・更新 (upsert)。レビュー行自体が reviewer と
-   * 作成・更新時刻を持つことに加え、変更前後のタグを
-   * senryu_rule_changes (target='review') にも残し、「誰が・いつ・
-   * 何を変えたか」を他の書き込みと一元的に辿れるようにする。
+   * 分類タグの付与・更新。レビュー行自体が reviewer と作成・更新時刻を
+   * 持つことに加え、変更前後のタグを senryu_rule_changes
+   * (target='review') にも残し、「誰が・いつ・何を変えたか」を他の
+   * 書き込みと一元的に辿れるようにする。
+   *
+   * 直前タグはトランザクション内で読み直し、更新の where 条件に含めて
+   * その値に束縛する (楽観ロック相当、S6 の publishDraftRow と同型)。
+   * 並行更新が先に直前値を変えた場合は条件に合わず count 0 になるので、
+   * 履歴を書かずに読み直してリトライする (上限3回)。これにより履歴の
+   * previousValue は、実際に置き換えた値と必ず一致する。
    */
   async updateReview(guildId: string, sourceMessageId: string, input: UpdateReviewInput) {
     await this.assertGuildExists(guildId);
@@ -344,30 +365,49 @@ export class SenryuAdminService {
     });
     if (!detection) throw detectionNotFoundError();
 
-    const review = await this.prisma.$transaction(async (tx) => {
-      const existing = await tx.senryuDetectionReview.findFirst({
-        where: { guildId, sourceMessageId },
+    for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt++) {
+      const saved = await this.prisma.$transaction(async (tx) => {
+        const existing = await tx.senryuDetectionReview.findFirst({
+          where: { guildId, sourceMessageId },
+        });
+        const previousTag = existing?.tag ?? null;
+        let updated: SenryuDetectionReviewRow | null;
+        if (existing) {
+          const { count } = await tx.senryuDetectionReview.updateMany({
+            where: { guildId, sourceMessageId, tag: previousTag },
+            data: { tag, note, reviewer: actorId },
+          });
+          if (count === 0) return null;
+          updated = await tx.senryuDetectionReview.findFirst({
+            where: { guildId, sourceMessageId },
+          });
+        } else {
+          try {
+            updated = await tx.senryuDetectionReview.create({
+              data: { guildId, sourceMessageId, tag, note, reviewer: actorId },
+            });
+          } catch (error) {
+            // 並行してレビュー行が作られた (P2002)。読み直して更新経路へ。
+            if (isPrismaErrorCode(error, 'P2002')) return null;
+            throw error;
+          }
+        }
+        if (!updated) return null;
+        await tx.senryuRuleChange.create({
+          data: {
+            target: 'review',
+            word: sourceMessageId,
+            action: 'tag',
+            previousValue: previousTag,
+            newValue: tag,
+            changedBy: actorId,
+          },
+        });
+        return updated;
       });
-      // 更新前の値を先に確定させる (upsert 後に existing を読まない)
-      const previousTag = existing?.tag ?? null;
-      const saved = await tx.senryuDetectionReview.upsert({
-        where: { guildId_sourceMessageId: { guildId, sourceMessageId } },
-        create: { guildId, sourceMessageId, tag, note, reviewer: actorId },
-        update: { tag, note, reviewer: actorId },
-      });
-      await tx.senryuRuleChange.create({
-        data: {
-          target: 'review',
-          word: sourceMessageId,
-          action: 'tag',
-          previousValue: previousTag,
-          newValue: tag,
-          changedBy: actorId,
-        },
-      });
-      return saved;
-    });
-    return { review: toReviewDto(review) };
+      if (saved) return { review: toReviewDto(saved) };
+    }
+    throw concurrentUpdateError();
   }
 
   // ---- 読み取り: 季語・除外語・変更履歴 ----
@@ -420,6 +460,9 @@ export class SenryuAdminService {
    * 季語の追加。保存時検証 (基本形一致・重複なし・季節は5種) を
    * 通らない語は保存しない (400)。検証器が使えない場合は 503 で
    * fail-closed とし、無検証の保存はしない。
+   *
+   * 存在チェックと create の間に並行リクエストが先に作った場合は
+   * 主キー制約 P2002 になるため、409 (word_conflict) へ変換する。
    */
   async addSeasonWord(input: AddSeasonWordInput) {
     const actorId = requireActorId(input.actorId);
@@ -431,26 +474,40 @@ export class SenryuAdminService {
     const existing = await this.prisma.senryuSeasonWord.findUnique({ where: { word } });
     if (existing) throw wordConflictError(word);
 
-    const saved = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.senryuSeasonWord.create({
-        data: { word, season, enabled: true, updatedBy: actorId },
+    try {
+      const saved = await this.prisma.$transaction(async (tx) => {
+        const created = await tx.senryuSeasonWord.create({
+          data: { word, season, enabled: true, updatedBy: actorId },
+        });
+        await tx.senryuRuleChange.create({
+          data: {
+            target: 'season',
+            word,
+            action: 'add',
+            previousValue: null,
+            newValue: season,
+            changedBy: actorId,
+          },
+        });
+        return created;
       });
-      await tx.senryuRuleChange.create({
-        data: {
-          target: 'season',
-          word,
-          action: 'add',
-          previousValue: null,
-          newValue: season,
-          changedBy: actorId,
-        },
-      });
-      return created;
-    });
-    return { seasonWord: toSeasonWordDto(saved) };
+      return { seasonWord: toSeasonWordDto(saved) };
+    } catch (error) {
+      if (isPrismaErrorCode(error, 'P2002')) throw wordConflictError(word);
+      throw error;
+    }
   }
 
-  /** 季語の季節変更。変更前後の季節を変更履歴に残す */
+  /**
+   * 季語の季節変更。変更前後の季節を変更履歴に残す。
+   *
+   * 直前の季節はトランザクション内で読み直し、更新の where 条件に含めて
+   * その値に束縛する (updateReview と同型の楽観ロック)。並行変更が先に
+   * 季節を変えた場合は count 0 になるので、読み直してリトライする
+   * (上限3回)。並行して行が消えた場合は読み直しで 404 になる。
+   * 有効な語の移動では、移行元季節のカバーも更新後に数えて確認する
+   * (最後の1語の移動は 400 で拒否し、例外でロールバックする)。
+   */
   async changeSeasonWordSeason(wordParam: string, input: ChangeSeasonInput) {
     const actorId = requireActorId(input.actorId);
     const season = requireEnumValue(input.season, SENRYU_SEASONS, '季節');
@@ -461,68 +518,109 @@ export class SenryuAdminService {
       throw validationError('既に同じ季節に設定されています');
     }
 
-    const previousSeason = existing.season;
-    const saved = await this.prisma.$transaction(async (tx) => {
-      const updated = await tx.senryuSeasonWord.update({
-        where: { word },
-        data: { season, updatedBy: actorId },
+    for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt++) {
+      const saved = await this.prisma.$transaction(async (tx) => {
+        const current = await tx.senryuSeasonWord.findUnique({ where: { word } });
+        if (!current) throw wordNotFoundError(word);
+        if (current.season === season) {
+          throw validationError('既に同じ季節に設定されています');
+        }
+        const previousSeason = current.season;
+        const { count } = await tx.senryuSeasonWord.updateMany({
+          where: { word, season: previousSeason },
+          data: { season, updatedBy: actorId },
+        });
+        if (count === 0) return null;
+        if (current.enabled) {
+          // 更新後に移行元の残数を数える。並行する変更・削除と合わさって
+          // 無カバーになる場合は、最後に 0 を見た方が例外でロールバックする。
+          const remaining = await tx.senryuSeasonWord.count({
+            where: { season: previousSeason, enabled: true },
+          });
+          if (remaining === 0) {
+            throw validationError(
+              'その季節の有効な季語がこの語だけのため移動できません (季節カバーの維持)',
+            );
+          }
+        }
+        await tx.senryuRuleChange.create({
+          data: {
+            target: 'season',
+            word,
+            action: 'season_change',
+            previousValue: previousSeason,
+            newValue: season,
+            changedBy: actorId,
+          },
+        });
+        return (await tx.senryuSeasonWord.findUnique({ where: { word } }))!;
       });
-      await tx.senryuRuleChange.create({
-        data: {
-          target: 'season',
-          word,
-          action: 'season_change',
-          previousValue: previousSeason,
-          newValue: season,
-          changedBy: actorId,
-        },
-      });
-      return updated;
-    });
-    return { seasonWord: toSeasonWordDto(saved) };
+      if (saved) return { seasonWord: toSeasonWordDto(saved) };
+    }
+    throw concurrentUpdateError();
   }
 
   /**
    * 季語の削除。その季節の有効な季語がこの1語だけの場合は、季節
    * カバーを壊すため削除できない (400)。内蔵リストの健全性テストが
    * 課す「全季節カバー」を Admin 経路でも落とさないための担保。
+   *
+   * 削除はトランザクション内で行い、残数は削除後に数える。並行削除が
+   * 重なっても、最後の1語を消したトランザクションだけが 0 を見て
+   * 例外でロールバックするため、カバーは壊れない (write skew の防止)。
+   * 直前の季節はトランザクション内で読み直し、削除の where 条件に
+   * 含めてその値に束縛する (条件に合わない = 並行変更があったので
+   * 読み直してリトライする。上限3回)。
    */
   async removeSeasonWord(wordParam: string, input: ActorInput) {
     const actorId = requireActorId(input.actorId);
     const word = decodeWordParam(wordParam);
     const existing = await this.prisma.senryuSeasonWord.findUnique({ where: { word } });
     if (!existing) throw wordNotFoundError(word);
-    if (existing.enabled) {
-      const sameSeason = await this.prisma.senryuSeasonWord.count({
-        where: { season: existing.season, enabled: true },
-      });
-      if (sameSeason <= 1) {
-        throw validationError(
-          'その季節の有効な季語がこの語だけのため削除できません (季節カバーの維持)',
-        );
-      }
-    }
 
-    const previousSeason = existing.season;
-    await this.prisma.$transaction(async (tx) => {
-      await tx.senryuSeasonWord.delete({ where: { word } });
-      await tx.senryuRuleChange.create({
-        data: {
-          target: 'season',
-          word,
-          action: 'remove',
-          previousValue: previousSeason,
-          newValue: null,
-          changedBy: actorId,
-        },
+    for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt++) {
+      const removed = await this.prisma.$transaction(async (tx) => {
+        const current = await tx.senryuSeasonWord.findUnique({ where: { word } });
+        if (!current) throw wordNotFoundError(word);
+        const previousSeason = current.season;
+        const { count } = await tx.senryuSeasonWord.deleteMany({
+          where: { word, season: previousSeason },
+        });
+        if (count === 0) return false;
+        if (current.enabled) {
+          const remaining = await tx.senryuSeasonWord.count({
+            where: { season: previousSeason, enabled: true },
+          });
+          if (remaining === 0) {
+            throw validationError(
+              'その季節の有効な季語がこの語だけのため削除できません (季節カバーの維持)',
+            );
+          }
+        }
+        await tx.senryuRuleChange.create({
+          data: {
+            target: 'season',
+            word,
+            action: 'remove',
+            previousValue: previousSeason,
+            newValue: null,
+            changedBy: actorId,
+          },
+        });
+        return true;
       });
-    });
-    return { removed: true, word };
+      if (removed) return { removed: true, word };
+    }
+    throw concurrentUpdateError();
   }
 
   // ---- 書き込み: 除外語 ----
 
-  /** 除外語の追加。季語と同じ保存時検証 (基本形一致・重複なし) を必須とする */
+  /**
+   * 除外語の追加。季語と同じ保存時検証 (基本形一致・重複なし) を必須とする。
+   * 存在チェックと create の間に並行リクエストが先に作った場合は
+   * 主キー制約 P2002 になるため、409 (word_conflict) へ変換する。
+   */
   async addExclusionWord(input: AddExclusionWordInput) {
     const actorId = requireActorId(input.actorId);
     const validated = await this.wordValidator.validate(input.word);
@@ -532,26 +630,35 @@ export class SenryuAdminService {
     const existing = await this.prisma.senryuExclusionWord.findUnique({ where: { word } });
     if (existing) throw wordConflictError(word);
 
-    const saved = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.senryuExclusionWord.create({
-        data: { word, createdBy: actorId },
+    try {
+      const saved = await this.prisma.$transaction(async (tx) => {
+        const created = await tx.senryuExclusionWord.create({
+          data: { word, createdBy: actorId },
+        });
+        await tx.senryuRuleChange.create({
+          data: {
+            target: 'exclusion',
+            word,
+            action: 'add',
+            previousValue: null,
+            newValue: null,
+            changedBy: actorId,
+          },
+        });
+        return created;
       });
-      await tx.senryuRuleChange.create({
-        data: {
-          target: 'exclusion',
-          word,
-          action: 'add',
-          previousValue: null,
-          newValue: null,
-          changedBy: actorId,
-        },
-      });
-      return created;
-    });
-    return { exclusionWord: toExclusionWordDto(saved) };
+      return { exclusionWord: toExclusionWordDto(saved) };
+    } catch (error) {
+      if (isPrismaErrorCode(error, 'P2002')) throw wordConflictError(word);
+      throw error;
+    }
   }
 
-  /** 除外語の削除 */
+  /**
+   * 除外語の削除。存在チェック後に並行して消された場合は deleteMany
+   * の count 0 で検知して 404 にする (updateMany / deleteMany は
+   * P2025 を投げないため、件数で判定する)。
+   */
   async removeExclusionWord(wordParam: string, input: ActorInput) {
     const actorId = requireActorId(input.actorId);
     const word = decodeWordParam(wordParam);
@@ -559,7 +666,8 @@ export class SenryuAdminService {
     if (!existing) throw wordNotFoundError(word);
 
     await this.prisma.$transaction(async (tx) => {
-      await tx.senryuExclusionWord.delete({ where: { word } });
+      const { count } = await tx.senryuExclusionWord.deleteMany({ where: { word } });
+      if (count === 0) throw wordNotFoundError(word);
       await tx.senryuRuleChange.create({
         data: {
           target: 'exclusion',
