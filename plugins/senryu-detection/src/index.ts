@@ -15,6 +15,7 @@ export {
   handleSenryuMessageDelete,
   parseDeleteButtonCustomId,
   parseVoteButtonCustomId,
+  refreshSenryuRankingSchedulerContext,
   resetSenryuDetectionState,
   startSenryuRankingScheduler,
   stopSenryuRankingScheduler,

@@ -13,7 +13,8 @@
  *   ごとの1位併記。足切りはいいね1以上、微妙数も併記する。
  * - 順位はいいね数降順 → 微妙の少ない順 → 検出日時の早い順。
  *   3条件とも同点なら同順位で併記する (TOP5 は順位5位以内を全て含む
- *   ため、同点併記で6件以上になることがある)。
+ *   ため、同点併記で6件以上になることがある)。種別1位も同じ契約で、
+ *   同順位タイは全員を併記する。
  * - 削除済みの検出 (S7a の削除イベントがあるもの) は除外する。
  *   過去の確定済みスナップショットは書き換えない。
  * - 期間は JST 基準。月間は当月1日 00:00 〜 翌月1日 00:00 (排他)、
@@ -142,6 +143,13 @@ export function previousMonthlyPeriod(now: Date): SenryuRankingPeriod {
     : monthlyPeriod(parts.year, parts.month - 1);
 }
 
+/** now (JST) の月から deltaMonths か月ずらした月間期間 */
+export function monthlyPeriodShifted(now: Date, deltaMonths: number): SenryuRankingPeriod {
+  const parts = jstParts(now);
+  const total = parts.year * 12 + (parts.month - 1) + deltaMonths;
+  return monthlyPeriod(Math.floor(total / 12), (total % 12) + 1);
+}
+
 /** now (JST) がその月の最終日かどうか */
 export function isLastDayOfMonthJst(now: Date): boolean {
   const parts = jstParts(now);
@@ -225,7 +233,7 @@ export interface SenryuRankingPayload {
   hasCandidates: boolean;
   /** 総合ランキング (順位5位以内、同順位は併記) */
   top: SenryuRankingEntry[];
-  /** 種別ごとの1位 (候補がある種別のみ) */
+  /** 種別ごとの1位 (候補がある種別のみ、同順位タイは全員を併記) */
   categoryBest: SenryuRankingCategoryBest[];
 }
 
@@ -258,12 +266,17 @@ export function buildSenryuRankingPayload(input: {
   const categoryBest: SenryuRankingCategoryBest[] = [];
   for (const category of SENRYU_RANKING_CATEGORY_ORDER) {
     const best = entries.find((entry) => entry.category === category);
-    if (best) {
-      categoryBest.push({
-        category,
-        categoryLabel: SENRYU_RANKING_CATEGORY_LABELS[category],
-        entry: best,
-      });
+    if (!best) continue;
+    // 種別1位が同順位タイ (いいね・微妙・検出日時が全て同じ) の場合は、
+    // 総合ランキングと同じ併記契約で同順位の全員を載せる。
+    for (const entry of entries) {
+      if (entry.category === category && entry.rank === best.rank) {
+        categoryBest.push({
+          category,
+          categoryLabel: SENRYU_RANKING_CATEGORY_LABELS[category],
+          entry,
+        });
+      }
     }
   }
 
@@ -409,6 +422,11 @@ export interface SenryuRankingStore {
   ): Promise<{ snapshot: SenryuRankingSnapshotRecord; published: boolean }>;
   /** published スナップショットを引く (投影 API 用の読み取り確認にも使う) */
   findPublished(
+    guildId: string,
+    period: SenryuRankingPeriod,
+  ): Promise<SenryuRankingSnapshotRecord | null>;
+  /** status を問わずスナップショットを引く (tick の未確定遡及の判定用) */
+  findSnapshot(
     guildId: string,
     period: SenryuRankingPeriod,
   ): Promise<SenryuRankingSnapshotRecord | null>;
@@ -567,6 +585,10 @@ export function createSenryuRankingStore(
       const existing = await findExisting(guildId, period);
       return existing?.status === 'published' ? existing : null;
     },
+
+    async findSnapshot(guildId, period) {
+      return findExisting(guildId, period);
+    },
   };
 }
 
@@ -586,8 +608,18 @@ async function publishDraftRow(
     },
   });
   if (count === 0) {
-    // 並行 tick が先に確定させた。凍結済みの行を正として返す。
-    return { snapshot: draft, published: false };
+    // 並行 tick が先に確定させた。手元の draft は古い写しなので、
+    // 凍結済みの published 行を読み直して正として返す。
+    const winner = await snapshotDelegate.findUnique({
+      where: {
+        guildId_periodType_periodStart: {
+          guildId: draft.guildId,
+          periodType: draft.periodType,
+          periodStart: draft.periodStart,
+        },
+      },
+    });
+    return { snapshot: winner ?? draft, published: false };
   }
   return {
     snapshot: { ...draft, status: 'published', payload, publishedAt },
@@ -613,15 +645,20 @@ export interface SenryuRankingTickResult {
 /**
  * 定期 tick の本体。JST の現在時刻から「いま行うべき生成・確定」を
  * 判定して冪等に実行する。Bot 再起動や tick の取りこぼしがあっても、
- * 次の tick で同じ状態へ収束する (確定は前月分のみが対象で、過去の
- * published は書き換えない)。
+ * 次の tick で同じ状態へ収束する (過去の published は書き換えない)。
  *
+ * - 確定 (毎 tick・先行): 確定時刻 (翌月1日 9:00 JST) を過ぎた期間を
+ *   新しい順に遡って確定する。前月は行が無くても生成して確定する
+ *   (月末に Bot が止まっていた場合の保険)。それより過去は draft 行が
+ *   ある期間だけを対象にし、published 済みの期間に当たったら打ち切る
+ *   (遡及は最大13か月分)。これにより、月末の tick しか成功しない
+ *   場合でも前月分が未確定のまま残らず、長期間止まっていた場合も
+ *   未確定分が順次 published 化へ収束する。1日 9:00 より前は前月の
+ *   確定時刻がまだ先のため、遡及の起点は前々月になる。
  * - 月末最終日: 当月の monthly draft を生成 (12月は yearly も)。
  *   プレビュー (月次ハイライト側) の元になる。
  * - 翌月1日 9:00 JST 以前 (0:00〜8:59): 前月の draft が無ければ生成
  *   しておく (月末に Bot が止まっていた場合の保険)。
- * - 翌月1日 9:00 JST 以降: 前月の monthly を確定 (12月分なら yearly
- *   も同時に確定)。2日以降も未確定なら次の tick で確定する (保険)。
  */
 export async function runSenryuRankingTick(
   store: SenryuRankingStore,
@@ -660,6 +697,40 @@ export async function runSenryuRankingTick(
     }
   };
 
+  // ---- 確定フェーズ (毎 tick・先行) ----
+  // 確定時刻を過ぎた期間を新しい順に遡って確定する。月末最終日の
+  // tick でも先にここを通すため、前月分が未確定のまま月を跨ぐことは
+  // ない。1日 9:00 より前は前月の確定時刻がまだ先なので起点は前々月。
+  const beforePublishTime = parts.day === 1 && parts.hour < 9;
+  const firstOffset = beforePublishTime ? 2 : 1;
+  const maxOffset = firstOffset + 13;
+  for (let offset = firstOffset; offset <= maxOffset; offset += 1) {
+    const period = monthlyPeriodShifted(now, -offset);
+    if (offset > 1) {
+      // 前月より過去は、行が存在する期間だけを対象にする。
+      // published 済みに当たったら、それより過去は過去の tick で
+      // 確定済みとして打ち切る。行が無い期間は飛ばして遡り続ける。
+      const existing = await store.findSnapshot(guildId, period);
+      if (existing?.status === 'published') break;
+      if (!existing) continue;
+    }
+    await confirmPublished(period);
+    if (period.key.endsWith('-12')) {
+      const year = Number(period.key.slice(0, 4));
+      if (offset === 1) {
+        // 前月が12月のときは yearly も同時に確定する (行が無ければ生成)
+        await confirmPublished(yearlyPeriod(year));
+      } else {
+        // 遡及時は yearly の draft 行がある場合だけ確定する
+        const existingYearly = await store.findSnapshot(guildId, yearlyPeriod(year));
+        if (existingYearly && existingYearly.status !== 'published') {
+          await confirmPublished(yearlyPeriod(year));
+        }
+      }
+    }
+  }
+
+  // ---- draft 生成フェーズ ----
   if (isLastDayOfMonthJst(now)) {
     await ensureDraft(currentMonthlyPeriod(now));
     if (parts.month === 12) {
@@ -668,20 +739,12 @@ export async function runSenryuRankingTick(
     return result;
   }
 
-  const previousMonth = previousMonthlyPeriod(now);
-  const previousWasDecember = previousMonth.key.endsWith('-12');
-  if (parts.day === 1 && parts.hour < 9) {
+  if (beforePublishTime) {
+    const previousMonth = previousMonthlyPeriod(now);
     await ensureDraft(previousMonth);
-    if (previousWasDecember) {
+    if (previousMonth.key.endsWith('-12')) {
       await ensureDraft(yearlyPeriod(parts.year - 1));
     }
-    return result;
-  }
-
-  // 1日 9:00 以降、または 2 日以降 (未確定分の保険) は前月分を確定する。
-  await confirmPublished(previousMonth);
-  if (previousWasDecember) {
-    await confirmPublished(yearlyPeriod(parts.year - 1));
   }
   return result;
 }

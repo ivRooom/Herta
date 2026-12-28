@@ -180,6 +180,26 @@ export const SENRYU_RANKING_TICK_INTERVAL_MS = 10 * 60 * 1000;
 const rankingTimers = new Map<string, ReturnType<typeof setInterval>>();
 
 /**
+ * 起動中スケジューラが tick のたびに参照する最新コンテキスト。
+ * ホスト (loader) はロードのたびに最新 config で provideEvents を
+ * 呼び直すが、onEnable は有効化済みの間は再実行されない (TTL 回復
+ * 経路)。そのため tick が onEnable 時点の config を掴み続けると、
+ * config の変更 (enabled 切替等) がランキング生成にだけ反映されなく
+ * なる。provideEvents の呼び出しごとにここを差し替え、tick は常に
+ * 最新のコンテキストで判定する。
+ */
+const rankingContexts = new Map<string, SenryuRuntimeContext>();
+
+/**
+ * スケジューラが参照するコンテキストを最新へ差し替える。
+ * 起動していない Guild には何もしない (開始は onEnable の責務)。
+ */
+export function refreshSenryuRankingSchedulerContext(context: SenryuRuntimeContext): void {
+  if (!rankingTimers.has(context.guildId)) return;
+  rankingContexts.set(context.guildId, context);
+}
+
+/**
  * ランキングスナップショットの定期生成・確定を開始する (S6)。
  * 月末最終日に draft を生成し、翌月1日 9:00 JST に確定する
  * (ranking.ts の runSenryuRankingTick が判定し、冪等に実行する)。
@@ -192,23 +212,29 @@ export function startSenryuRankingScheduler(
   context: SenryuRuntimeContext,
   dependencies: SenryuDetectionDependencies = {},
 ): boolean {
-  if (rankingTimers.has(context.guildId)) return true;
+  if (rankingTimers.has(context.guildId)) {
+    // 二重起動はせず、参照コンテキストだけ最新へ差し替える
+    rankingContexts.set(context.guildId, context);
+    return true;
+  }
   const store =
     dependencies.rankingStore ??
     createSenryuRankingStore(context.prisma, { segmentText: dependencies.segmentText });
   if (!store) return false;
 
+  rankingContexts.set(context.guildId, context);
   const now = dependencies.now ?? Date.now;
   const tick = async (): Promise<void> => {
-    const config = normalizeSenryuDetectionConfig(context.config);
+    const current = rankingContexts.get(context.guildId) ?? context;
+    const config = normalizeSenryuDetectionConfig(current.config);
     if (!config.enabled) return;
     try {
-      await runSenryuRankingTick(store, context.guildId, new Date(now()), {
-        info: (meta, message) => context.logger.info(meta, message),
+      await runSenryuRankingTick(store, current.guildId, new Date(now()), {
+        info: (meta, message) => current.logger.info(meta, message),
       });
     } catch (error) {
-      context.logger.warn(
-        { err: error, guildId: context.guildId },
+      current.logger.warn(
+        { err: error, guildId: current.guildId },
         '川柳ランキングのスナップショット生成に失敗しました',
       );
     }
@@ -229,6 +255,7 @@ export function stopSenryuRankingScheduler(guildId: string): void {
   if (!timer) return;
   clearInterval(timer);
   rankingTimers.delete(guildId);
+  rankingContexts.delete(guildId);
 }
 
 export const senryuDetectionPlugin = definePlugin<SenryuDetectionConfig, unknown, unknown>({
@@ -244,7 +271,13 @@ export const senryuDetectionPlugin = definePlugin<SenryuDetectionConfig, unknown
     context.logger.info('川柳・俳句・短歌検出 Pluginを無効化しました');
   },
 
-  provideEvents() {
+  provideEvents(context) {
+    // ホストはロードのたび (TTL 回復含む) に最新 config のコンテキストで
+    // provideEvents を呼ぶ。onEnable は再実行されないため、ここで
+    // スケジューラの参照コンテキストを差し替える。
+    if (context) {
+      refreshSenryuRankingSchedulerContext(context as SenryuRuntimeContext);
+    }
     return [
       {
         event: 'messageCreate',

@@ -132,7 +132,7 @@ describe('SenryuRankingGuard', () => {
     } as never);
   }
 
-  function createContext(headers: Record<string, string>) {
+  function createContext(headers: Record<string, string>, body?: unknown) {
     return {
       switchToHttp: () => ({
         getRequest: () => ({
@@ -140,7 +140,7 @@ describe('SenryuRankingGuard', () => {
           originalUrl: PATH,
           url: PATH,
           headers,
-          body: undefined,
+          body,
         }),
       }),
     } as never;
@@ -168,6 +168,25 @@ describe('SenryuRankingGuard', () => {
     expect(
       guard.canActivate(
         createContext({ 'x-ivrm-timestamp': timestamp, 'x-ivrm-signature': signature }),
+      ),
+    ).toBe(true);
+  });
+
+  it('bodyless GET で middleware が付けた空オブジェクト {} があっても、空 body の署名を通す', () => {
+    // Nest の body-parser は body の無い GET でも request.body = {} を
+    // 供給し rawBody は設定されない。その場合も契約どおり空文字列で
+    // 検証しなければ、正規の署名が 401 になる (CodeRabbit 指摘の回帰)。
+    const guard = createGuard(SECRET);
+    const timestamp = new Date().toISOString();
+    const signature = buildSenryuRankingSignature(SECRET, {
+      method: 'GET',
+      path: PATH,
+      timestamp,
+      body: '',
+    });
+    expect(
+      guard.canActivate(
+        createContext({ 'x-ivrm-timestamp': timestamp, 'x-ivrm-signature': signature }, {}),
       ),
     ).toBe(true);
   });

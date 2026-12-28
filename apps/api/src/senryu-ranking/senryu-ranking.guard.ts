@@ -30,9 +30,12 @@ export class SenryuRankingGuard implements CanActivate {
   canActivate(context: ExecutionContext): boolean {
     const request = context.switchToHttp().getRequest<SenryuRankingRequest>();
     const path = (request.originalUrl ?? request.url).split('?')[0] ?? '';
+    // GET は body 無しが契約 (署名対象は空文字列)。body-parser は
+    // bodyless でも request.body に {} を入れるため、GET では rawBody
+    // が無い限り常に空文字列として検証する (moderation guard と同型)。
     const body =
       request.rawBody?.toString('utf8') ??
-      (request.body === undefined ? '' : JSON.stringify(request.body));
+      (request.method === 'GET' || request.body === undefined ? '' : JSON.stringify(request.body));
 
     const configured: string | undefined = this.configService.get(SENRYU_RANKING_SECRET_ENV);
     const result = verifySenryuRankingRequest({

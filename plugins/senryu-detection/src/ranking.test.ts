@@ -210,6 +210,41 @@ describe('buildSenryuRankingPayload', () => {
     expect(payload.categoryBest.find((best) => best.category === 'tanka')?.entry.rank).toBe(7);
   });
 
+  it('種別1位が同順位タイの場合は全員を categoryBest に併記する', () => {
+    const sameTime = new Date('2026-12-10T03:00:00.000Z');
+    const payload = buildSenryuRankingPayload({
+      guildId: GUILD_ID,
+      period,
+      generatedAt,
+      candidates: [
+        candidate({ sourceMessageId: 's1', likeCount: 10 }),
+        candidate({ sourceMessageId: 's2', likeCount: 9 }),
+        candidate({ sourceMessageId: 's3', likeCount: 8 }),
+        candidate({ sourceMessageId: 's4', likeCount: 7 }),
+        candidate({ sourceMessageId: 's5', likeCount: 6 }),
+        // 短歌の1位が同順位 (6位) タイで2件。find で先頭だけ拾うと
+        // 2件目が top にも categoryBest にも現れず欠落する (回帰防止)。
+        candidate({
+          sourceMessageId: 't1',
+          verseKind: 'tanka',
+          likeCount: 3,
+          mehCount: 1,
+          detectedAt: sameTime,
+        }),
+        candidate({
+          sourceMessageId: 't2',
+          verseKind: 'tanka',
+          likeCount: 3,
+          mehCount: 1,
+          detectedAt: sameTime,
+        }),
+      ],
+    });
+    const tankaBests = payload.categoryBest.filter((best) => best.category === 'tanka');
+    expect(tankaBests.map((best) => best.entry.sourceMessageId)).toEqual(['t1', 't2']);
+    expect(tankaBests.map((best) => best.entry.rank)).toEqual([6, 6]);
+  });
+
   it('候補0件では hasCandidates=false で空のランキングになる', () => {
     const payload = buildSenryuRankingPayload({
       guildId: GUILD_ID,
@@ -505,6 +540,42 @@ describe('createSenryuRankingStore', () => {
     expect((again.snapshot.payload as SenryuRankingPayload).top[0]!.likeCount).toBe(2);
   });
 
+  it('publish の競合で条件付き更新に負けたら、勝者の published 行を読み直して返す', async () => {
+    const fake = createFakePrisma();
+    fake.detections.push(detectionRow({ sourceMessageId: 'one' }));
+    fake.votes.push({ guildId: GUILD_ID, sourceMessageId: 'one', vote: 'like' });
+    const winnerPublishedAt = new Date('2027-01-01T00:00:00.000Z');
+    let rigged = true;
+    const client: SenryuRankingPrismaClient = {
+      ...fake.client,
+      senryuRankingSnapshot: {
+        ...fake.client.senryuRankingSnapshot,
+        async updateMany(args) {
+          if (rigged) {
+            rigged = false;
+            // 並行 tick (勝者) が先に確定させた状態を作り、敗者には 0 を返す
+            const row = fake.snapshots.find((item) => item.status === 'draft')!;
+            row.status = 'published';
+            row.publishedAt = winnerPublishedAt;
+            row.payload = { version: 1, marker: 'winner' };
+            return { count: 0 };
+          }
+          return fake.client.senryuRankingSnapshot.updateMany(args);
+        },
+      },
+    };
+    const store = createSenryuRankingStore(client, { segmentText: segmentByPipe })!;
+    const period = monthlyPeriod(2026, 12);
+    await store.generateDraft(GUILD_ID, period, new Date('2026-12-31T03:00:00.000Z'));
+
+    const result = await store.publish(GUILD_ID, period, new Date('2027-01-01T00:05:00.000Z'));
+    // 戻り値は手元の古い draft ではなく、凍結済みの勝者の行でなければならない
+    expect(result.published).toBe(false);
+    expect(result.snapshot.status).toBe('published');
+    expect(result.snapshot.publishedAt).toEqual(winnerPublishedAt);
+    expect(result.snapshot.payload).toEqual({ version: 1, marker: 'winner' });
+  });
+
   it('draft が無い publish は生成してそのまま確定する', async () => {
     const fake = createFakePrisma();
     fake.detections.push(detectionRow({ sourceMessageId: 'one' }));
@@ -553,7 +624,7 @@ describe('runSenryuRankingTick', () => {
     return { fake, store };
   }
 
-  it('月末最終日は当月の draft だけを生成し、確定はしない', async () => {
+  it('月末最終日は当月の draft を生成し、確定時刻を過ぎた前月分は先に確定する', async () => {
     const { fake, store } = setup();
     // 2026-11-30 12:00 JST
     const result = await runSenryuRankingTick(
@@ -562,13 +633,22 @@ describe('runSenryuRankingTick', () => {
       new Date('2026-11-30T03:00:00.000Z'),
     );
     expect(result.draftsEnsured).toEqual(['2026-11']);
-    expect(result.publishedConfirmed).toEqual([]);
-    expect(fake.snapshots).toHaveLength(1);
-    expect(fake.snapshots[0]!.status).toBe('draft');
-    expect(fake.snapshots[0]!.periodType).toBe('monthly');
+    // 10月分は確定時刻 (11/1 9:00) を過ぎているため、月末の tick でも
+    // 未確定のまま残さず確定する (候補0件のため hasCandidates=false)
+    expect(result.publishedConfirmed).toEqual(['2026-10']);
+    expect(fake.snapshots).toHaveLength(2);
+    const november = fake.snapshots.find(
+      (row) => row.periodStart.getTime() === monthlyPeriod(2026, 11).start.getTime(),
+    )!;
+    expect(november.status).toBe('draft');
+    const october = fake.snapshots.find(
+      (row) => row.periodStart.getTime() === monthlyPeriod(2026, 10).start.getTime(),
+    )!;
+    expect(october.status).toBe('published');
+    expect((october.payload as SenryuRankingPayload).hasCandidates).toBe(false);
   });
 
-  it('12月31日は monthly と yearly の draft を両方生成する', async () => {
+  it('12月31日は monthly と yearly の draft を両方生成する (前月分は先に確定)', async () => {
     const { fake, store } = setup();
     const result = await runSenryuRankingTick(
       store,
@@ -576,8 +656,12 @@ describe('runSenryuRankingTick', () => {
       new Date('2026-12-31T03:00:00.000Z'),
     );
     expect(result.draftsEnsured).toEqual(['2026-12', '2026']);
-    expect(fake.snapshots.map((row) => row.periodType).sort()).toEqual(['monthly', 'yearly']);
-    expect(fake.snapshots.every((row) => row.status === 'draft')).toBe(true);
+    expect(result.publishedConfirmed).toEqual(['2026-11']);
+    expect(fake.snapshots).toHaveLength(3);
+    const drafts = fake.snapshots.filter((row) => row.status === 'draft');
+    expect(drafts.map((row) => row.periodType).sort()).toEqual(['monthly', 'yearly']);
+    const november = fake.snapshots.find((row) => row.status === 'published')!;
+    expect((november.payload as SenryuRankingPayload).top[0]!.sourceMessageId).toBe('nov-one');
   });
 
   it('1月1日 9:00 JST 前は前月の draft を用意するだけで確定しない', async () => {
@@ -622,6 +706,40 @@ describe('runSenryuRankingTick', () => {
     expect(result.publishedConfirmed).toEqual(['2026-11']);
     expect(fake.snapshots).toHaveLength(1);
     expect(fake.snapshots[0]!.periodType).toBe('monthly');
+  });
+
+  it('月末の tick しか成功しなくても、前月分 (12月は yearly も) が未確定で残らない', async () => {
+    const { fake, store } = setup();
+    // 12/31 に draft を生成した後、1月中は 1/31 の月末 tick まで成功しない。
+    // 旧実装は月末分岐の early return で12月分が永久に未確定になった (回帰防止)。
+    await runSenryuRankingTick(store, GUILD_ID, new Date('2026-12-31T03:00:00.000Z'));
+    const result = await runSenryuRankingTick(
+      store,
+      GUILD_ID,
+      new Date('2027-01-31T03:00:00.000Z'), // 1/31 12:00 JST
+    );
+    expect(result.publishedConfirmed).toEqual(['2026-12', '2026']);
+    expect(result.draftsEnsured).toEqual(['2027-01']);
+    const published = fake.snapshots.filter((row) => row.status === 'published');
+    expect(published.map((row) => row.periodType).sort()).toEqual(['monthly', 'monthly', 'yearly']);
+    const january = fake.snapshots.find(
+      (row) => row.periodStart.getTime() === monthlyPeriod(2027, 1).start.getTime(),
+    )!;
+    expect(january.status).toBe('draft');
+  });
+
+  it('1か月以上 tick が止まっても、再開後の tick で未確定分が遡って確定する', async () => {
+    const { fake, store } = setup();
+    await runSenryuRankingTick(store, GUILD_ID, new Date('2026-12-31T03:00:00.000Z'));
+    // 1月中は一度も成功せず、2/1 9:00 JST の tick で再開する
+    const result = await runSenryuRankingTick(
+      store,
+      GUILD_ID,
+      new Date('2027-02-01T00:00:00.000Z'),
+    );
+    expect(result.publishedConfirmed).toEqual(['2027-01', '2026-12', '2026']);
+    expect(fake.snapshots).toHaveLength(4); // 11月・12月・1月 monthly + 2026 yearly
+    expect(fake.snapshots.every((row) => row.status === 'published')).toBe(true);
   });
 
   it('tick を繰り返しても published は増えず数字も変わらない (冪等)', async () => {
