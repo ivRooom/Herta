@@ -1,25 +1,38 @@
 import { createHmac } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  ackValorantStoreAnnouncement,
   ackValorantStoreNotification,
+  buildValorantNightMarketAnnouncementMessage,
+  buildValorantNightMarketAnnounceButton,
   buildValorantNotificationMessages,
   buildValorantNotificationsApiRequest,
   buildValorantNotifySettingsMessage,
+  claimValorantStoreAnnouncement,
   claimValorantStoreNotifications,
+  failValorantStoreAnnouncement,
   failValorantStoreNotification,
   fetchValorantNotificationSettings,
   formatValorantStoreDateLabel,
+  parseValorantAnnouncementClaimResponse,
   parseValorantNotificationClaimResponse,
   parseValorantNotifyComponent,
+  runValorantAnnouncementCycle,
   runValorantNotificationCycle,
   updateValorantNotificationSettings,
   ValorantNotificationPermanentPostError,
+  VALORANT_ANNOUNCEMENTS_ACK_PATH,
+  VALORANT_ANNOUNCEMENTS_CLAIM_PATH,
+  VALORANT_ANNOUNCEMENTS_FAIL_PATH,
+  VALORANT_NIGHT_MARKET_ANNOUNCE_BUTTON_PREFIX,
   VALORANT_NOTIFICATIONS_ACK_PATH,
   VALORANT_NOTIFICATIONS_CLAIM_PATH,
   VALORANT_NOTIFICATIONS_FAIL_PATH,
   VALORANT_NOTIFICATION_SETTINGS_GET_PATH,
   VALORANT_NOTIFICATION_SETTINGS_UPDATE_PATH,
+  type ValorantClaimedAnnouncementView,
   type ValorantClaimedNotificationView,
+  type ValorantNightMarketAnnouncementMessage,
   type ValorantNotificationItemView,
   type ValorantNotificationPayloadView,
   type ValorantNotificationsApiConfig,
@@ -301,6 +314,318 @@ describe('failValorantStoreNotification', () => {
       ),
     );
     expect(result).toEqual({ status: 'already_sent' });
+  });
+});
+
+describe('store announcement claim/ack/fail (#1315)', () => {
+  const announcementBody = {
+    periodKey: 'night_market:2026-12-29',
+    kind: 'night_market_started',
+    payload: {
+      version: 1,
+      kind: 'night_market_started',
+      periodKey: 'night_market:2026-12-29',
+      storeDate: '2026-12-29',
+    },
+  };
+  const identity = { discordUserId: 'bot-1', guildId: 'guild-1' };
+
+  it('signs the announcement paths with the shared HMAC format', () => {
+    for (const path of [
+      VALORANT_ANNOUNCEMENTS_CLAIM_PATH,
+      VALORANT_ANNOUNCEMENTS_ACK_PATH,
+      VALORANT_ANNOUNCEMENTS_FAIL_PATH,
+    ]) {
+      const request = buildValorantNotificationsApiRequest(config, path, identity, {
+        timestamp: '1700000000000',
+        eventId: 'vnt-test',
+      });
+      expect(request.url).toBe(`https://api.example.test${path}`);
+      const expected = createHmac('sha256', 'test-secret')
+        .update(`1700000000000.vnt-test.POST.${path}.${request.init.body}`)
+        .digest('hex');
+      expect(request.init.headers['X-IVRM-Signature']).toBe(expected);
+    }
+  });
+
+  it('parses a well-formed announcement claim and a null claim', () => {
+    const claimed = parseValorantAnnouncementClaimResponse({
+      status: 'ok',
+      announcement: announcementBody,
+    });
+    expect(claimed?.announcement?.periodKey).toBe('night_market:2026-12-29');
+    expect(claimed?.announcement?.payload.storeDate).toBe('2026-12-29');
+    expect(parseValorantAnnouncementClaimResponse({ status: 'ok', announcement: null })).toEqual({
+      announcement: null,
+    });
+  });
+
+  it('returns null for a broken envelope or a malformed announcement', () => {
+    expect(parseValorantAnnouncementClaimResponse(null)).toBeNull();
+    expect(parseValorantAnnouncementClaimResponse({ status: 'error' })).toBeNull();
+    expect(parseValorantAnnouncementClaimResponse({ status: 'ok' })).toBeNull();
+    // 期間キーと開始日の不一致
+    expect(
+      parseValorantAnnouncementClaimResponse({
+        status: 'ok',
+        announcement: {
+          ...announcementBody,
+          payload: { ...announcementBody.payload, storeDate: '2026-12-28' },
+        },
+      }),
+    ).toBeNull();
+    // バージョン違い・種別違い
+    expect(
+      parseValorantAnnouncementClaimResponse({
+        status: 'ok',
+        announcement: {
+          ...announcementBody,
+          payload: { ...announcementBody.payload, version: 2 },
+        },
+      }),
+    ).toBeNull();
+    expect(
+      parseValorantAnnouncementClaimResponse({
+        status: 'ok',
+        announcement: { ...announcementBody, kind: 'something_else' },
+      }),
+    ).toBeNull();
+  });
+
+  it('claims one announcement and maps the flag-off 404 to disabled', async () => {
+    const fetcher = fetcherReturning(() =>
+      jsonResponse({ status: 'ok', announcement: announcementBody }),
+    );
+    const result = await claimValorantStoreAnnouncement(config, identity, fetcher);
+    expect(result.status).toBe('ok');
+    if (result.status !== 'ok') throw new Error('unreachable');
+    expect(result.announcement?.periodKey).toBe('night_market:2026-12-29');
+    const [url, init] = (fetcher as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [
+      string,
+      { body: string },
+    ];
+    expect(url).toBe(`https://api.example.test${VALORANT_ANNOUNCEMENTS_CLAIM_PATH}`);
+    expect(JSON.parse(init.body)).toEqual(identity);
+    const disabled = await claimValorantStoreAnnouncement(
+      config,
+      identity,
+      fetcherReturning(() =>
+        jsonResponse({ status: 'error', code: 'valorant_store_disabled' }, 404),
+      ),
+    );
+    expect(disabled).toEqual({ status: 'disabled' });
+  });
+
+  it('acks an announcement and distinguishes an idempotent re-ack', async () => {
+    const input = {
+      ...identity,
+      periodKey: 'night_market:2026-12-29',
+      messageId: '123456789012345678',
+    };
+    const first = await ackValorantStoreAnnouncement(
+      config,
+      input,
+      fetcherReturning(() => jsonResponse({ status: 'ok', state: 'sent' })),
+    );
+    expect(first).toEqual({ status: 'ok', alreadySent: false });
+    const second = await ackValorantStoreAnnouncement(
+      config,
+      input,
+      fetcherReturning(() => jsonResponse({ status: 'ok', state: 'sent', alreadySent: true })),
+    );
+    expect(second).toEqual({ status: 'ok', alreadySent: true });
+    const notClaimed = await ackValorantStoreAnnouncement(
+      config,
+      input,
+      fetcherReturning(() =>
+        jsonResponse({ status: 'error', code: 'announcement_not_claimed' }, 409),
+      ),
+    );
+    expect(notClaimed).toEqual({ status: 'not_claimed' });
+    const notFound = await ackValorantStoreAnnouncement(
+      config,
+      input,
+      fetcherReturning(() =>
+        jsonResponse({ status: 'error', code: 'announcement_not_found' }, 404),
+      ),
+    );
+    expect(notFound).toEqual({ status: 'not_found' });
+  });
+
+  it('fails an announcement and maps already_sent to its own state', async () => {
+    const input = { ...identity, periodKey: 'night_market:2026-12-29' };
+    const failed = await failValorantStoreAnnouncement(
+      config,
+      input,
+      fetcherReturning(() => jsonResponse({ status: 'ok', state: 'failed' })),
+    );
+    expect(failed).toEqual({ status: 'ok', alreadyFailed: false });
+    const alreadySent = await failValorantStoreAnnouncement(
+      config,
+      input,
+      fetcherReturning(() =>
+        jsonResponse({ status: 'error', code: 'announcement_already_sent' }, 409),
+      ),
+    );
+    expect(alreadySent).toEqual({ status: 'already_sent' });
+  });
+});
+
+describe('night market announcement message (#1315)', () => {
+  const announcement: ValorantClaimedAnnouncementView = {
+    periodKey: 'night_market:2026-12-29',
+    kind: 'night_market_started',
+    payload: {
+      version: 1,
+      kind: 'night_market_started',
+      periodKey: 'night_market:2026-12-29',
+      storeDate: '2026-12-29',
+    },
+  };
+
+  it('announces only the start date with a view button and no mention', () => {
+    const message = buildValorantNightMarketAnnouncementMessage(announcement);
+    expect(message.content).toContain('ナイトマーケットが開始されました');
+    expect(message.content).toContain('12/29');
+    expect(message.embeds[0]?.data.title).toBe('ナイトマーケットが開始されました');
+    expect(message.embeds[0]?.data.description ?? '').toContain('12/29');
+    expect(message.allowedMentions).toEqual({ users: [] });
+    expect(message.components).toHaveLength(1);
+    const button = (
+      message.components[0] as unknown as {
+        components: { data: { custom_id?: string; label?: string } }[];
+      }
+    ).components[0]!;
+    expect(button.data.custom_id).toBe(`${VALORANT_NIGHT_MARKET_ANNOUNCE_BUTTON_PREFIX}show`);
+    expect(button.data.label).toBe('ナイトマーケットを見る');
+  });
+
+  it('builds the button with the announcement prefix', () => {
+    const data = buildValorantNightMarketAnnounceButton().data as unknown as {
+      custom_id?: string;
+      label?: string;
+    };
+    expect(data.custom_id).toBe(`${VALORANT_NIGHT_MARKET_ANNOUNCE_BUTTON_PREFIX}show`);
+    expect(data.label).toBe('ナイトマーケットを見る');
+  });
+});
+
+describe('runValorantAnnouncementCycle', () => {
+  const identity = { discordUserId: 'bot-1', guildId: 'guild-1' };
+  const announcementBody = {
+    periodKey: 'night_market:2026-12-29',
+    kind: 'night_market_started',
+    payload: {
+      version: 1,
+      kind: 'night_market_started',
+      periodKey: 'night_market:2026-12-29',
+      storeDate: '2026-12-29',
+    },
+  };
+
+  function apiFetcher(overrides: {
+    claim?: () => Response;
+    ack?: () => Response;
+    fail?: () => Response;
+  }) {
+    const calls: string[] = [];
+    const fetcher = vi.fn(async (url: unknown) => {
+      const path = String(url).replace('https://api.example.test', '');
+      calls.push(path);
+      if (path === VALORANT_ANNOUNCEMENTS_CLAIM_PATH)
+        return (overrides.claim ?? (() => jsonResponse({ status: 'ok', announcement: null })))();
+      if (path === VALORANT_ANNOUNCEMENTS_ACK_PATH)
+        return (overrides.ack ?? (() => jsonResponse({ status: 'ok', state: 'sent' })))();
+      if (path === VALORANT_ANNOUNCEMENTS_FAIL_PATH)
+        return (overrides.fail ?? (() => jsonResponse({ status: 'ok', state: 'failed' })))();
+      throw new Error(`unexpected path ${path}`);
+    }) as unknown as typeof fetch;
+    return { fetcher, calls };
+  }
+
+  it('claims, posts and acks one announcement in a pass', async () => {
+    const { fetcher, calls } = apiFetcher({
+      claim: () => jsonResponse({ status: 'ok', announcement: announcementBody }),
+    });
+    let postedMessage: ValorantNightMarketAnnouncementMessage | undefined;
+    const postAnnouncement = vi.fn(async (message: ValorantNightMarketAnnouncementMessage) => {
+      postedMessage = message;
+      return '999888777666555444';
+    });
+    const summary = await runValorantAnnouncementCycle({
+      config,
+      identity,
+      poster: { postAnnouncement },
+      fetcher,
+    });
+    expect(summary).toEqual({ claimed: 1, posted: 1, failed: 0, deferred: 0 });
+    expect(postAnnouncement).toHaveBeenCalledOnce();
+    expect(postedMessage?.content).toContain('ナイトマーケットが開始されました');
+    expect(calls).toEqual([VALORANT_ANNOUNCEMENTS_CLAIM_PATH, VALORANT_ANNOUNCEMENTS_ACK_PATH]);
+  });
+
+  it('does nothing when there is no announcement to claim', async () => {
+    const { fetcher, calls } = apiFetcher({});
+    const postAnnouncement = vi.fn(async () => '999888777666555444');
+    const summary = await runValorantAnnouncementCycle({
+      config,
+      identity,
+      poster: { postAnnouncement },
+      fetcher,
+    });
+    expect(summary).toEqual({ claimed: 0, posted: 0, failed: 0, deferred: 0 });
+    expect(postAnnouncement).not.toHaveBeenCalled();
+    expect(calls).toEqual([VALORANT_ANNOUNCEMENTS_CLAIM_PATH]);
+  });
+
+  it('reports a permanent post error through fail', async () => {
+    const { fetcher, calls } = apiFetcher({
+      claim: () => jsonResponse({ status: 'ok', announcement: announcementBody }),
+    });
+    const postAnnouncement = vi.fn(async () => {
+      throw new ValorantNotificationPermanentPostError('thread gone');
+    });
+    const summary = await runValorantAnnouncementCycle({
+      config,
+      identity,
+      poster: { postAnnouncement },
+      fetcher,
+    });
+    expect(summary.failed).toBe(1);
+    expect(summary.posted).toBe(0);
+    expect(calls).toEqual([VALORANT_ANNOUNCEMENTS_CLAIM_PATH, VALORANT_ANNOUNCEMENTS_FAIL_PATH]);
+  });
+
+  it('leaves a transient post error to the lease without ack or fail', async () => {
+    const { fetcher, calls } = apiFetcher({
+      claim: () => jsonResponse({ status: 'ok', announcement: announcementBody }),
+    });
+    const postAnnouncement = vi.fn(async () => {
+      throw new Error('socket reset');
+    });
+    const summary = await runValorantAnnouncementCycle({
+      config,
+      identity,
+      poster: { postAnnouncement },
+      fetcher,
+    });
+    expect(summary.deferred).toBe(1);
+    expect(calls).toEqual([VALORANT_ANNOUNCEMENTS_CLAIM_PATH]);
+  });
+
+  it('does nothing while the store flag is off', async () => {
+    const { fetcher } = apiFetcher({
+      claim: () => jsonResponse({ status: 'error', code: 'valorant_store_disabled' }, 404),
+    });
+    const postAnnouncement = vi.fn(async () => '999888777666555444');
+    const summary = await runValorantAnnouncementCycle({
+      config,
+      identity,
+      poster: { postAnnouncement },
+      fetcher,
+    });
+    expect(summary).toEqual({ claimed: 0, posted: 0, failed: 0, deferred: 0 });
+    expect(postAnnouncement).not.toHaveBeenCalled();
   });
 });
 
