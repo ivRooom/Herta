@@ -1,6 +1,6 @@
 # AI Foundation v1
 
-> **2026-10-29 current-code note:** The original v1 text below was written for OpenAI. The current main branch has six provider identifiers in `packages/plugin-catalog/src/ai-service.ts`: `openai`, `anthropic`, `google`, `moonshot`, `xai`, and `deepseek`. The actual production provider availability still depends on runtime gates, credentials, and deployment evidence. The OpenAI-only pricing table below is a dated 2026-08-28 baseline, not a complete current provider/model catalogue. Human-readable product decisions: [Herta Notion service docs](https://app.notion.com/p/4087322f39fa81659838db12884251a8).
+> **2026-10-29 current-code note:** The original v1 text below was written for OpenAI. The current main branch has six provider identifiers in `packages/plugin-catalog/src/ai-service.ts`: `openai`, `anthropic`, `google`, `moonshot`, `xai`, and `deepseek`. The actual production provider availability still depends on runtime gates, credentials, and deployment evidence. The OpenAI-only pricing table below is a dated 2026-12-29 baseline, not a complete current provider/model catalogue. Human-readable product decisions: [Herta Notion service docs](https://app.notion.com/p/4087322f39fa81659838db12884251a8).
 
 Hertaの生成AI機能をDiscord/RAG機能から分離し、provider呼び出し前に共通の安全境界を提供するserver-side foundationです。
 
@@ -21,13 +21,13 @@ Hertaの生成AI機能をDiscord/RAG機能から分離し、provider呼び出し
 
 | Profile  | Model           | Standard input / 1M | Standard output / 1M |
 | -------- | --------------- | ------------------: | -------------------: |
-| quality  | `gpt-5.6-sol`   |               $4.00 |               $20.00 |
-| balanced | `gpt-5.6-terra` |               $2.00 |               $12.00 |
-| economy  | `gpt-5.6-luna`  |               $0.20 |                $1.20 |
+| quality  | `gpt-6.2-sol`   |               $2.00 |               $10.00 |
+| balanced | `gpt-6.1-terra` |               $1.00 |                $5.00 |
+| economy  | `gpt-6-luna`    |               $0.10 |                $0.50 |
 
-2026-08-28時点のOpenAI standard short-context text token価格をcode-reviewed cost guardとして保持します。Studioへ返すpricing metadataも同じdeterministic cost計算から導出し、UI表示とpreflight/settlementで価格がdriftしないようにします。Herta v1の入力上限は24,000 bytesのため、272K tokens超リクエスト向けの高倍率価格帯には到達しません。cost guardはcached-input割引を前提にせず標準価格で保守的に見積もります。
+2026-12-29時点のOpenAI standard short-context text token価格をcode-reviewed cost guardとして保持します。Studioへ返すpricing metadataも同じdeterministic cost計算から導出し、UI表示とpreflight/settlementで価格がdriftしないようにします。Herta v1の入力上限は24,000 bytesのため、272K tokens超リクエスト向けの高倍率価格帯には到達しません。cost guardはcached-input割引を前提にせず標準価格で保守的に見積もります。
 
-`gpt-5.6-sol` の $4 / $20 はOpenAIが **2026-11-21まで少なくとも利用可能** と案内しているpromotional pricingです。価格変更後も古い安価な定数で課金を過小評価しないため、Hertaは2026-11-22 UTC以降、pricing constantがcode reviewで更新されるまでSol/quality provider callをfail closedします。期限延長だけでこのguardを無効化しません。
+`gpt-6.2-sol` の $2 / $10 は標準価格のため、旧 Sol モデルの promotional pricing に紐づいていた期限付き fail-closed ガード（2026-11-22 以降）は本切替で撤去しました。
 
 ## Runtime model / reasoning settings
 
@@ -135,7 +135,7 @@ Issue #350ではretrievalを実行しないため、Discord surfaceが`grounded`
 
 preflightの入力token予約はtokenizerの平均圧縮率を仮定せず、UTF-8 byte長を保守的なproxyとして使用します。provider完了後はResponseのauthoritative usageで実コストへsettleします。
 
-現在の価格で24,000-byte input + 800-token outputを最大予約した場合、qualityは $0.112、balancedは $0.0576、economyは $0.00576 です。conversation policy導入後はserver instructions分も追加予約します。既定 $0.12 cap は公開済みuser input/output boundと現在のbounded policy envelopeを収めるよう継続検証します。管理者がenvで既定より低いcapを明示した場合は、そのcost policyが優先されます。
+現在の価格で24,000-byte input + 800-token outputを最大予約した場合、qualityは $0.056、balancedは $0.028、economyは $0.0028 です。conversation policy導入後はserver instructions分も追加予約します。既定 $0.12 cap は公開済みuser input/output boundと現在のbounded policy envelopeを収めるよう継続検証します。管理者がenvで既定より低いcapを明示した場合は、そのcost policyが優先されます。
 
 Guild quotaはwindow開始時にだけTTLを設定します。2回目以降のaccepted reservationで期限を延長せず、reservation hashもquota total keyの残TTLへ合わせます。settle後にtotalが0になっても既存TTLを維持し、quota超過時の`retryAfterMs`は現在のfixed window残時間を返します。
 

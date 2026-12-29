@@ -128,12 +128,12 @@ async function expectCategory(promise: Promise<unknown>, category: AiFoundationE
 }
 
 describe('resolveAiFoundationConfig', () => {
-  it('AIは既定OFFでbalanced profileをgpt-5.6-terraへ解決する', () => {
+  it('AIは既定OFFでbalanced profileをgpt-6.1-terraへ解決する', () => {
     const config = resolveAiFoundationConfig({});
     expect(config.enabled).toBe(false);
     expect(config.provider).toBe('openai');
     expect(config.modelProfile).toBe('balanced');
-    expect(config.model).toBe('gpt-5.6-terra');
+    expect(config.model).toBe('gpt-6.1-terra');
   });
 
   it('unsupported providerを拒否する', () => {
@@ -162,7 +162,7 @@ describe('resolveAiFoundationConfig', () => {
 
   it('anthropic providerでOpenAI model IDを指定すると拒否する', () => {
     expect(() =>
-      resolveAiFoundationConfig({ HERTA_AI_PROVIDER: 'anthropic', HERTA_AI_MODEL: 'gpt-5.6-sol' }),
+      resolveAiFoundationConfig({ HERTA_AI_PROVIDER: 'anthropic', HERTA_AI_MODEL: 'gpt-6.2-sol' }),
     ).toThrowError(
       expect.objectContaining<Partial<AiConfigurationError>>({ code: 'invalid_model' }),
     );
@@ -176,6 +176,14 @@ describe('resolveAiFoundationConfig', () => {
     );
   });
 
+  it('openai providerはallowlist内の明示モデル指定を受け付ける(GPT-6 3モデル)', () => {
+    for (const model of ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna'] as const) {
+      expect(
+        resolveAiFoundationConfig({ HERTA_AI_PROVIDER: 'openai', HERTA_AI_MODEL: model }).model,
+      ).toBe(model);
+    }
+  });
+
   it('google providerはbalanced profileをgemini-3.6-flashへ解決する', () => {
     const config = resolveAiFoundationConfig({ HERTA_AI_PROVIDER: 'google' });
     expect(config.provider).toBe('google');
@@ -185,7 +193,7 @@ describe('resolveAiFoundationConfig', () => {
 
   it('google providerで未知/他providerのmodel IDを指定すると拒否する', () => {
     expect(() =>
-      resolveAiFoundationConfig({ HERTA_AI_PROVIDER: 'google', HERTA_AI_MODEL: 'gpt-5.6-sol' }),
+      resolveAiFoundationConfig({ HERTA_AI_PROVIDER: 'google', HERTA_AI_MODEL: 'gpt-6.2-sol' }),
     ).toThrowError(
       expect.objectContaining<Partial<AiConfigurationError>>({ code: 'invalid_model' }),
     );
@@ -335,13 +343,13 @@ describe('AiFoundationService', () => {
     expect(result).toMatchObject({
       requestId: 'request-1',
       provider: 'openai',
-      model: 'gpt-5.6-terra',
+      model: 'gpt-6.1-terra',
       text: '回答です',
       usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
     });
-    expect(result.estimatedCost).toBe(0.00016);
+    expect(result.estimatedCost).toBe(0.00007);
     expect(provider.generate).toHaveBeenCalledWith(
-      expect.objectContaining({ maxOutputTokens: 800, model: 'gpt-5.6-terra' }),
+      expect.objectContaining({ maxOutputTokens: 800, model: 'gpt-6.1-terra' }),
     );
     await vi.waitFor(() => expect(events).toHaveLength(1));
     expect(events[0]).toMatchObject({
@@ -534,7 +542,9 @@ describe('AiFoundationService', () => {
     const provider = staticProvider();
     const service = new AiFoundationService({
       config: makeConfig({
-        guildQuotaMicroUsd: 8,
+        // preflight予約は terra 料金で input 'a'(1 token) + maxOutputTokens 1 = 6 micro USD。
+        // 予約額を上回らず per-request cap (100) を下回るよう guild quota は 5 にする。
+        guildQuotaMicroUsd: 5,
         maxOutputTokens: 1,
         perRequestCostLimitMicroUsd: 100,
       }),
@@ -595,7 +605,9 @@ describe('AiFoundationService', () => {
     const provider = staticProvider();
     const store = new MemoryGuardStore();
     const service = new AiFoundationService({
-      config: makeConfig({ maxOutputTokens: 1, perRequestCostLimitMicroUsd: 31 }),
+      // preflight予約は terra 料金で input 10 bytes + maxOutputTokens 1 = 15 micro USD。
+      // cap は予約額を下回る 14 にし、10 byte入力が cap 超過で弾かれることを確認する。
+      config: makeConfig({ maxOutputTokens: 1, perRequestCostLimitMicroUsd: 14 }),
       provider,
       guardStore: store,
     });
@@ -663,7 +675,7 @@ describe('AiFoundationService', () => {
 describe('OpenAiResponsesProvider', () => {
   const request: AiProviderRequest = {
     requestId: 'req-1',
-    model: 'gpt-5.6-terra',
+    model: 'gpt-6.1-terra',
     input: 'hello',
     maxOutputTokens: 100,
     timeoutMs: 100,
@@ -674,7 +686,7 @@ describe('OpenAiResponsesProvider', () => {
     const fetchImpl = vi.fn(async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       expect(body).toMatchObject({
-        model: 'gpt-5.6-terra',
+        model: 'gpt-6.1-terra',
         input: 'hello',
         max_output_tokens: 100,
         store: false,
@@ -1668,8 +1680,8 @@ describe('DeepseekChatCompletionsProvider', () => {
 });
 
 describe('cost estimation', () => {
-  it('gpt-5.6-terra standard pricingからmicro USDを算出する', () => {
-    expect(estimateOpenAiCostMicroUsd('gpt-5.6-terra', 20, 10)).toBe(160);
+  it('gpt-6.1-terra standard pricingからmicro USDを算出する', () => {
+    expect(estimateOpenAiCostMicroUsd('gpt-6.1-terra', 20, 10)).toBe(70);
   });
 
   it('preflight input token estimateはUTF-8 byte長を保守的上限として使う', () => {

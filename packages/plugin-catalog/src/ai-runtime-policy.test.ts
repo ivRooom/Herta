@@ -22,7 +22,7 @@ describe('AI runtime policy', () => {
     expect(resolveAiRuntimeSelection(AI_RUNTIME_SAFE_DEFAULT)).toMatchObject({
       provider: 'openai',
       modelProfile: 'balanced',
-      model: 'gpt-5.6-terra',
+      model: 'gpt-6.1-terra',
       reasoningEffort: 'low',
       timezone: 'Asia/Tokyo',
     });
@@ -136,11 +136,11 @@ describe('AI runtime policy', () => {
         profiles: [
           expect.objectContaining({
             modelProfile: 'quality',
-            model: 'gpt-5.6-sol',
+            model: 'gpt-6.2-sol',
             supportedReasoningEfforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
           }),
-          expect.objectContaining({ modelProfile: 'balanced', model: 'gpt-5.6-terra' }),
-          expect.objectContaining({ modelProfile: 'economy', model: 'gpt-5.6-luna' }),
+          expect.objectContaining({ modelProfile: 'balanced', model: 'gpt-6.1-terra' }),
+          expect.objectContaining({ modelProfile: 'economy', model: 'gpt-6-luna' }),
         ],
       },
       {

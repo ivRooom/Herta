@@ -99,7 +99,7 @@ describe('AI conversation policy', () => {
         const policy = resolveAiConversationPolicy({ responseMode, groundingState });
         const guardedInput = `Server instructions:\n${policy.instructions}\n\nUser input:\n${maxUserInput}`;
         const reservationMicroUsd = estimateOpenAiCostMicroUsd(
-          'gpt-5.6-sol',
+          'gpt-6.2-sol',
           estimateInputTokens(guardedInput),
           AI_DEFAULTS.maxOutputTokens,
         );

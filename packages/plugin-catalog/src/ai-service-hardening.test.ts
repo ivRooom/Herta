@@ -45,7 +45,7 @@ function staticProvider(): AiGenerationProvider {
 function providerRequest(overrides: Partial<AiProviderRequest> = {}): AiProviderRequest {
   return {
     requestId: 'req-1',
-    model: 'gpt-5.6-terra',
+    model: 'gpt-6.1-terra',
     input: 'hello',
     maxOutputTokens: 100,
     timeoutMs: 100,
@@ -61,15 +61,15 @@ describe('AI Foundation post-merge hardening', () => {
 
     expect(inputTokens).toBe(AI_DEFAULTS.maxInputBytes);
     expect(
-      estimateOpenAiCostMicroUsd('gpt-5.6-sol', inputTokens, AI_DEFAULTS.maxOutputTokens),
-    ).toBe(112_000);
+      estimateOpenAiCostMicroUsd('gpt-6.2-sol', inputTokens, AI_DEFAULTS.maxOutputTokens),
+    ).toBe(56_000);
     expect(
-      estimateOpenAiCostMicroUsd('gpt-5.6-terra', inputTokens, AI_DEFAULTS.maxOutputTokens),
-    ).toBe(57_600);
-    expect(
-      estimateOpenAiCostMicroUsd('gpt-5.6-luna', inputTokens, AI_DEFAULTS.maxOutputTokens),
-    ).toBe(5_760);
-    expect(AI_DEFAULTS.perRequestCostLimitMicroUsd).toBeGreaterThanOrEqual(112_000);
+      estimateOpenAiCostMicroUsd('gpt-6.1-terra', inputTokens, AI_DEFAULTS.maxOutputTokens),
+    ).toBe(28_000);
+    expect(estimateOpenAiCostMicroUsd('gpt-6-luna', inputTokens, AI_DEFAULTS.maxOutputTokens)).toBe(
+      2_800,
+    );
+    expect(AI_DEFAULTS.perRequestCostLimitMicroUsd).toBeGreaterThanOrEqual(56_000);
   });
 
   it('telemetry sinkはgeneration settlement pathの外で実行する', async () => {
@@ -105,31 +105,6 @@ describe('AI Foundation post-merge hardening', () => {
     expect(result.text).toBe('ok');
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(telemetryObservedReturnedGeneration).toBe(true);
-  });
-
-  it('Sol promotional pricing review deadline後はprice refreshなしでprovider callしない', async () => {
-    const provider = staticProvider();
-    const generateSpy = vi.spyOn(provider, 'generate');
-    const service = new AiFoundationService({
-      config: makeConfig({ modelProfile: 'quality', model: 'gpt-5.6-sol' }),
-      provider,
-      guardStore: allowAllGuardStore(),
-      now: () => Date.parse('2026-11-22T00:00:00.000Z'),
-    });
-
-    await expect(
-      service.generate({
-        feature: 'hardening.test',
-        input: 'hello',
-        guildId: 'guild-1',
-        scopeGuildId: 'guild-1',
-        userId: 'user-1',
-        authorized: true,
-        pluginEnabled: true,
-        guildOptIn: true,
-      }),
-    ).rejects.toMatchObject({ category: 'disabled' });
-    expect(generateSpy).not.toHaveBeenCalled();
   });
 
   it.each(['max_output_tokens', 'max_tokens'])(

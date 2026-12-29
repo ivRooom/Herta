@@ -26,7 +26,7 @@ describe('Discord conversation delivery bounds', () => {
       generate: vi.fn(async (): Promise<AiGenerationResponse> => ({
         requestId: 'request-1',
         provider: 'openai',
-        model: 'gpt-5.6-terra',
+        model: 'gpt-6.1-terra',
         text: `${'a'.repeat(1_899)}😀tail`,
         usage: { inputTokens: 10, outputTokens: 10, totalTokens: 20 },
         estimatedCost: 0.0001,
@@ -64,7 +64,7 @@ describe('Discord conversation delivery bounds', () => {
       generate: vi.fn(async (): Promise<AiGenerationResponse> => ({
         requestId: 'request-1',
         provider: 'openai',
-        model: 'gpt-5.6-terra',
+        model: 'gpt-6.1-terra',
         text: '😀'.repeat(1_000),
         usage: { inputTokens: 10, outputTokens: 10, totalTokens: 20 },
         estimatedCost: 0.0001,
@@ -313,7 +313,7 @@ describe('Discord grounding fail-safe boundary', () => {
       generate: vi.fn(async (): Promise<AiGenerationResponse> => ({
         requestId: 'request-1',
         provider: 'openai',
-        model: 'gpt-5.6-terra',
+        model: 'gpt-6.1-terra',
         text: 'unused',
         usage: { inputTokens: 10, outputTokens: 10, totalTokens: 20 },
         estimatedCost: 0.0001,
@@ -357,7 +357,7 @@ describe('Discord grounding fail-safe boundary', () => {
       generate: vi.fn(async (): Promise<AiGenerationResponse> => ({
         requestId: 'request-1',
         provider: 'openai',
-        model: 'gpt-5.6-terra',
+        model: 'gpt-6.1-terra',
         text: 'unused',
         usage: { inputTokens: 10, outputTokens: 10, totalTokens: 20 },
         estimatedCost: 0.0001,

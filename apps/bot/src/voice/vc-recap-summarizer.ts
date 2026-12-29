@@ -18,7 +18,7 @@ import { resolveAiOpenAiCredential } from '../ai/factory.js';
  * レート制限・テレメトリと密結合)には相乗りせず、credential解決だけを再利用した
  * 軽量な直接OpenAI呼び出しで行う(docs/RAG_ROADMAP.md Phase 2参照)。
  */
-const SUMMARY_MODEL: AiOpenAiModel = 'gpt-5.6-luna';
+const SUMMARY_MODEL: AiOpenAiModel = 'gpt-6-luna';
 const SUMMARY_TIMEOUT_MS = 30_000;
 const MAX_OUTPUT_TOKENS = 600;
 const MAX_TRANSCRIPT_CHARS = 12_000;

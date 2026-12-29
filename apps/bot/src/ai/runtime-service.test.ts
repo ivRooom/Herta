@@ -117,7 +117,7 @@ describe('OpenAiRuntimeGenerationService', () => {
     const economy = await service.generate({ ...request, userId: 'user-2' });
 
     expect(bodies[0]).toMatchObject({
-      model: 'gpt-5.6-terra',
+      model: 'gpt-6.1-terra',
       input: 'hello',
       reasoning: { effort: 'high' },
       text: { verbosity: 'low' },
@@ -127,17 +127,17 @@ describe('OpenAiRuntimeGenerationService', () => {
     expect(String(bodies[0]?.['instructions'])).toContain(
       'Never present a guess as a confirmed fact',
     );
-    expect(balanced.model).toBe('gpt-5.6-terra');
-    expect(balanced.estimatedCost).toBe(0.00008);
+    expect(balanced.model).toBe('gpt-6.1-terra');
+    expect(balanced.estimatedCost).toBe(0.000035);
 
     expect(bodies[1]).toMatchObject({
-      model: 'gpt-5.6-luna',
+      model: 'gpt-6-luna',
       input: 'hello',
       reasoning: { effort: 'none' },
       text: { verbosity: 'low' },
     });
-    expect(economy.model).toBe('gpt-5.6-luna');
-    expect(economy.estimatedCost).toBe(0.000008);
+    expect(economy.model).toBe('gpt-6-luna');
+    expect(economy.estimatedCost).toBe(0.000004);
   });
 
   it('詳細回答とinsufficient groundingをprovider instructionsへ安全に反映する', async () => {
@@ -274,7 +274,7 @@ describe('OpenAiRuntimeGenerationService', () => {
 
     await service.generate(request);
 
-    const userOnlyReservation = estimateOpenAiCostMicroUsd('gpt-5.6-terra', 5, 1);
+    const userOnlyReservation = estimateOpenAiCostMicroUsd('gpt-6.1-terra', 5, 1);
     expect(reservations).toHaveLength(1);
     expect(reservations[0]).toBeGreaterThan(userOnlyReservation);
   });
