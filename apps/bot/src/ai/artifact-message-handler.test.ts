@@ -4,9 +4,11 @@ import { AiArtifactRuntime } from './artifact-runtime.js';
 import {
   handleAiArtifactMessage,
   isAiArtifactMessageCandidate,
+  resolveDiscordMentions,
   stripBotMention,
   verifyAiReplyToBot,
   type AiArtifactDiscordMessage,
+  type AiMentionDisplayNameResolver,
   type DiscordSafeTextReplyOptions,
 } from './artifact-message-handler.js';
 import type { DiscordArtifactReplyOptions } from './discord-artifact-delivery.js';
@@ -262,5 +264,79 @@ describe('stripBotMention', () => {
   it('内部の改行とindentationを壊さない', () => {
     const input = '<@123456789> 変換して\nif ok:\n    print("yes")\n';
     expect(stripBotMention(input, '123456789')).toBe('変換して\nif ok:\n    print("yes")');
+  });
+});
+
+describe('resolveDiscordMentions', () => {
+  const resolver: AiMentionDisplayNameResolver = {
+    resolveMentionDisplayName: vi.fn(async (kind, id) => {
+      if (kind === 'user' && id === '222222222') return 'いゔる。';
+      if (kind === 'role' && id === '333333333') return '運営';
+      if (kind === 'channel' && id === '444444444') return '雑談';
+      return null;
+    }),
+  };
+
+  it('他ユーザーのmentionを表示名へ解決する（<@id> / <@!id>）', async () => {
+    await expect(resolveDiscordMentions('<@222222222> について教えて', resolver)).resolves.toBe(
+      '@いゔる。 について教えて',
+    );
+    await expect(resolveDiscordMentions('<@!222222222> について教えて', resolver)).resolves.toBe(
+      '@いゔる。 について教えて',
+    );
+  });
+
+  it('同一IDは1回だけ解決する', async () => {
+    const counting = {
+      resolveMentionDisplayName: vi.fn(async () => 'いゔる。'),
+    };
+    await expect(resolveDiscordMentions('<@222222222> と <@222222222>', counting)).resolves.toBe(
+      '@いゔる。 と @いゔる。',
+    );
+    expect(counting.resolveMentionDisplayName).toHaveBeenCalledTimes(1);
+  });
+
+  it('解決できないIDはフォールバック表示へ倒し生IDを残さない', async () => {
+    await expect(resolveDiscordMentions('<@999999999> について教えて', resolver)).resolves.toBe(
+      '@不明なユーザー について教えて',
+    );
+    await expect(resolveDiscordMentions('<@&999999999> の人へ聞いて', resolver)).resolves.toBe(
+      '@不明なロール の人へ聞いて',
+    );
+    await expect(resolveDiscordMentions('<#999999999> を見て', resolver)).resolves.toBe(
+      '#不明なチャンネル を見て',
+    );
+  });
+
+  it('resolverが無い場合も全mentionをフォールバック表示へ倒す', async () => {
+    await expect(resolveDiscordMentions('<@222222222> と <#444444444>', null)).resolves.toBe(
+      '@不明なユーザー と #不明なチャンネル',
+    );
+    await expect(resolveDiscordMentions('<@222222222> について教えて')).resolves.toBe(
+      '@不明なユーザー について教えて',
+    );
+  });
+
+  it('ロール・チャンネルmentionも表示名へ解決する', async () => {
+    await expect(
+      resolveDiscordMentions('<@&333333333> の <@222222222> が <#444444444> で話してた', resolver),
+    ).resolves.toBe('@運営 の @いゔる。 が #雑談 で話してた');
+  });
+
+  it('表示名の改行は潰して1トークンに保つ', async () => {
+    const hostile = {
+      resolveMentionDisplayName: vi.fn(async () => '悪意\nのある\n名前'),
+    };
+    await expect(resolveDiscordMentions('<@222222222> について教えて', hostile)).resolves.toBe(
+      '@悪意 のある 名前 について教えて',
+    );
+  });
+
+  it('mentionが無ければ本文を変えず、数値でないトークンは触らない', async () => {
+    await expect(resolveDiscordMentions('遊びたい', resolver)).resolves.toBe('遊びたい');
+    await expect(resolveDiscordMentions('<@abc> について教えて', resolver)).resolves.toBe(
+      '<@abc> について教えて',
+    );
+    await expect(resolveDiscordMentions('', resolver)).resolves.toBe('');
   });
 });

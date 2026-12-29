@@ -80,6 +80,36 @@ describe('Discord conversation routing', () => {
     });
   });
 
+  it('他ユーザーへのmentionを表示名へ解決してモデルへ渡す（#1318）', async () => {
+    const service = createService();
+    const { message } = createMessage('<@123456789> <@222222222> について教えて');
+    message.resolveMentionDisplayName = vi.fn(async (kind, id) =>
+      kind === 'user' && id === '222222222' ? 'いゔる。' : null,
+    );
+
+    const result = await handleAiConversationMessage(message, createOptions(service));
+
+    expect(result).toMatchObject({ status: 'handled', intent: 'chat' });
+    expect(service.generate).toHaveBeenCalledWith(
+      expect.objectContaining({ input: '@いゔる。 について教えて' }),
+    );
+    expect(service.generate.mock.calls[0]?.[0]?.input).not.toContain('222222222');
+  });
+
+  it('解決できないmentionはフォールバック表示でモデルへ渡し生IDを見せない（#1318）', async () => {
+    const service = createService();
+    const { message } = createMessage('<@123456789> <@999999999> について教えて');
+    message.resolveMentionDisplayName = vi.fn(async () => null);
+
+    const result = await handleAiConversationMessage(message, createOptions(service));
+
+    expect(result).toMatchObject({ status: 'handled', intent: 'chat' });
+    expect(service.generate).toHaveBeenCalledWith(
+      expect.objectContaining({ input: '@不明なユーザー について教えて' }),
+    );
+    expect(service.generate.mock.calls[0]?.[0]?.input).not.toContain('999999999');
+  });
+
   it('明示的な比較要求をdetailedへrouteする', async () => {
     const service = createService();
     const { message } = createMessage('<@123456789> ReactとVueを詳しく比較して');
