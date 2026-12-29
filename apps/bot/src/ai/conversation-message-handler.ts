@@ -7,6 +7,7 @@ import { AiFoundationError } from '@herta/plugin-catalog/ai-service';
 import {
   handleAiArtifactMessage,
   isAiArtifactMessageCandidate,
+  resolveDiscordMentions,
   stripBotMention,
   type AiArtifactDiscordMessage,
   type AiArtifactMessageHandlerOptions,
@@ -109,7 +110,7 @@ export async function handleAiConversationMessage(
     return { status: 'ignored' };
   }
 
-  const input = stripBotMention(message.content, botUserId);
+  const input = await resolveDiscordMentions(stripBotMention(message.content, botUserId), message);
   const pluginConfig = await options.getAiPluginConfig(message.guildId);
   if (!pluginConfig || pluginConfig['enabled'] !== true) return { status: 'ignored' };
 

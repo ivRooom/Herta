@@ -34,6 +34,8 @@ import {
   PermissionFlagsBits,
   type ChatInputCommandInteraction,
   type Client,
+  type Guild,
+  type Message,
 } from 'discord.js';
 import { Redis } from 'ioredis';
 import { clearAkinatorGuildSessions, createAkinatorCommandHandler } from '../ai/akinator-game.js';
@@ -42,9 +44,11 @@ import {
   getVerifiedAiReplyContext,
   isAiArtifactMessageCandidate,
   normalizeAiTriggerRoleId,
+  resolveDiscordMentions,
   stripBotMention,
   verifyAiReplyToBot,
   type AiArtifactDiscordMessage,
+  type AiMentionDisplayNameKind,
 } from '../ai/artifact-message-handler.js';
 import {
   EXPLICIT_SOURCE_REQUEST_PATTERN,
@@ -248,7 +252,10 @@ async function handleAiMessage(
   }
 
   const typingIndicator = startAiTypingIndicator(message, botUserId, context.logger, triggerRoleId);
-  const handlerMessage = normalizeConfiguredRoleTriggerMessage(message, botUserId, triggerRoleId);
+  const handlerMessage = withDiscordMentionResolver(
+    normalizeConfiguredRoleTriggerMessage(message, botUserId, triggerRoleId),
+    (message as unknown as Message).guild ?? null,
+  );
   try {
     // Knowledge gateway pre-route (#321 / #1298 S1): only runs when the Guild
     // explicitly opted in AND the gateway is configured in the environment.
@@ -373,7 +380,9 @@ async function tryKnowledgeGatewayRoute(
     const client = getKnowledgeGatewayClient();
     if (!client) return 'continue';
 
-    const text = stripBotMention(message.content, botUserId).trim();
+    const text = (
+      await resolveDiscordMentions(stripBotMention(message.content, botUserId), message)
+    ).trim();
     if (!text) return 'continue';
 
     // Source-request turn: present the stored sources for the referenced
@@ -815,6 +824,7 @@ async function executeAiAskCommand(
       roles: { has: () => false },
     },
     reference: null,
+    resolveMentionDisplayName: createDiscordMentionResolver(interaction.guild),
     async reply(options) {
       return interaction.editReply(options as Parameters<typeof interaction.editReply>[0]);
     },
@@ -879,6 +889,59 @@ async function executeAiAskCommand(
     await interaction
       .editReply({ content: 'AIの応答中にエラーが発生しました。' })
       .catch(() => undefined);
+  }
+}
+
+/**
+ * #1318: メッセージの Guild から mention の表示名を解決する resolver を付与する。
+ * `AiArtifactDiscordMessage` は Discord 本体から切り離された抽象化のため、表示名の
+ * 解決経路はこのアダプタ層でだけ持つ。同一メッセージ内の同一 ID は1回だけ解決する。
+ */
+function withDiscordMentionResolver(
+  message: AiArtifactDiscordMessage,
+  guild: Guild | null | undefined,
+): AiArtifactDiscordMessage {
+  return {
+    ...message,
+    resolveMentionDisplayName: createDiscordMentionResolver(guild),
+  };
+}
+
+function createDiscordMentionResolver(
+  guild: Guild | null | undefined,
+): (kind: AiMentionDisplayNameKind, id: string) => Promise<string | null> {
+  const pendingByKey = new Map<string, Promise<string | null>>();
+  return (kind, id) => {
+    const key = `${kind}:${id}`;
+    const pending = pendingByKey.get(key);
+    if (pending) return pending;
+    const next = resolveDiscordMentionDisplayName(guild, kind, id);
+    pendingByKey.set(key, next);
+    return next;
+  };
+}
+
+async function resolveDiscordMentionDisplayName(
+  guild: Guild | null | undefined,
+  kind: AiMentionDisplayNameKind,
+  id: string,
+): Promise<string | null> {
+  if (!guild) return null;
+  try {
+    if (kind === 'user') {
+      const member =
+        guild.members.cache.get(id) ?? (await guild.members.fetch(id).catch(() => null));
+      return member?.displayName ?? null;
+    }
+    if (kind === 'role') {
+      const role = guild.roles.cache.get(id) ?? (await guild.roles.fetch(id).catch(() => null));
+      return role?.name ?? null;
+    }
+    const channel =
+      guild.channels.cache.get(id) ?? (await guild.channels.fetch(id).catch(() => null));
+    return channel && 'name' in channel && typeof channel.name === 'string' ? channel.name : null;
+  } catch {
+    return null;
   }
 }
 

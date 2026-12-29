@@ -20,6 +20,17 @@ export interface AiReferencedDiscordMessage {
   content?: string | null;
 }
 
+export type AiMentionDisplayNameKind = 'user' | 'role' | 'channel';
+
+/**
+ * Discord mention (`<@id>` / `<@&id>` / `<#id>`) を Guild 内の表示名へ解決する口。
+ * 実装は Discord 側のキャッシュ優先 + REST fetch。解決できない ID は null を返し、
+ * 呼び出し側はフォールバック表示へ倒して生 ID をモデルに見せない。
+ */
+export interface AiMentionDisplayNameResolver {
+  resolveMentionDisplayName(kind: AiMentionDisplayNameKind, id: string): Promise<string | null>;
+}
+
 export interface AiArtifactDiscordMessage {
   guildId: string | null;
   channelId?: string | null;
@@ -31,6 +42,7 @@ export interface AiArtifactDiscordMessage {
   reference?: { messageId?: string | null } | null;
   fetchReference?(): Promise<AiReferencedDiscordMessage>;
   reply(options: DiscordArtifactReplyOptions | DiscordSafeTextReplyOptions): Promise<unknown>;
+  resolveMentionDisplayName?(kind: AiMentionDisplayNameKind, id: string): Promise<string | null>;
 }
 
 export interface DiscordSafeTextReplyOptions {
@@ -69,7 +81,10 @@ export async function handleAiArtifactMessage(
     return { status: 'ignored' };
   }
 
-  const input = stripBotMention(message.content, botUserId, triggerRoleId);
+  const input = await resolveDiscordMentions(
+    stripBotMention(message.content, botUserId, triggerRoleId),
+    message,
+  );
 
   const pluginConfig = await options.getAiPluginConfig(message.guildId);
   if (!pluginConfig || pluginConfig['enabled'] !== true) return { status: 'ignored' };
@@ -209,6 +224,77 @@ export function stripBotMention(
     normalized = normalized.replace(new RegExp(`<@&${normalizedTriggerRoleId}>`, 'g'), ' ');
   }
   return normalized.trim();
+}
+
+const DISCORD_MENTION_PATTERN = /<@!?(\d+)>|<@&(\d+)>|<#(\d+)>/g;
+const UNKNOWN_MENTION_DISPLAY_NAMES: Record<AiMentionDisplayNameKind, string> = {
+  user: '不明なユーザー',
+  role: '不明なロール',
+  channel: '不明なチャンネル',
+};
+
+/**
+ * モデルへ渡す直前の本文に残る Discord mention (`<@id>` / `<@!id>` / `<@&id>` / `<#id>`)
+ * を Guild 内の表示名へ解決する。Bot 自身と trigger Role のトークンは
+ * `stripBotMention` が先に除去しているので、ここに残るのは他ユーザー・他ロール・
+ * チャンネルの言及だけ。
+ *
+ * - 同一 ID は1回だけ解決する（resolver 側のキャッシュ優先と合わせて REST 呼び出しを抑える）。
+ * - 解決できない ID は「不明なユーザー」等のフォールバック表示へ倒し、生 ID を
+ *   モデルに見せない。resolver が無い場合も同じフォールバックになる。
+ * - 表示名は改行を潰して1トークンに保つ（表示名由来の構造注入を防ぐ）。
+ */
+export async function resolveDiscordMentions(
+  content: string,
+  resolver:
+    | {
+        resolveMentionDisplayName?(
+          kind: AiMentionDisplayNameKind,
+          id: string,
+        ): Promise<string | null>;
+      }
+    | null
+    | undefined = null,
+): Promise<string> {
+  if (typeof content !== 'string' || !content) return content;
+
+  const tokens: { kind: AiMentionDisplayNameKind; id: string }[] = [];
+  const seen = new Set<string>();
+  for (const match of content.matchAll(DISCORD_MENTION_PATTERN)) {
+    const kind: AiMentionDisplayNameKind = match[1] ? 'user' : match[2] ? 'role' : 'channel';
+    const id = match[1] ?? match[2] ?? match[3] ?? '';
+    const key = `${kind}:${id}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      tokens.push({ kind, id });
+    }
+  }
+  if (tokens.length === 0) return content;
+
+  const resolved = new Map<string, string>();
+  await Promise.all(
+    tokens.map(async ({ kind, id }) => {
+      const displayName = resolver?.resolveMentionDisplayName
+        ? await resolver.resolveMentionDisplayName(kind, id).catch(() => null)
+        : null;
+      resolved.set(`${kind}:${id}`, formatResolvedMention(kind, displayName));
+    }),
+  );
+
+  return content.replace(DISCORD_MENTION_PATTERN, (match, userId, roleId, channelId) => {
+    if (userId) return resolved.get(`user:${userId}`) ?? match;
+    if (roleId) return resolved.get(`role:${roleId}`) ?? match;
+    if (channelId) return resolved.get(`channel:${channelId}`) ?? match;
+    return match;
+  });
+}
+
+function formatResolvedMention(kind: AiMentionDisplayNameKind, displayName: string | null): string {
+  const prefix = kind === 'channel' ? '#' : '@';
+  const sanitized =
+    typeof displayName === 'string' ? displayName.replace(/[\r\n]+/g, ' ').trim() : '';
+  if (!sanitized) return `${prefix}${UNKNOWN_MENTION_DISPLAY_NAMES[kind]}`;
+  return `${prefix}${sanitized}`;
 }
 
 function isSafeAiMessageBase(
