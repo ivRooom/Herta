@@ -19,9 +19,13 @@ function createMessage(content: string) {
   return { message, reply };
 }
 
-function createService(text = 'TypeScriptはJavaScriptに型を追加する言語です。') {
+function createService(
+  text = 'TypeScriptはJavaScriptに型を追加する言語です。',
+  citations?: AiGenerationResponse['citations'],
+) {
   const response: AiGenerationResponse = {
     requestId: 'request-1',
+    citations,
     provider: 'openai',
     model: 'gpt-5.6-terra',
     text,
@@ -153,4 +157,41 @@ describe('Discord conversation routing', () => {
     expect(request?.trustedInstructions).toHaveLength(1);
     expect(request?.trustedInstructions?.[0]).not.toContain(injected);
   });
+});
+
+it('renders ordered links after a bounded Discord answer', async () => {
+  const service = createService('a'.repeat(2000), [
+    { url: 'https://example.com/a', title: 'A' },
+    { url: 'https://example.com/b', title: 'B' },
+  ]);
+  const { message, reply } = createMessage('<@123456789> 最新情報は？');
+  await handleAiConversationMessage(message, {
+    ...createOptions(service),
+    getAiPluginConfig: async () => ({ enabled: true, webSearchEnabled: true }),
+  });
+  expect(service.generate).toHaveBeenCalledWith(
+    expect.objectContaining({ webSearchEnabled: true }),
+  );
+  const content = reply.mock.calls[0]![0].content;
+  expect(content.length).toBeLessThanOrEqual(1900);
+  expect(content).toContain(
+    '…\n\n出典:\n- [A](https://example.com/a)\n- [B](https://example.com/b)',
+  );
+});
+
+it('keeps citations outside artifact JSON', async () => {
+  const service = createService(
+    JSON.stringify({
+      artifacts: [{ filename: 'hello.py', mimeType: 'text/x-python', content: 'print(1)' }],
+    }),
+    [{ title: 'A', url: 'https://example.com/a' }],
+  );
+  const { message, reply } = createMessage('<@123456789> Pythonコードを書いて');
+  await handleAiConversationMessage(message, {
+    ...createOptions(service),
+    getAiPluginConfig: async () => ({ enabled: true, webSearchEnabled: true }),
+  });
+  expect(reply.mock.calls[0]?.[0].content).toBe(
+    '作成しました。`hello.py` を添付します。\n\n出典: [A](https://example.com/a)',
+  );
 });

@@ -1,3 +1,4 @@
+import { discordCitationFooter } from './discord-citations.js';
 import { resolveAiArtifactIntent, type AiArtifactIntent } from '@herta/plugin-catalog/ai-artifact';
 import {
   type AiGroundingState,
@@ -167,8 +168,14 @@ export async function handleAiConversationMessage(
       groundingState,
       trustedInstructions: [DISCORD_CONVERSATION_INSTRUCTION],
       mcpToolsEnabled,
+      ...(pluginConfig['webSearchEnabled'] === true && { webSearchEnabled: true }),
     });
-    content = validateDiscordConversationReply(response.text);
+    const footer = discordCitationFooter(response.citations);
+    content =
+      validateDiscordConversationReply(
+        response.text,
+        DISCORD_CONVERSATION_MAX_UTF16_UNITS - footer.length,
+      ) + footer;
   } catch (error) {
     const safeError =
       error instanceof AiFoundationError ? error : new AiFoundationError('internal_error');
@@ -272,16 +279,18 @@ function resolveAiDiscordIntent(input: string): AiArtifactIntent {
   return EXPLICIT_DETAIL_REQUEST_PATTERN.test(routingInput) ? 'detailed_answer' : 'chat';
 }
 
-export function validateDiscordConversationReply(value: string): string {
+export function validateDiscordConversationReply(
+  value: string,
+  limit = DISCORD_CONVERSATION_MAX_UTF16_UNITS,
+): string {
   if (typeof value !== 'string') throw new AiFoundationError('malformed_response');
   const normalized = value.trim();
   if (normalized.length < 1) throw new AiFoundationError('malformed_response');
   // Foundation maxOutputChars remains the fail-closed bound for abnormal provider output. The
   // Discord surface only adapts a Foundation-accepted response to the one-message delivery limit.
-  if (normalized.length <= DISCORD_CONVERSATION_MAX_UTF16_UNITS) return normalized;
+  if (normalized.length <= limit) return normalized;
 
-  const prefixBudget =
-    DISCORD_CONVERSATION_MAX_UTF16_UNITS - DISCORD_CONVERSATION_TRUNCATION_SUFFIX.length;
+  const prefixBudget = limit - DISCORD_CONVERSATION_TRUNCATION_SUFFIX.length;
   let prefix = normalized.slice(0, prefixBudget);
   const lastCodeUnit = prefix.charCodeAt(prefix.length - 1);
   if (lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff) {

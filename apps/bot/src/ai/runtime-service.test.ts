@@ -446,10 +446,11 @@ function completedTextResponse(text: string) {
   });
 }
 
-function completedFunctionCallResponse(callId: string, args = '{}') {
+function completedFunctionCallResponse(callId: string, args = '{}', preceding: unknown[] = []) {
   return Response.json({
     status: 'completed',
     output: [
+      ...preceding,
       {
         type: 'function_call',
         call_id: callId,
@@ -704,7 +705,8 @@ describe('AnthropicRuntimeGenerationService', () => {
       },
     });
 
-    const result = await service.generate(request);
+    const result = await service.generate({ ...request, webSearchEnabled: true });
+    expect(bodies[0]).not.toHaveProperty('tools');
 
     expect(bodies[0]).toMatchObject({
       model: 'claude-opus-5',
@@ -1528,5 +1530,120 @@ describe('MultiProviderAiRuntimeGenerationService', () => {
 
     await expect(composite.generate(request)).rejects.toMatchObject({ category: 'disabled' });
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe('OpenAI hosted web search', () => {
+  const search = {
+    type: 'web_search_call',
+    status: 'completed',
+    action: { type: 'open_page', url: 'https://example.com/a' },
+  };
+  const a = { url: 'https://example.com/a', title: 'A' };
+  const b = { url: 'https://example.com/b', title: 'B' };
+  function answer(
+    sources = [a, b, { ...a, title: 'duplicate' }],
+    text = 'verified',
+    status = 'completed',
+    includeCall = true,
+  ) {
+    return Response.json({
+      status: 'completed',
+      output: [
+        ...(includeCall ? [{ ...search, status }] : []),
+        {
+          type: 'message',
+          content: [
+            {
+              type: 'output_text',
+              text,
+              annotations: sources.map((source) => ({ type: 'url_citation', ...source })),
+            },
+          ],
+        },
+      ],
+      usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+    });
+  }
+  function setup(fetchImpl: typeof fetch) {
+    const reservations: number[] = [];
+    const guards = guardStore(reservations);
+    const service = new OpenAiRuntimeGenerationService({
+      baseConfig: resolveAiFoundationConfig({ HERTA_AI_ENABLED: 'true' }),
+      apiKey: 'mock',
+      guardStore: guards,
+      runtimeResolver: resolverFor(),
+      fetchImpl,
+      prisma: fakeXpLeaderboardPrisma([]),
+    });
+    return { service, reservations, guards };
+  }
+  const enabled = { ...request, webSearchEnabled: true };
+  it('offers auto search only on opt-in and settles only actual calls', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const { service, reservations, guards } = setup(async (_, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return bodies.length === 3 ? answer() : completedResponse();
+    });
+    const rate = vi.spyOn(guards, 'consumeRateLimit');
+    const settle = vi.spyOn(guards, 'settleGuildQuota');
+    const off = await service.generate(request);
+    const unused = await service.generate(enabled);
+    const used = await service.generate(enabled);
+    expect(bodies[0]).not.toHaveProperty('tools');
+    expect(bodies[1]).toMatchObject({
+      tools: [{ type: 'web_search', search_context_size: 'medium' }],
+      tool_choice: 'auto',
+      max_tool_calls: 1,
+    });
+    expect(rate).toHaveBeenCalledWith(expect.stringMatching(/^web-search:/), 5, 600000);
+    expect(unused.citations).toBeUndefined();
+    expect(unused.estimatedCost).toEqual(off.estimatedCost);
+    expect(used.citations).toEqual([a, b]);
+    expect(used.estimatedCost).toBeCloseTo(off.estimatedCost + 0.01, 8);
+    expect(reservations[1]! - reservations[0]!).toBeGreaterThanOrEqual(10000);
+    expect(settle.mock.calls[2]?.[2]).toBe(settle.mock.calls[0]![2] + 10000);
+  });
+  it.each([
+    () => answer([]),
+    () => answer([a], ''),
+    () => answer([a], 'unsafe', 'failed'),
+    () => answer([{ title: 'unsafe', url: 'javascript:void(0)' }]),
+    () => new Response(null, { status: 503 }),
+  ])('fails closed without retry %#', async (make) => {
+    const fetchImpl = vi.fn(async () => make());
+    await expect(setup(fetchImpl).service.generate(enabled)).rejects.toMatchObject({
+      userMessage: expect.stringContaining('現在は確認できません'),
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+  it('replays the hosted item with MCP, counts both usages and charges search once', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const { service } = setup(async (_, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      if (bodies.length === 2) return answer([a], 'verified', 'completed', false);
+      return completedFunctionCallResponse('call-1', '{}', [search]);
+    });
+    const result = await service.generate({ ...enabled, mcpToolsEnabled: true });
+    expect(bodies[0]?.['tools']).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'function' }),
+        expect.objectContaining({ type: 'web_search' }),
+      ]),
+    );
+    expect(bodies[1]).toMatchObject({
+      tool_choice: 'none',
+      input: [
+        { role: 'user' },
+        search,
+        { type: 'function_call' },
+        { type: 'function_call_output' },
+      ],
+    });
+    expect(result.usage.totalTokens).toBe(30);
+    expect(result.citations).toEqual([a]);
+    expect(result.estimatedCost).toBe(
+      (estimateOpenAiCostMicroUsd('gpt-5.6-terra', 20, 10) + 10000) / 1e6,
+    );
   });
 });

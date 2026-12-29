@@ -1,3 +1,5 @@
+import { discordCitationFooter } from './discord-citations.js';
+import type { AiCitation } from '@herta/plugin-catalog/ai-service';
 import type { AiArtifact } from '@herta/plugin-catalog/ai-artifact';
 
 export interface DiscordArtifactReplyOptions {
@@ -13,10 +15,12 @@ export interface DiscordArtifactReplyTarget {
 export async function deliverDiscordArtifacts(
   target: DiscordArtifactReplyTarget,
   artifacts: readonly AiArtifact[],
+  citations?: readonly AiCitation[],
 ): Promise<void> {
   if (artifacts.length < 1) throw new Error('Validated artifacts are required for delivery');
   const filenames = artifacts.map((artifact) => artifact.filename);
-  const content = buildArtifactDeliverySummary(filenames);
+  const summary = buildArtifactDeliverySummary(filenames);
+  const content = summary + discordCitationFooter(citations, 2000 - summary.length);
   await target.reply({
     content,
     files: artifacts.map((artifact) => ({
