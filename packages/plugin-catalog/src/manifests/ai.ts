@@ -89,6 +89,15 @@ export const aiManifest: PluginManifest = {
           help: '`/ai model`で品質重視(quality)プロファイルを選べるのは、このRoleを持つメンバーだけです。未設定の場合、qualityは誰も選択できません（balanced/economyのみ）。',
         },
       },
+      webSearchEnabled: {
+        type: 'boolean',
+        title: 'Web検索を許可する（OpenAIのみ）',
+        default: false,
+        'x-herta-ui': {
+          section: '外部ツール連携',
+          help: '最新情報が必要な場合に自動検索します。検索ごとに追加料金が発生します。',
+        },
+      },
       mcpEnabled: {
         type: 'boolean',
         title: 'Hertaデータ参照ツール(MCP)を許可する',
@@ -126,6 +135,7 @@ export const aiManifest: PluginManifest = {
       'weatherGroundingEnabled',
       'premiumModelRoleId',
       'mcpEnabled',
+      'webSearchEnabled',
     ],
   },
   events: ['messageCreate'],

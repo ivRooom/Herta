@@ -322,7 +322,7 @@ describe('aiPlugin typing indicator lifecycle', () => {
 });
 
 describe('normalizeAiPluginConfig', () => {
-  it('既定値は全機能trueで、triggerRoleIdは未設定ならnull。mcpEnabledのみ既定false', () => {
+  it('既定値は全機能trueで、triggerRoleIdは未設定ならnull。外部連携は既定false', () => {
     expect(normalizeAiPluginConfig({ enabled: true })).toEqual({
       enabled: true,
       triggerRoleId: null,
@@ -330,6 +330,7 @@ describe('normalizeAiPluginConfig', () => {
       codeExecutionEnabled: true,
       weatherGroundingEnabled: true,
       premiumModelRoleId: null,
+      webSearchEnabled: false,
       mcpEnabled: false,
       knowledgeGatewayEnabled: false,
       providerOverride: null,

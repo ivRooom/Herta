@@ -307,12 +307,24 @@ export interface AiUsage {
   totalTokens: number;
 }
 
+const WEB_SEARCH_MICRO_USD = 10_000;
+const WEB_SEARCH_RATE_LIMIT = 5;
+const WEB_SEARCH_WINDOW_MS = 10 * 60_000;
+
+export interface AiCitation {
+  url: string;
+  title: string;
+}
+
 export interface AiProviderResult {
+  citations?: AiCitation[];
+  webSearchCalls?: number;
   text: string;
   usage: AiUsage;
 }
 
 export interface AiProviderRequest {
+  webSearchEnabled?: boolean;
   requestId: string;
   model: AiModel;
   input: string;
@@ -354,6 +366,7 @@ export interface AiGuardStore {
 }
 
 export interface AiGenerationRequest {
+  webSearchEnabled?: boolean;
   feature: string;
   input: string;
   guildId: string;
@@ -366,6 +379,7 @@ export interface AiGenerationRequest {
 }
 
 export interface AiGenerationResponse {
+  citations?: AiCitation[];
   requestId: string;
   provider: AiProviderName;
   model: AiModel;
@@ -425,12 +439,14 @@ export class AiFoundationError extends Error {
 
   constructor(
     category: AiFailureCategory,
-    options: { retryAfterMs?: number; dispatched?: boolean } = {},
+    options: { retryAfterMs?: number; dispatched?: boolean; webSearchFailed?: boolean } = {},
   ) {
     super(`AI request failed: ${category}`);
     this.name = 'AiFoundationError';
     this.category = category;
-    this.userMessage = USER_MESSAGES[category];
+    this.userMessage = options.webSearchFailed
+      ? 'Web検索で現在は確認できません。'
+      : USER_MESSAGES[category];
     this.retryAfterMs = options.retryAfterMs;
     this.dispatched = options.dispatched ?? true;
   }
@@ -659,13 +675,28 @@ export class AiFoundationService {
         });
       }
 
+      const search = this.config.provider === 'openai' && request.webSearchEnabled === true;
+      // Hosted tools execute before we see output. Limit eligible turns, including no-call turns.
+      if (search) {
+        const rate = await this.guardStore.consumeRateLimit(
+          'web-search:' + userKey,
+          WEB_SEARCH_RATE_LIMIT,
+          WEB_SEARCH_WINDOW_MS,
+        );
+        if (!rate.allowed)
+          throw new AiFoundationError('rate_limited', {
+            dispatched: false,
+            retryAfterMs: rate.retryAfterMs,
+          });
+      }
       const estimatedInputTokens = estimateInputTokens(input);
-      const reservationMicroUsd = estimateProviderCostMicroUsd(
-        this.config.provider,
-        this.config.model,
-        estimatedInputTokens,
-        this.config.maxOutputTokens,
-      );
+      const reservationMicroUsd =
+        estimateProviderCostMicroUsd(
+          this.config.provider,
+          this.config.model,
+          estimatedInputTokens,
+          this.config.maxOutputTokens,
+        ) + (search ? WEB_SEARCH_MICRO_USD : 0);
       if (reservationMicroUsd > this.config.perRequestCostLimitMicroUsd) {
         throw new AiFoundationError('quota_exceeded', { dispatched: false });
       }
@@ -697,6 +728,7 @@ export class AiFoundationService {
       }
 
       const providerResult = await this.provider.generate({
+        ...(search && { webSearchEnabled: true }),
         requestId,
         model: this.config.model,
         input,
@@ -705,12 +737,14 @@ export class AiFoundationService {
         maxResponseBytes: this.config.providerResponseMaxBytes,
       });
       usage = providerResult.usage;
-      estimatedCostMicroUsd = estimateProviderCostMicroUsd(
-        this.config.provider,
-        this.config.model,
-        usage.inputTokens,
-        usage.outputTokens,
-      );
+      estimatedCostMicroUsd =
+        estimateProviderCostMicroUsd(
+          this.config.provider,
+          this.config.model,
+          usage.inputTokens,
+          usage.outputTokens,
+        ) +
+        (providerResult.webSearchCalls ?? 0) * WEB_SEARCH_MICRO_USD;
 
       const settledTotal = await this.guardStore.settleGuildQuota(
         guildKey,
@@ -736,6 +770,7 @@ export class AiFoundationService {
         provider: this.config.provider,
         model: this.config.model,
         text: providerResult.text,
+        ...(providerResult.citations && { citations: providerResult.citations }),
         usage,
         estimatedCost: microUsdToUsd(estimatedCostMicroUsd),
       };
@@ -807,6 +842,11 @@ export class OpenAiResponsesProvider implements AiGenerationProvider {
           input: request.input,
           max_output_tokens: request.maxOutputTokens,
           reasoning: { effort: 'low' },
+          ...(request.webSearchEnabled && {
+            tools: [{ type: 'web_search', search_context_size: 'medium' }],
+            tool_choice: 'auto',
+            max_tool_calls: 1,
+          }),
           store: false,
           truncation: 'disabled',
         }),
@@ -830,6 +870,18 @@ export class OpenAiResponsesProvider implements AiGenerationProvider {
       const payload = await readBoundedJson(response, request.maxResponseBytes);
       return parseOpenAiResponse(payload);
     } catch (error) {
+      // No retry or ungrounded fallback on a search-capable provider failure.
+      if (request.webSearchEnabled) {
+        const cause =
+          error instanceof AiFoundationError
+            ? error
+            : new AiFoundationError(controller.signal.aborted ? 'timeout' : 'provider_unavailable');
+        throw new AiFoundationError(cause.category, {
+          webSearchFailed: true,
+          dispatched: cause.dispatched,
+          retryAfterMs: cause.retryAfterMs,
+        });
+      }
       if (error instanceof AiFoundationError) throw error;
       if (controller.signal.aborted) throw new AiFoundationError('timeout');
       throw new AiFoundationError('provider_unavailable');
@@ -1523,6 +1575,27 @@ function estimateProviderCostMicroUsd(
   return estimateAnthropicCostMicroUsd(model as AiAnthropicModel, inputTokens, outputTokens);
 }
 
+// Assume flat Responses url_citation annotations. Ignore offsets for a source footer.
+function readCitation(value: unknown): AiCitation | null {
+  if (!isRecord(value) || value['type'] !== 'url_citation') return null;
+  const { url, title } = value;
+  if (
+    typeof url !== 'string' ||
+    typeof title !== 'string' ||
+    !title.trim() ||
+    !/^https?:\/\//i.test(url) ||
+    /[\s<>\\]/.test(url)
+  )
+    return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.username || parsed.password) return null;
+    return { url, title: title.trim() };
+  } catch {
+    return null;
+  }
+}
+
 function parseOpenAiResponse(value: unknown): AiProviderResult {
   if (!isRecord(value)) throw new AiFoundationError('malformed_response');
 
@@ -1558,8 +1631,16 @@ function parseOpenAiResponse(value: unknown): AiProviderResult {
   if (!Array.isArray(output)) throw new AiFoundationError('malformed_response');
   const texts: string[] = [];
   let refused = false;
+  let webSearchCalls = 0;
+  const citations = new Map<string, AiCitation>();
 
   for (const item of output) {
+    // Assume search/open_page/find_in_page are server-side actions of web_search_call.
+    if (isRecord(item) && item['type'] === 'web_search_call') {
+      webSearchCalls++;
+      if (item['status'] !== 'completed') throw new AiFoundationError('provider_rejected');
+      continue;
+    }
     if (!isRecord(item) || item['type'] !== 'message') continue;
     const content = item['content'];
     if (!Array.isArray(content)) continue;
@@ -1567,12 +1648,21 @@ function parseOpenAiResponse(value: unknown): AiProviderResult {
       if (!isRecord(part)) continue;
       if (part['type'] === 'output_text' && typeof part['text'] === 'string') {
         texts.push(part['text']);
+        if (Array.isArray(part['annotations'])) {
+          for (const annotation of part['annotations']) {
+            const citation = readCitation(annotation);
+            if (citation && !citations.has(citation.url)) citations.set(citation.url, citation);
+          }
+        }
       }
       if (part['type'] === 'refusal') refused = true;
     }
   }
 
   const text = texts.join('').trim();
+  // A search without both an answer and usable sources cannot support a claim.
+  if (webSearchCalls && (!text || !citations.size || refused))
+    throw new AiFoundationError('provider_rejected');
   if (!text) {
     if (refused) throw new AiFoundationError('provider_rejected');
     throw new AiFoundationError('malformed_response');
@@ -1580,6 +1670,8 @@ function parseOpenAiResponse(value: unknown): AiProviderResult {
 
   return {
     text,
+    ...(webSearchCalls && { webSearchCalls }),
+    ...(citations.size && { citations: [...citations.values()] }),
     usage: { inputTokens, outputTokens, totalTokens },
   };
 }

@@ -47,6 +47,16 @@ Studio Admin API `/api/admin/runtime-config/ai` はHerta global admin only、mut
 
 `HERTA_AI_ENABLED`、kill switch、rate/quota/cost/concurrency等のsecurity guardはConsoleへ移さずserver-side gateとして維持します。
 
+### Guild ごとの Web 検索（#1322）
+
+AI Plugin の `enabled` と `webSearchEnabled` が両方 true の Guild だけで使えます。検索は既定 OFF で、設定反映には Plugin の再同期が必要です。OpenAI 以外では通常生成を続けます。
+
+- 会話とテキスト系成果物の生成で Responses API に `web_search`（medium、auto、最大 1 回）を渡します。最新情報などの確認が必要かはモデルが判断します。ドメイン指定、位置情報、独自のページ取得はありません。既存の外部情報不足による成果物の事前拒否は維持します。
+- 入力履歴を増やさず、現在の質問の公開トピックだけから検索語を作り、個人情報、メンバー発言、内部ツールの情報を含めないようモデルに指示します。サーバー側で生成された検索語を送信前に検査することはできません。
+- 送信前に Guild 内ユーザーごとに検索可能な生成を 10 分に 5 回まで許可します。検索しなかったターンも枠を消費し、超過時は生成を拒否します。MCP の枠とは独立です。
+- 検索 1 回分（$0.01）をトークン見積もりに加えて事前判定します。月次予算の予約は既存のリクエスト上限内で行い、成功時は usage と `web_search_call` 件数で精算します。送信後の失敗は既存の保守的な予約保持に従います。
+- 検索可能なプロバイダ呼び出しの失敗、検索の未完了、検索後の本文や有効な出典の欠落では再試行せず「現在は確認できません」と返します。出典は回答または添付案内の末尾にリンクで表示します。`AiGenerationResponse.citations` は #1319 合流後に provenance 保存へ渡せる URL とページ名の配列です。
+
 ## Conversation / grounding policy
 
 `@herta/plugin-catalog/ai-conversation-policy` をprovider非依存のSource of Truthとして使用します。user textから直接system policyを作らず、trusted server contextだけでresponse modeとgrounding stateを選びます。

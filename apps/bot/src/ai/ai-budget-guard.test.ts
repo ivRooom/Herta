@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AiFoundationError } from '@herta/plugin-catalog/ai-service';
+import {
+  AiFoundationError,
+  AiFoundationService,
+  resolveAiFoundationConfig,
+} from '@herta/plugin-catalog/ai-service';
 import type { AiRuntimeGenerationService } from './runtime-service.js';
 
 const reserveGuildMonthlyBudgetMock = vi.fn();
@@ -304,4 +308,43 @@ describe('wrapWithGuildMonthlyBudgetGuard', () => {
     expect(result).toEqual({ requestId: 'r3', estimatedCost: 0.0001 });
     expect(settleGuildMonthlyBudgetDeltaMock).not.toHaveBeenCalled();
   });
+});
+
+it('settles the hosted search fee against the Guild monthly reservation', async () => {
+  reserveGuildMonthlyBudgetMock.mockResolvedValueOnce({
+    allowed: true,
+    reserved: true,
+    reservedTotalMicroUsd: 120000,
+    periodStart: PERIOD_START,
+  });
+  const inner = new AiFoundationService({
+    config: resolveAiFoundationConfig({ HERTA_AI_ENABLED: 'true' }),
+    provider: {
+      generate: async () => ({
+        text: 'verified',
+        webSearchCalls: 1,
+        citations: [{ title: 'A', url: 'https://example.com' }],
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      }),
+    },
+    guardStore: {
+      consumeRateLimit: async () => ({ allowed: true, retryAfterMs: 0 }),
+      reserveGuildQuota: async () => ({ allowed: true, retryAfterMs: 0 }),
+      settleGuildQuota: async () => 10000,
+      acquireConcurrency: async () => true,
+      releaseConcurrency: async () => undefined,
+    },
+  });
+  const wrapped = wrapWithGuildMonthlyBudgetGuard(inner, {
+    prisma: {} as never,
+    budgetUsd: 10,
+    worstCaseRequestMicroUsd: 120000,
+  });
+  await wrapped.generate({ ...baseRequest, webSearchEnabled: true });
+  expect(settleGuildMonthlyBudgetDeltaMock).toHaveBeenLastCalledWith(
+    {},
+    'guild-1',
+    PERIOD_START,
+    10000 - 120000,
+  );
 });

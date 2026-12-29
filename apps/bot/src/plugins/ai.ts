@@ -75,6 +75,7 @@ export interface AiPluginConfig {
   codeExecutionEnabled?: boolean;
   weatherGroundingEnabled?: boolean;
   premiumModelRoleId?: string | null;
+  webSearchEnabled?: boolean;
   mcpEnabled?: boolean;
   /**
    * Knowledge gateway opt-in (#321 / #1298): when true, plain conversation
@@ -103,6 +104,7 @@ export interface NormalizedAiPluginConfig {
   codeExecutionEnabled: boolean;
   weatherGroundingEnabled: boolean;
   premiumModelRoleId: string | null;
+  webSearchEnabled: boolean;
   mcpEnabled: boolean;
   knowledgeGatewayEnabled: boolean;
   providerOverride: AiProviderName | null;
@@ -110,7 +112,7 @@ export interface NormalizedAiPluginConfig {
 }
 
 /** 既定は従来どおり全機能有効(`!== false`)。古いGuild configに新フィールドが無くても壊れない。
- * `mcpEnabled`と`knowledgeGatewayEnabled`は新しい外部連携機能のため例外的に既定OFF
+ * `webSearchEnabled`、`mcpEnabled`と`knowledgeGatewayEnabled`は新しい外部連携機能のため例外的に既定OFF
  * (`=== true`の明示opt-inのみ)。 */
 export function normalizeAiPluginConfig(value: AiPluginConfig): NormalizedAiPluginConfig {
   return {
@@ -120,6 +122,7 @@ export function normalizeAiPluginConfig(value: AiPluginConfig): NormalizedAiPlug
     codeExecutionEnabled: value.codeExecutionEnabled !== false,
     weatherGroundingEnabled: value.weatherGroundingEnabled !== false,
     premiumModelRoleId: normalizeAiTriggerRoleId(value.premiumModelRoleId ?? null),
+    webSearchEnabled: value.webSearchEnabled === true,
     mcpEnabled: value.mcpEnabled === true,
     knowledgeGatewayEnabled: value.knowledgeGatewayEnabled === true,
     // Guild runtime pin: validated against the same provider/profile allowlists as the
@@ -306,7 +309,11 @@ async function handleAiMessage(
       botUserId,
       getAiPluginConfig: async (guildId) =>
         guildId === context.guildId
-          ? ({ enabled: config.enabled, mcpEnabled: config.mcpEnabled } as Record<string, unknown>)
+          ? ({
+              enabled: config.enabled,
+              mcpEnabled: config.mcpEnabled,
+              webSearchEnabled: config.webSearchEnabled,
+            } as Record<string, unknown>)
           : null,
     });
 
@@ -854,7 +861,11 @@ async function executeAiAskCommand(
       botUserId,
       getAiPluginConfig: async (lookupGuildId) =>
         lookupGuildId === context.guildId
-          ? ({ enabled: config.enabled, mcpEnabled: config.mcpEnabled } as Record<string, unknown>)
+          ? ({
+              enabled: config.enabled,
+              mcpEnabled: config.mcpEnabled,
+              webSearchEnabled: config.webSearchEnabled,
+            } as Record<string, unknown>)
           : null,
     });
 

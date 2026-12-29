@@ -7,7 +7,7 @@ import {
   type AiArtifactDraft,
   type AiArtifactIntent,
 } from '@herta/plugin-catalog/ai-artifact';
-import { AiFoundationError } from '@herta/plugin-catalog/ai-service';
+import { AiFoundationError, type AiCitation } from '@herta/plugin-catalog/ai-service';
 import {
   AiCodeExecutionError,
   type AiCodeExecutionErrorCategory,
@@ -58,6 +58,7 @@ export type AiArtifactRuntimeResult =
     }
   | {
       status: 'ready';
+      citations?: AiCitation[];
       intent: 'code_artifact' | 'file_artifact' | 'image_generation';
       artifacts: AiArtifact[];
     }
@@ -69,6 +70,7 @@ export type AiArtifactRuntimeResult =
     };
 
 export interface AiArtifactRuntimeRequest {
+  webSearchEnabled?: boolean;
   input: string;
   guildId: string;
   scopeGuildId: string;
@@ -181,6 +183,7 @@ export class AiArtifactRuntime {
     try {
       const response = await this.generationService.generate({
         feature: 'ai.artifact',
+        ...(request.webSearchEnabled && { webSearchEnabled: true }),
         input: request.input,
         guildId: request.guildId,
         scopeGuildId: request.scopeGuildId,
@@ -199,7 +202,12 @@ export class AiArtifactRuntime {
       const artifacts = validateAiArtifactBatch(drafts, this.artifactConfig);
       assertIntentMatchesArtifacts(intent, artifacts);
       this.emitTelemetry(successTelemetry(intent, artifacts));
-      return { status: 'ready', intent, artifacts };
+      return {
+        status: 'ready',
+        intent,
+        artifacts,
+        ...(response.citations && { citations: response.citations }),
+      };
     } catch (error) {
       if (error instanceof AiFoundationError) {
         this.emitTelemetry({

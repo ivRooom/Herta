@@ -84,6 +84,7 @@ export async function handleAiArtifactMessage(
       authorized: message.member !== null && message.member !== undefined,
       pluginEnabled: true,
       guildOptIn: true,
+      ...(pluginConfig['webSearchEnabled'] === true && { webSearchEnabled: true }),
     });
   } catch (error) {
     const safeError = toSafeArtifactMessageError(error);
@@ -118,7 +119,7 @@ export async function handleAiArtifactMessage(
   // Success wording is created only here, from already validated artifact metadata.
   // If Discord delivery itself fails, let the caller observe/log that failure rather than
   // sending a second message that could incorrectly describe the attachment state.
-  await deliverDiscordArtifacts(message, result.artifacts);
+  await deliverDiscordArtifacts(message, result.artifacts, result.citations);
   return { status: 'handled', intent: result.intent };
 }
 
