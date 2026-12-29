@@ -83,10 +83,13 @@ import {
   buildValorantNotifySettingsMessage,
   fetchValorantNotificationSettings,
   parseValorantNotifyComponent,
+  runValorantAnnouncementCycle,
   runValorantNotificationCycle,
   updateValorantNotificationSettings,
   ValorantNotificationPermanentPostError,
+  VALORANT_NIGHT_MARKET_ANNOUNCE_BUTTON_PREFIX,
   VALORANT_NOTIFY_COMPONENT_PREFIX,
+  type ValorantNightMarketAnnouncementMessage,
   type ValorantNotificationMessage,
   type ValorantNotificationSettingsView,
 } from './valorant-notifications-api.js';
@@ -540,6 +543,63 @@ async function handleValorantStoreButton(interaction: ButtonInteraction): Promis
   await interaction.editReply({ embeds });
 }
 
+/**
+ * ナイトマーケット開始の全体告知のボタン (H1、#1315)。
+ * owner 制限は付けない (告知メッセージは誰のものでもない
+ * ため)。押下者本人のストアを Bot API から取り、
+ * nightMarket セクションだけを ephemeral で表示する
+ * (描画は `/valorant nightmarket` と同じ部品で、未開催
+ * ならその旨の表示に落とす)。未連携・認証切れは連携案内
+ * を出す。ボタンは告知後も生き続け、押された時点の
+ * 現在の NM を見る動作になる (告知メッセージの編集・
+ * 削除はしない)。
+ */
+async function handleValorantNightMarketAnnounceButton(
+  interaction: ButtonInteraction,
+): Promise<void> {
+  const config = resolveValorantTrollApiConfig(process.env);
+  if (!config) {
+    await interaction.reply({
+      content: 'ストア表示は現在利用できません。時間をおいてもう一度お試しください。',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const result = await fetchValorantStoreToday(config, {
+    discordUserId: interaction.user.id,
+    guildId: interaction.guildId!,
+  });
+  if (result.status === 'not_linked' || result.status === 'member_not_found') {
+    const message = buildValorantStoreLinkMessage(interaction.user.id);
+    await interaction.editReply({ embeds: message.embeds, components: message.components });
+    return;
+  }
+  if (result.status === 'auth_expired') {
+    const message = buildValorantStoreLinkMessage(interaction.user.id);
+    await interaction.editReply({
+      content: 'Riotアカウント連携の有効期限が切れています。下の案内から再度連携してください。',
+      embeds: message.embeds,
+      components: message.components,
+    });
+    return;
+  }
+  if (result.status === 'disabled') {
+    await interaction.editReply('ストア表示は現在利用できません。');
+    return;
+  }
+  if (result.status !== 'ok') {
+    await interaction.editReply(
+      'ストア情報を取得できませんでした。時間をおいてもう一度お試しください。',
+    );
+    return;
+  }
+  await interaction.editReply({
+    embeds: buildValorantNightMarketEmbeds(result.view),
+    components: buildValorantStorePortalComponents(),
+  });
+}
+
 /* ------------------------------------------------------------------ */
 /* S10-5d (#1202): ストア通知の投稿 worker と /valorant notify        */
 /* ------------------------------------------------------------------ */
@@ -634,18 +694,30 @@ async function executeValorantNotificationWorkerCycle(
   const fetchChannel = channels?.fetch;
   if (!botUserId || !channels || typeof fetchChannel !== 'function') return;
 
+  /**
+   * 通知スレッドの取得。朝の通知と全体告知で共有し、
+   * 取得の失敗はどちらも同じ恒久・一時の区別で扱う。
+   * fetch は channels に束縛してから渡す (discord.js の
+   * メソッドは this を見るため、素の関数参照では呼べない)。
+   */
+  const fetchNotificationChannelBound = fetchChannel.bind(channels);
+  async function fetchNotificationChannel(): Promise<ValorantNotificationSendableChannelLike> {
+    let channel: ValorantNotificationSendableChannelLike | null;
+    try {
+      channel = await fetchNotificationChannelBound(threadId);
+    } catch (error) {
+      if (isPermanentDiscordPostError(error))
+        throw new ValorantNotificationPermanentPostError('notification thread fetch failed');
+      throw error;
+    }
+    if (!channel || typeof channel.send !== 'function')
+      throw new ValorantNotificationPermanentPostError('notification thread is not sendable');
+    return channel;
+  }
+
   const poster = {
     async post(messages: ValorantNotificationMessage[]): Promise<string> {
-      let channel: ValorantNotificationSendableChannelLike | null;
-      try {
-        channel = await fetchChannel.call(channels, threadId);
-      } catch (error) {
-        if (isPermanentDiscordPostError(error))
-          throw new ValorantNotificationPermanentPostError('notification thread fetch failed');
-        throw error;
-      }
-      if (!channel || typeof channel.send !== 'function')
-        throw new ValorantNotificationPermanentPostError('notification thread is not sendable');
+      const channel = await fetchNotificationChannel();
       let firstMessageId: string | null = null;
       for (const message of messages) {
         let sent: { id: string };
@@ -665,6 +737,23 @@ async function executeValorantNotificationWorkerCycle(
       if (!firstMessageId) throw new Error('notification post returned no message');
       return firstMessageId;
     },
+    async postAnnouncement(message: ValorantNightMarketAnnouncementMessage): Promise<string> {
+      const channel = await fetchNotificationChannel();
+      let sent: { id: string };
+      try {
+        sent = await channel.send({
+          ...(message.content ? { content: message.content } : {}),
+          embeds: message.embeds,
+          components: message.components,
+          allowedMentions: message.allowedMentions,
+        });
+      } catch (error) {
+        if (isPermanentDiscordPostError(error))
+          throw new ValorantNotificationPermanentPostError('announcement post failed');
+        throw error;
+      }
+      return sent.id;
+    },
   };
 
   const summary = await runValorantNotificationCycle({
@@ -673,9 +762,25 @@ async function executeValorantNotificationWorkerCycle(
     poster,
     logger: context.logger,
   });
-  if (summary.posted > 0 || summary.failed > 0 || summary.deferred > 0) {
+  // 全体告知 (H1、#1315)。朝の通知と同じ tick・同じ
+  // スレッド・同じ有効条件で、claim した告知があれば
+  // 1 件だけ投稿する。メンバー別設定には依存しない。
+  const announcementSummary = await runValorantAnnouncementCycle({
+    config: apiConfig,
+    identity: { discordUserId: botUserId, guildId: context.guildId },
+    poster,
+    logger: context.logger,
+  });
+  if (
+    summary.posted > 0 ||
+    summary.failed > 0 ||
+    summary.deferred > 0 ||
+    announcementSummary.posted > 0 ||
+    announcementSummary.failed > 0 ||
+    announcementSummary.deferred > 0
+  ) {
     context.logger.info(
-      { guildId: context.guildId, ...summary },
+      { guildId: context.guildId, ...summary, announcement: announcementSummary },
       'VALORANTストア通知workerが投稿を処理しました',
     );
   }
@@ -3627,6 +3732,14 @@ export const valorantPlugin = definePlugin<ValorantPluginConfig, unknown, Prisma
           if (candidate?.customId?.startsWith(VALORANT_MOBILE_LOGIN_BUTTON_PREFIX)) {
             if (candidate.isButton()) {
               await handleValorantMobileLoginButton(candidate as ButtonInteraction);
+            }
+            return;
+          }
+          // ナイトマーケット開始の全体告知のボタン (#1315 H1) は
+          // owner 制限なしで、誰の押下でも本人の NM を見る
+          if (candidate?.customId?.startsWith(VALORANT_NIGHT_MARKET_ANNOUNCE_BUTTON_PREFIX)) {
+            if (candidate.isButton()) {
+              await handleValorantNightMarketAnnounceButton(candidate as ButtonInteraction);
             }
             return;
           }

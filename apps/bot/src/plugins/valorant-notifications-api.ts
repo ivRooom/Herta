@@ -68,6 +68,16 @@ export const VALORANT_NOTIFICATION_SETTINGS_UPDATE_PATH =
   '/valorant/bot/store/notification-settings/update';
 
 /**
+ * ナイトマーケット開始の全体告知 (H1、Herta #1315、ivrm-web
+ * #3532 W2)。Bot API は告知専用テーブル (migration 0175)
+ * の claim / ack / fail で、朝の per-member 台帳とは別物。
+ * 署名とシークレットは通知 claim と完全共通。
+ */
+export const VALORANT_ANNOUNCEMENTS_CLAIM_PATH = '/valorant/bot/store/announcements/claim';
+export const VALORANT_ANNOUNCEMENTS_ACK_PATH = '/valorant/bot/store/announcements/ack';
+export const VALORANT_ANNOUNCEMENTS_FAIL_PATH = '/valorant/bot/store/announcements/fail';
+
+/**
  * この経路専用のタイムアウト。claim / ack / 設定はいずれも
  * API 側の DB だけで完結するが、開始に Riot 側処理を含む
  * モバイルログインと揃えてストア表示と同じ 60 秒に統一する。
@@ -137,6 +147,32 @@ export interface ValorantNotificationTierOption {
   uuid: string;
   name: string;
   rank: number;
+}
+
+// ---------------------------------------------------------------------------
+// 全体告知の契約型 (ivrm-web W2 の payload / claim 応答が正本)
+// ---------------------------------------------------------------------------
+
+/** 全体告知の種別。v1 はナイトマーケット開始のみ */
+export type ValorantStoreAnnouncementKind = 'night_market_started';
+
+/**
+ * 検知時点で凍結された告知内容。個人データ・オファーの
+ * 中身は一切入らず、開始日だけが投稿文に載る。periodKey
+ * は `night_market:<開始日>` で、告知テーブルの主キーと
+ * 重複防止の鍵を兼ねる。
+ */
+export interface ValorantStoreAnnouncementPayloadView {
+  version: 1;
+  kind: ValorantStoreAnnouncementKind;
+  periodKey: string;
+  storeDate: string;
+}
+
+export interface ValorantClaimedAnnouncementView {
+  periodKey: string;
+  kind: ValorantStoreAnnouncementKind;
+  payload: ValorantStoreAnnouncementPayloadView;
 }
 
 // ---------------------------------------------------------------------------
@@ -475,6 +511,187 @@ export async function failValorantStoreNotification(
 }
 
 // ---------------------------------------------------------------------------
+// 全体告知の claim / ack / fail (告知投稿 worker の台帳操作)
+// ---------------------------------------------------------------------------
+
+const VALORANT_ANNOUNCEMENT_PERIOD_KEY_PATTERN = /^night_market:\d{4}-\d{2}-\d{2}$/;
+
+function parseAnnouncementPayload(value: unknown): ValorantStoreAnnouncementPayloadView | null {
+  if (!isRecord(value)) return null;
+  if (value['version'] !== 1) return null;
+  if (value['kind'] !== 'night_market_started') return null;
+  const periodKey = asNonEmptyString(value['periodKey']);
+  const storeDate = asNonEmptyString(value['storeDate']);
+  if (!periodKey || !storeDate) return null;
+  // 期間キーと開始日は一致しなければならず、キー自体も
+  // API 側と同じ `night_market:YYYY-MM-DD` 形に限る。
+  if (!VALORANT_ANNOUNCEMENT_PERIOD_KEY_PATTERN.test(periodKey)) return null;
+  if (periodKey !== `night_market:${storeDate}`) return null;
+  return { version: 1, kind: 'night_market_started', periodKey, storeDate };
+}
+
+function parseClaimedAnnouncement(value: unknown): ValorantClaimedAnnouncementView | null {
+  if (!isRecord(value)) return null;
+  const periodKey = asNonEmptyString(value['periodKey']);
+  const kind = value['kind'];
+  if (!periodKey || kind !== 'night_market_started') return null;
+  const payload = parseAnnouncementPayload(value['payload']);
+  if (!payload) return null;
+  if (payload.periodKey !== periodKey) return null;
+  return { periodKey, kind: 'night_market_started', payload };
+}
+
+/**
+ * announcements claim の 200 応答を検証する。エンベロープ
+ * 自体が崩れていたら null (= fail-soft 対象)。告知は
+ * 1 期間に 1 件しか claim しないため、行単位のスキップは
+ * ない: 形が崩れていたら全体を無効としてリース切れの
+ * 再 claim に委ねる。
+ */
+export function parseValorantAnnouncementClaimResponse(
+  data: Record<string, unknown> | null,
+): { announcement: ValorantClaimedAnnouncementView | null } | null {
+  if (!data || data['status'] !== 'ok') return null;
+  if (!('announcement' in data)) return null;
+  const raw = data['announcement'];
+  if (raw === null) return { announcement: null };
+  const parsed = parseClaimedAnnouncement(raw);
+  if (!parsed) return null;
+  return { announcement: parsed };
+}
+
+export type ValorantAnnouncementClaimFetchResult =
+  | { status: 'ok'; announcement: ValorantClaimedAnnouncementView | null }
+  | { status: 'disabled' }
+  | ValorantNotificationsUnavailable;
+
+/**
+ * 未投稿の告知を最古 1 件だけ claim する。業務入力はなく、
+ * 署名 body には通知 claim と同じく worker 自身の ID を
+ * 載せる (API 側は claim の対象行を periodKey で特定する)。
+ * ここでは例外を投げない。
+ */
+export async function claimValorantStoreAnnouncement(
+  config: ValorantNotificationsApiConfig,
+  input: { discordUserId: string; guildId: string },
+  fetcher: typeof fetch = fetch,
+): Promise<ValorantAnnouncementClaimFetchResult> {
+  let posted: { httpStatus: number; data: Record<string, unknown> | null };
+  try {
+    posted = await postNotificationsApi(
+      config,
+      VALORANT_ANNOUNCEMENTS_CLAIM_PATH,
+      { discordUserId: input.discordUserId, guildId: input.guildId },
+      fetcher,
+    );
+  } catch {
+    return unavailable(0, null);
+  }
+  if (posted.httpStatus < 200 || posted.httpStatus >= 300) {
+    if (isStoreDisabled(posted.httpStatus, posted.data)) return { status: 'disabled' };
+    return unavailable(posted.httpStatus, errorCode(posted.data));
+  }
+  const claim = parseValorantAnnouncementClaimResponse(posted.data);
+  if (!claim) return unavailable(posted.httpStatus, 'invalid_response');
+  return { status: 'ok', announcement: claim.announcement };
+}
+
+export type ValorantAnnouncementAckResult =
+  | { status: 'ok'; alreadySent: boolean }
+  | { status: 'not_claimed' }
+  | { status: 'not_found' }
+  | { status: 'disabled' }
+  | ValorantNotificationsUnavailable;
+
+/**
+ * 告知の投稿完了を台帳へ記録する。冪等な再送は alreadySent
+ * の成功として返る。ここでは例外を投げない。
+ */
+export async function ackValorantStoreAnnouncement(
+  config: ValorantNotificationsApiConfig,
+  input: { discordUserId: string; guildId: string; periodKey: string; messageId: string },
+  fetcher: typeof fetch = fetch,
+): Promise<ValorantAnnouncementAckResult> {
+  let posted: { httpStatus: number; data: Record<string, unknown> | null };
+  try {
+    posted = await postNotificationsApi(
+      config,
+      VALORANT_ANNOUNCEMENTS_ACK_PATH,
+      {
+        discordUserId: input.discordUserId,
+        guildId: input.guildId,
+        periodKey: input.periodKey,
+        messageId: input.messageId,
+      },
+      fetcher,
+    );
+  } catch {
+    return unavailable(0, null);
+  }
+  if (posted.httpStatus < 200 || posted.httpStatus >= 300) {
+    if (isStoreDisabled(posted.httpStatus, posted.data)) return { status: 'disabled' };
+    const code = errorCode(posted.data);
+    if (posted.httpStatus === 409 && code === 'announcement_not_claimed')
+      return { status: 'not_claimed' };
+    if (posted.httpStatus === 404 && code === 'announcement_not_found')
+      return { status: 'not_found' };
+    return unavailable(posted.httpStatus, code);
+  }
+  if (!posted.data || posted.data['status'] !== 'ok' || posted.data['state'] !== 'sent')
+    return unavailable(posted.httpStatus, 'invalid_response');
+  return { status: 'ok', alreadySent: posted.data['alreadySent'] === true };
+}
+
+export type ValorantAnnouncementFailResult =
+  | { status: 'ok'; alreadyFailed: boolean }
+  | { status: 'already_sent' }
+  | { status: 'not_claimed' }
+  | { status: 'not_found' }
+  | { status: 'disabled' }
+  | ValorantNotificationsUnavailable;
+
+/**
+ * 恒久的に届けられない claim を台帳の failed へ落とす。
+ * 一時エラーの報告には使わない (そちらはリース切れの
+ * 再 claim に委ねる)。ここでは例外を投げない。
+ */
+export async function failValorantStoreAnnouncement(
+  config: ValorantNotificationsApiConfig,
+  input: { discordUserId: string; guildId: string; periodKey: string },
+  fetcher: typeof fetch = fetch,
+): Promise<ValorantAnnouncementFailResult> {
+  let posted: { httpStatus: number; data: Record<string, unknown> | null };
+  try {
+    posted = await postNotificationsApi(
+      config,
+      VALORANT_ANNOUNCEMENTS_FAIL_PATH,
+      {
+        discordUserId: input.discordUserId,
+        guildId: input.guildId,
+        periodKey: input.periodKey,
+      },
+      fetcher,
+    );
+  } catch {
+    return unavailable(0, null);
+  }
+  if (posted.httpStatus < 200 || posted.httpStatus >= 300) {
+    if (isStoreDisabled(posted.httpStatus, posted.data)) return { status: 'disabled' };
+    const code = errorCode(posted.data);
+    if (posted.httpStatus === 409 && code === 'announcement_already_sent')
+      return { status: 'already_sent' };
+    if (posted.httpStatus === 409 && code === 'announcement_not_claimed')
+      return { status: 'not_claimed' };
+    if (posted.httpStatus === 404 && code === 'announcement_not_found')
+      return { status: 'not_found' };
+    return unavailable(posted.httpStatus, code);
+  }
+  if (!posted.data || posted.data['status'] !== 'ok' || posted.data['state'] !== 'failed')
+    return unavailable(posted.httpStatus, 'invalid_response');
+  return { status: 'ok', alreadyFailed: posted.data['alreadyFailed'] === true };
+}
+
+// ---------------------------------------------------------------------------
 // 設定 get / update (/valorant notify 用)
 // ---------------------------------------------------------------------------
 
@@ -729,6 +946,63 @@ export function buildValorantNotificationMessages(
 }
 
 // ---------------------------------------------------------------------------
+// 全体告知の投稿の組み立て (H1、#1315)
+// ---------------------------------------------------------------------------
+
+/**
+ * 告知メッセージのボタン customId プレフィックス。ストア
+ * 表示 (`herta:valorant:store:v1:`、owner-only) とも
+ * notify (`herta:valorant:notify:v1:`) とも競合しない。
+ * 告知は誰のものでもないため customId に所有者を埋めず、
+ * 誰が押しても押下者本人の NM を見る (owner 制限なし)。
+ */
+export const VALORANT_NIGHT_MARKET_ANNOUNCE_BUTTON_PREFIX =
+  'herta:valorant:nightmarket-announce:v1:';
+
+/** 告知のボタン。customId は固定で、押下者を特定しない */
+export function buildValorantNightMarketAnnounceButton(): ButtonBuilder {
+  return new ButtonBuilder()
+    .setCustomId(`${VALORANT_NIGHT_MARKET_ANNOUNCE_BUTTON_PREFIX}show`)
+    .setLabel('ナイトマーケットを見る')
+    .setStyle(ButtonStyle.Primary);
+}
+
+/** worker がスレッドへ送る告知 1 通分。メンションはしない */
+export interface ValorantNightMarketAnnouncementMessage {
+  content: string;
+  embeds: EmbedBuilder[];
+  components: ActionRowBuilder<ButtonBuilder>[];
+  allowedMentions: { users: string[] };
+}
+
+/**
+ * claim した告知をスレッド投稿用の 1 通に組み立てる。
+ * 載せるのは開始日だけで、オファーの中身 (スキン名・価格)
+ * は一切載せない (ボタン押下でのみ押下者本人に見える、
+ * が仕様の核)。メンションは付けない。
+ */
+export function buildValorantNightMarketAnnouncementMessage(
+  announcement: ValorantClaimedAnnouncementView,
+): ValorantNightMarketAnnouncementMessage {
+  const dateLabel = formatValorantStoreDateLabel(announcement.payload.storeDate);
+  const embed = new EmbedBuilder()
+    .setColor(VALORANT_STORE_EMBED_COLOR)
+    .setTitle('ナイトマーケットが開始されました')
+    .setDescription(
+      `ナイトマーケットが開始されました（${dateLabel}）。\n下のボタンから、自分のナイトマーケットを確認できます。`,
+    )
+    .setFooter({ text: 'オファーの内容はボタンを押した本人にだけ表示されます' });
+  return {
+    content: `🎴 ナイトマーケットが開始されました（${dateLabel}）`,
+    embeds: [embed],
+    components: [
+      new ActionRowBuilder<ButtonBuilder>().addComponents(buildValorantNightMarketAnnounceButton()),
+    ],
+    allowedMentions: { users: [] },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // 投稿 worker の 1 サイクル (claim → 投稿 → ack / fail)
 // ---------------------------------------------------------------------------
 
@@ -862,6 +1136,108 @@ export async function runValorantNotificationCycle(deps: {
         'VALORANTストア通知は投稿しましたがackを記録できませんでした',
       );
     }
+  }
+  return summary;
+}
+
+// ---------------------------------------------------------------------------
+// 全体告知の投稿 worker の 1 サイクル (claim → 投稿 → ack / fail)
+// ---------------------------------------------------------------------------
+
+/** 告知 1 通の投稿の抽象 (テストでは fake に差し替える) */
+export interface ValorantAnnouncementPoster {
+  /** 告知メッセージを投稿し、Discord メッセージ ID を返す */
+  postAnnouncement(message: ValorantNightMarketAnnouncementMessage): Promise<string>;
+}
+
+export interface ValorantAnnouncementCycleSummary {
+  /** claim した告知の件数 (1 サイクルは最大 1 件) */
+  claimed: number;
+  posted: number;
+  failed: number;
+  /** 一時エラーで台帳に触れず、リース切れ再 claim に委ねた件数 */
+  deferred: number;
+}
+
+/**
+ * 告知投稿 worker の 1 サイクル。朝の通知サイクルと
+ * 同じ tick で回り、claim した告知があれば 1 件だけ
+ * スレッドへ投稿して ack する。フラグ OFF (disabled)・
+ * 告知なし・claim の失敗は静かに空振りする (次の tick
+ * で再試行)。投稿が成功したのに ack が届かなかった件は
+ * 台帳側のリースで再 claim されうる (at-least-once の
+ * 窓。設計書 §5) ため、ここでは posted として数え警告
+ * だけ残す。
+ */
+export async function runValorantAnnouncementCycle(deps: {
+  config: ValorantNotificationsApiConfig;
+  identity: { discordUserId: string; guildId: string };
+  poster: ValorantAnnouncementPoster;
+  fetcher?: typeof fetch;
+  logger?: ValorantNotificationCycleLogger;
+}): Promise<ValorantAnnouncementCycleSummary> {
+  const summary: ValorantAnnouncementCycleSummary = {
+    claimed: 0,
+    posted: 0,
+    failed: 0,
+    deferred: 0,
+  };
+  const fetcher = deps.fetcher ?? fetch;
+  const claim = await claimValorantStoreAnnouncement(
+    deps.config,
+    { discordUserId: deps.identity.discordUserId, guildId: deps.identity.guildId },
+    fetcher,
+  );
+  if (claim.status === 'disabled') return summary;
+  if (claim.status !== 'ok') {
+    deps.logger?.warn?.(
+      { httpStatus: claim.httpStatus, code: claim.code },
+      'VALORANTナイトマーケット告知のclaimに失敗しました',
+    );
+    return summary;
+  }
+  if (!claim.announcement) return summary;
+  const announcement = claim.announcement;
+  summary.claimed = 1;
+  const key = {
+    discordUserId: deps.identity.discordUserId,
+    guildId: deps.identity.guildId,
+    periodKey: announcement.periodKey,
+  };
+  let messageId: string;
+  try {
+    messageId = await deps.poster.postAnnouncement(
+      buildValorantNightMarketAnnouncementMessage(announcement),
+    );
+  } catch (error) {
+    if (error instanceof ValorantNotificationPermanentPostError) {
+      const outcome = await failValorantStoreAnnouncement(deps.config, key, fetcher);
+      summary.failed += 1;
+      if (outcome.status !== 'ok') {
+        deps.logger?.warn?.(
+          { periodKey: announcement.periodKey },
+          'VALORANTナイトマーケット告知のfail記録に失敗しました',
+        );
+      }
+    } else {
+      summary.deferred += 1;
+      deps.logger?.warn?.(
+        {
+          periodKey: announcement.periodKey,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        },
+        'VALORANTナイトマーケット告知の投稿に失敗しました（再claimに委ねます）',
+      );
+    }
+    return summary;
+  }
+  const ack = await ackValorantStoreAnnouncement(deps.config, { ...key, messageId }, fetcher);
+  summary.posted += 1;
+  if (ack.status !== 'ok') {
+    deps.logger?.warn?.(
+      { periodKey: announcement.periodKey, ackStatus: ack.status },
+      'VALORANTナイトマーケット告知は投稿しましたがackを記録できませんでした',
+    );
   }
   return summary;
 }

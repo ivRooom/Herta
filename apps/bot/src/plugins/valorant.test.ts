@@ -8,6 +8,7 @@ import {
   VALORANT_STORE_PORTAL_URL,
 } from './valorant.js';
 import { valorantManifest } from '@herta/plugin-catalog';
+import { VALORANT_NIGHT_MARKET_ANNOUNCE_BUTTON_PREFIX } from './valorant-notifications-api.js';
 
 vi.mock('./valorant-pick-card.js', () => ({
   renderValorantPickCard: vi.fn(async () => Buffer.from('mock-image')),
@@ -1563,5 +1564,166 @@ describe('VALORANT store notifications (#1202)', () => {
     expect(reply).toHaveBeenCalledOnce();
     expect(reply.mock.calls[0]![0].content).toContain('本人だけが変更できます');
     expect(api.current().mode).toBe('off');
+  });
+});
+
+describe('VALORANT night market announcement button (#1315)', () => {
+  const ENV_KEYS = ['IVRM_WEB_API_BASE_URL', 'HERTA_TROLL_BOT_SECRET'] as const;
+
+  function storeTodayBody(overrides: Record<string, unknown> = {}) {
+    return {
+      status: 'ok',
+      linked: true,
+      state: 'active',
+      riotIdName: 'Player',
+      riotIdTag: 'JP1',
+      fetchedAt: '2026-12-29T00:00:00.000Z',
+      source: 'live',
+      daily: { remainingSeconds: 3600, offers: [] },
+      featuredBundle: null,
+      nightMarket: {
+        remainingSeconds: 86400,
+        offers: [
+          {
+            itemLevelUuid: 'level-nm-1',
+            discountPercent: 40,
+            baseCostVp: 1750,
+            discountedCostVp: 1050,
+            name: 'グリッチポップ オペレーター',
+            nameEn: 'Glitchpop Operator',
+            iconUrl: null,
+            tier: null,
+            videos: null,
+          },
+        ],
+      },
+      accessory: null,
+      wallet: null,
+      ...overrides,
+    };
+  }
+
+  async function dispatchAnnounceButton(
+    userId: string,
+    fetchBody: Record<string, unknown>,
+    fetchStatus = 200,
+  ) {
+    process.env['IVRM_WEB_API_BASE_URL'] = 'https://api.example.test';
+    process.env['HERTA_TROLL_BOT_SECRET'] = 'test-secret';
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify(fetchBody), {
+          status: fetchStatus,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const reply = vi.fn().mockResolvedValue({});
+    const deferReply = vi.fn().mockResolvedValue({});
+    const editReply = vi.fn().mockResolvedValue({});
+    const interaction = {
+      customId: `${VALORANT_NIGHT_MARKET_ANNOUNCE_BUTTON_PREFIX}show`,
+      guildId: 'guild',
+      channelId: 'channel',
+      user: { id: userId },
+      reply,
+      deferReply,
+      editReply,
+      isButton: () => true,
+      isStringSelectMenu: () => false,
+    };
+    const context = {
+      config: { enabled: true },
+      prisma: {},
+      logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() },
+    };
+    const events = valorantPlugin.provideEvents?.(context as never) ?? [];
+    const entry = events.find((event) => event.event === 'interactionCreate')!;
+    await entry.handler(context as never, interaction as never);
+    return { reply, deferReply, editReply, fetchMock };
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    for (const key of ENV_KEYS) delete process.env[key];
+  });
+
+  it('shows the presser’s own night market ephemerally', async () => {
+    const { deferReply, editReply, fetchMock } = await dispatchAnnounceButton(
+      'presser',
+      storeTodayBody(),
+    );
+    expect(deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+    expect(editReply).toHaveBeenCalledOnce();
+    const payload = editReply.mock.calls[0]![0];
+    expect(payload.embeds[0].data.title).toBe('ナイトマーケット');
+    expect(payload.embeds[1].data.title).toBe('グリッチポップ オペレーター');
+    const [url, init] = fetchMock.mock.calls[0]! as unknown as [
+      string,
+      { body: string; headers: Record<string, string> },
+    ];
+    expect(url).toBe('https://api.example.test/valorant/bot/store/today');
+    expect(JSON.parse(init.body).discordUserId).toBe('presser');
+    expect(init.headers['X-IVRM-Signature']).toBeTypeOf('string');
+  });
+
+  it('shows the not-running notice when no night market is active', async () => {
+    const { editReply } = await dispatchAnnounceButton(
+      'presser',
+      storeTodayBody({ nightMarket: null }),
+    );
+    expect(editReply).toHaveBeenCalledOnce();
+    const payload = editReply.mock.calls[0]![0];
+    expect(payload.embeds[0].data.title).toBe('ナイトマーケット');
+    expect(payload.embeds[0].data.description).toContain('開催されていません');
+  });
+
+  it('guides an unlinked presser to the link guidance', async () => {
+    const { editReply } = await dispatchAnnounceButton('presser', {
+      status: 'ok',
+      linked: false,
+    });
+    expect(editReply).toHaveBeenCalledOnce();
+    const payload = editReply.mock.calls[0]![0];
+    expect(payload.embeds[0].data.title).toBe('Riotアカウントにログイン');
+  });
+
+  it('has no owner restriction: anyone can press and see their own night market', async () => {
+    const first = await dispatchAnnounceButton('alice', storeTodayBody());
+    expect(first.fetchMock).toHaveBeenCalledOnce();
+    const [, firstInit] = first.fetchMock.mock.calls[0]! as unknown as [string, { body: string }];
+    expect(JSON.parse(firstInit.body).discordUserId).toBe('alice');
+    vi.unstubAllGlobals();
+    const second = await dispatchAnnounceButton('bob', storeTodayBody());
+    expect(second.fetchMock).toHaveBeenCalledOnce();
+    const [, secondInit] = second.fetchMock.mock.calls[0]! as unknown as [string, { body: string }];
+    expect(JSON.parse(secondInit.body).discordUserId).toBe('bob');
+    expect(second.editReply).toHaveBeenCalledOnce();
+  });
+
+  it('fails soft without calling the API while the Bot API env is unset', async () => {
+    for (const key of ENV_KEYS) delete process.env[key];
+    const reply = vi.fn().mockResolvedValue({});
+    const interaction = {
+      customId: `${VALORANT_NIGHT_MARKET_ANNOUNCE_BUTTON_PREFIX}show`,
+      guildId: 'guild',
+      channelId: 'channel',
+      user: { id: 'presser' },
+      reply,
+      deferReply: vi.fn().mockResolvedValue({}),
+      editReply: vi.fn().mockResolvedValue({}),
+      isButton: () => true,
+      isStringSelectMenu: () => false,
+    };
+    const context = {
+      config: { enabled: true },
+      prisma: {},
+      logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() },
+    };
+    const events = valorantPlugin.provideEvents?.(context as never) ?? [];
+    const entry = events.find((event) => event.event === 'interactionCreate')!;
+    await entry.handler(context as never, interaction as never);
+    expect(reply).toHaveBeenCalledOnce();
+    expect(reply.mock.calls[0]![0].content).toContain('利用できません');
   });
 });
