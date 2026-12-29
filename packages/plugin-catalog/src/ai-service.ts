@@ -10,7 +10,7 @@ export const AI_SUPPORTED_PROVIDERS = [
   'bedrock',
 ] as const;
 export const AI_MODEL_PROFILES = ['quality', 'balanced', 'economy'] as const;
-export const AI_OPENAI_MODELS = ['gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna'] as const;
+export const AI_OPENAI_MODELS = ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna'] as const;
 export const AI_ANTHROPIC_MODELS = [
   'claude-opus-5',
   'claude-sonnet-5',
@@ -78,9 +78,9 @@ export type AiResultCategory = 'success' | 'rejected' | 'failed';
  */
 const MODEL_BY_PROFILE: Record<AiProviderName, Partial<Record<AiModelProfile, AiModel>>> = {
   openai: {
-    quality: 'gpt-5.6-sol',
-    balanced: 'gpt-5.6-terra',
-    economy: 'gpt-5.6-luna',
+    quality: 'gpt-6.2-sol',
+    balanced: 'gpt-6.1-terra',
+    economy: 'gpt-6-luna',
   },
   anthropic: {
     quality: 'claude-opus-5',
@@ -90,8 +90,9 @@ const MODEL_BY_PROFILE: Record<AiProviderName, Partial<Record<AiModelProfile, Ai
   google: {
     // No GA Pro-class Gemini 3.x model exists yet (gemini-3.1-pro-preview is still Preview).
     // Following the same "never hardcode a preview model into a production allowlist"
-    // principle used for OpenAI's GPT-6/Astra, quality/balanced map to the two GA Flash-tier
-    // models until Google ships a GA Pro-class model. See GOOGLE_STANDARD_PRICING below: this
+    // principle used for OpenAI's Astra (still not in the OpenAI allowlist),
+    // quality/balanced map to the two GA Flash-tier models until Google ships a GA
+    // Pro-class model. See GOOGLE_STANDARD_PRICING below: this
     // means quality and balanced currently carry identical per-token pricing.
     quality: 'gemini-3.8-flash',
     balanced: 'gemini-3.6-flash',
@@ -141,19 +142,17 @@ const MODEL_BY_PROFILE: Record<AiProviderName, Partial<Record<AiModelProfile, Ai
 /**
  * OpenAI standard short-context pricing (USD / 1M tokens) captured for deterministic cost guards.
  * This is intentionally code-reviewed rather than fetched at runtime. When prices change,
- * update these values and docs in the same PR.
+ * update these values and docs in the same PR. Verified against OpenAI official pricing
+ * on 2026-12-29 (GPT-6 standard tier, prompts up to 272K tokens).
  */
 const OPENAI_STANDARD_PRICING: Record<
   AiOpenAiModel,
   { inputUsdPerMillion: number; outputUsdPerMillion: number }
 > = {
-  'gpt-5.6-sol': { inputUsdPerMillion: 4, outputUsdPerMillion: 20 },
-  'gpt-5.6-terra': { inputUsdPerMillion: 2, outputUsdPerMillion: 12 },
-  'gpt-5.6-luna': { inputUsdPerMillion: 0.2, outputUsdPerMillion: 1.2 },
+  'gpt-6.2-sol': { inputUsdPerMillion: 2, outputUsdPerMillion: 10 },
+  'gpt-6.1-terra': { inputUsdPerMillion: 1, outputUsdPerMillion: 5 },
+  'gpt-6-luna': { inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.5 },
 };
-
-/** OpenAI guarantees the current Sol promotional price at least through 2026-11-21. */
-const OPENAI_SOL_PROMOTIONAL_PRICING_REVIEW_AFTER_MS = Date.parse('2026-11-22T00:00:00.000Z');
 
 /**
  * Anthropic standard pricing (USD / 1M tokens) captured for deterministic cost guards, same
@@ -629,7 +628,6 @@ export class AiFoundationService {
       if (!request.pluginEnabled || !request.guildOptIn) {
         throw new AiFoundationError('disabled', { dispatched: false });
       }
-      assertProviderPricingGuardCurrent(this.config.provider, this.config.model, startedAt);
 
       const input = validateAndNormalizeInput(request.input, this.config);
       const userKey = privacyKey('user', request.guildId, request.userId);
@@ -1920,21 +1918,6 @@ function characterLength(value: string): number {
 
 function microUsdToUsd(value: number): number {
   return Math.round(Math.max(0, value)) / 1_000_000;
-}
-
-function assertProviderPricingGuardCurrent(
-  provider: AiProviderName,
-  model: AiModel,
-  nowMs: number,
-): void {
-  if (!Number.isFinite(nowMs)) throw new AiFoundationError('internal_error', { dispatched: false });
-  if (
-    provider === 'openai' &&
-    model === 'gpt-5.6-sol' &&
-    nowMs >= OPENAI_SOL_PROMOTIONAL_PRICING_REVIEW_AFTER_MS
-  ) {
-    throw new AiFoundationError('disabled', { dispatched: false });
-  }
 }
 
 function emitTelemetrySafely(sink: AiTelemetrySink | undefined, event: AiTelemetryEvent): void {

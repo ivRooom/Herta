@@ -25,7 +25,7 @@ function successService(source = 'print("hello")\n'): AiRuntimeGenerationService
     generate: vi.fn(async (): Promise<AiGenerationResponse> => ({
       requestId: 'request-1',
       provider: 'openai',
-      model: 'gpt-5.6-terra',
+      model: 'gpt-6.1-terra',
       text: JSON.stringify({
         artifacts: [{ filename: 'hello.py', mimeType: 'text/x-python', content: source }],
       }),
@@ -90,7 +90,7 @@ describe('artifact Discord mention handler', () => {
       generate: vi.fn(async (): Promise<AiGenerationResponse> => ({
         requestId: 'request-1',
         provider: 'openai',
-        model: 'gpt-5.6-terra',
+        model: 'gpt-6.1-terra',
         text: JSON.stringify({
           artifacts: [
             {

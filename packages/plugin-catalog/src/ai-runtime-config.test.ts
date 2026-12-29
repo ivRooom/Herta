@@ -47,7 +47,7 @@ describe('AiRuntimeConfigurationResolver', () => {
         reasoningEffort: 'medium',
         timezone: 'Asia/Tokyo',
       },
-      selection: { model: 'gpt-5.6-luna' },
+      selection: { model: 'gpt-6-luna' },
     });
   });
 
@@ -96,7 +96,7 @@ describe('AiRuntimeConfigurationResolver', () => {
         reasoningEffort: 'low',
         timezone: 'Asia/Tokyo',
       },
-      selection: { model: 'gpt-5.6-luna', timezone: 'Asia/Tokyo' },
+      selection: { model: 'gpt-6-luna', timezone: 'Asia/Tokyo' },
     });
   });
 
@@ -115,7 +115,7 @@ describe('AiRuntimeConfigurationResolver', () => {
       source: 'environment',
       storeAvailable: true,
       value: { provider: 'openai', modelProfile: 'quality', reasoningEffort: 'xhigh' },
-      selection: { model: 'gpt-5.6-sol' },
+      selection: { model: 'gpt-6.2-sol' },
     });
   });
 
@@ -209,13 +209,13 @@ describe('AiRuntimeConfigurationResolver', () => {
       env: {},
     });
 
-    expect((await resolver.resolve()).selection.model).toBe('gpt-5.6-terra');
+    expect((await resolver.resolve()).selection.model).toBe('gpt-6.1-terra');
     now = 5_999;
-    expect((await resolver.resolve()).selection.model).toBe('gpt-5.6-terra');
+    expect((await resolver.resolve()).selection.model).toBe('gpt-6.1-terra');
     expect(readConfiguration).toHaveBeenCalledTimes(1);
 
     now = 6_000;
-    expect((await resolver.resolve()).selection.model).toBe('gpt-5.6-luna');
+    expect((await resolver.resolve()).selection.model).toBe('gpt-6-luna');
     expect(readConfiguration).toHaveBeenCalledTimes(2);
   });
 });

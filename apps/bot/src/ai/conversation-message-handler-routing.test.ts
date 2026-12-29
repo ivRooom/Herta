@@ -23,7 +23,7 @@ function createService(text = 'TypeScriptはJavaScriptに型を追加する言�
   const response: AiGenerationResponse = {
     requestId: 'request-1',
     provider: 'openai',
-    model: 'gpt-5.6-terra',
+    model: 'gpt-6.1-terra',
     text,
     usage: { inputTokens: 10, outputTokens: 10, totalTokens: 20 },
     estimatedCost: 0.0001,

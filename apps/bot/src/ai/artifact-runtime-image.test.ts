@@ -11,7 +11,7 @@ function generationService(): AiRuntimeGenerationService {
       const response: AiGenerationResponse = {
         requestId: 'unused',
         provider: 'openai',
-        model: 'gpt-5.6-terra',
+        model: 'gpt-6.1-terra',
         text: 'unused',
         usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
         estimatedCost: 0,
@@ -48,7 +48,7 @@ describe('AiArtifactRuntime image generation', () => {
       generate: vi.fn(async () => ({
         requestId: 'image-request-1',
         provider: 'openai' as const,
-        model: 'gpt-5.6-terra' as const,
+        model: 'gpt-6.1-terra' as const,
         imageBillingModel: 'gpt-image-2' as const,
         usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         estimatedCost: 0.0061,
@@ -91,7 +91,7 @@ describe('AiArtifactRuntime image generation', () => {
         generate: vi.fn(async () => ({
           requestId: 'image-request-1',
           provider: 'openai' as const,
-          model: 'gpt-5.6-terra' as const,
+          model: 'gpt-6.1-terra' as const,
           imageBillingModel: 'gpt-image-2' as const,
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
           estimatedCost: 0.0061,
@@ -134,7 +134,7 @@ describe('AiArtifactRuntime image generation', () => {
         generate: vi.fn(async () => ({
           requestId: 'image-request-1',
           provider: 'openai' as const,
-          model: 'gpt-5.6-terra' as const,
+          model: 'gpt-6.1-terra' as const,
           imageBillingModel: 'gpt-image-2' as const,
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
           estimatedCost: 0.0061,

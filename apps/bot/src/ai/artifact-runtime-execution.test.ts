@@ -32,7 +32,7 @@ function executionResult(overrides: Partial<AiCodeExecutionResult> = {}): AiCode
   return {
     requestId: 'request-1',
     provider: 'openai',
-    model: 'gpt-5.6-terra',
+    model: 'gpt-6.1-terra',
     usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
     estimatedCost: 0.0301,
     durationMs: 42,
@@ -194,7 +194,7 @@ describe('AiArtifactRuntime Phase 2 execution', () => {
       artifactCount: 1,
       durationMs: 42,
       provider: 'openai',
-      model: 'gpt-5.6-terra',
+      model: 'gpt-6.1-terra',
       artifacts: [{ kind: 'data', mimeType: 'text/csv', size: rawOutput.length }],
     });
   });

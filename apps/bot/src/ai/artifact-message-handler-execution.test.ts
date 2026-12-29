@@ -24,7 +24,7 @@ function executionService(withFile: boolean): AiCodeExecutionService {
     execute: vi.fn(async () => ({
       requestId: 'request-1',
       provider: 'openai' as const,
-      model: 'gpt-5.6-terra' as const,
+      model: 'gpt-6.1-terra' as const,
       usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
       estimatedCost: 0.0301,
       durationMs: 50,

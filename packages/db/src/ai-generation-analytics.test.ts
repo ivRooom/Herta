@@ -13,7 +13,7 @@ test('AI生成イベント情報から不要な空白を除去しコスト・ト
   const normalized = normalizeAiGenerationEventInput({
     guildId: ' 1234567890 ',
     provider: ' openai ',
-    model: ' gpt-5.6-terra ',
+    model: ' gpt-6.1-terra ',
     modelProfile: ' balanced ',
     feature: ' knowledge.qa ',
     resultCategory: 'success',
@@ -28,7 +28,7 @@ test('AI生成イベント情報から不要な空白を除去しコスト・ト
   assert.deepEqual(normalized, {
     guildId: '1234567890',
     provider: 'openai',
-    model: 'gpt-5.6-terra',
+    model: 'gpt-6.1-terra',
     modelProfile: 'balanced',
     feature: 'knowledge.qa',
     resultCategory: 'success',

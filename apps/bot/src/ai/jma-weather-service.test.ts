@@ -163,7 +163,7 @@ describe('withAiJmaWeatherGroundingContext', () => {
     return {
       requestId: 'req-1',
       provider: 'openai' as const,
-      model: 'gpt-5.6-terra' as const,
+      model: 'gpt-6.1-terra' as const,
       text: 'ok',
       usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
       estimatedCost: 0,
