@@ -225,6 +225,9 @@ services:
       # 新春ストーリーまとめ テスト送信 (S5c)。既定OFF。本番フラグとは
       # 独立で、テスト専用チャンネルへのリハーサル送信時のみONにする。
       NEW_YEAR_SUMMARY_TEST_ENABLED: ${NEW_YEAR_SUMMARY_TEST_ENABLED:-false}
+      # 新春ストーリー開幕告知 (S10)。既定OFF。1/9 まとめ投稿フラグとは
+      # 独立で、1/1 の開幕告知送信時のみONにする。
+      NEW_YEAR_ANNOUNCE_POST_ENABLED: ${NEW_YEAR_ANNOUNCE_POST_ENABLED:-false}
       HERTA_NEW_YEAR_POST_SECRET: ${HERTA_NEW_YEAR_POST_SECRET:-}
       HERTA_POINTS_SECRET: ${HERTA_POINTS_SECRET:-}
       HERTA_TICKET_SECRET: ${HERTA_TICKET_SECRET:-}
