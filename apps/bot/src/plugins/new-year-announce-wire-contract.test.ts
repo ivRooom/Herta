@@ -19,9 +19,11 @@ import type { ValorantPortalMemberInfo } from './valorant-portal-api.js';
  * Wire-contract golden fixture for the New Year opening announcement
  * plain-text send (S10, ivRooom/Herta #1326 / Epic ivrm-web #2622).
  *
- * The content below is Kanata's finalized 2026-12-31 message verbatim
- * (without a trailing newline). Its sha256 digest is frozen as a
- * literal so accidental edits fail the self-consistency test.
+ * The content below is Kanata's finalized message verbatim
+ * (without a trailing newline): the 2026-12-31 original plus the
+ * Year Recap 2026 line added on 2027-01-01 (Kanata's confirmed
+ * revised version). Its sha256 digest is frozen as a literal so
+ * accidental edits fail the self-consistency test.
  */
 
 const GOLDEN_YEAR = 2027;
@@ -36,10 +38,13 @@ const GOLDEN_CONTENT = [
   '📅 1月1日 00:00 〜 1月7日 23:59',
   '👉 https://member.ivrm.jp/new-year/2027',
   '',
+  '📊 2026年の振り返り（Year Recap）のデータが確定しました',
+  '👉 https://member.ivrm.jp/recap/2026',
+  '',
   'クリアするとクエストも達成できます。',
   '提出した抱負は後日にこのチャンネルで名前付きで紹介予定。',
 ].join('\n');
-const GOLDEN_CONTENT_DIGEST = 'b929fdf75699804d45e1b174b77abbb980eea238979e24549d474104b8028699';
+const GOLDEN_CONTENT_DIGEST = 'f4a7ec11e4e69341ef84af38aea304b6ff54d8aaba2bdb2887eb85902989eb39';
 const GOLDEN_IDEMPOTENCY_KEY = `new-year-announce:${GOLDEN_YEAR}:${GOLDEN_CONTENT_DIGEST}`;
 
 const GUILD_ID = '123456789012345678';
