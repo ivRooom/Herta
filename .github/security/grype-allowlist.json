@@ -18,5 +18,11 @@
       "name": "zlib",
       "type": "apk"
     }
+  },
+  {
+    "id": "CVE-2026-157324",
+    "reason": "busybox 1.37.0-r15 の httpd HTTP_PROXY 注入（CVSS 8.3 High）。NVD／CNA／Snyk／Tenable いずれにも修正版が存在しない（2027-01-01 確認）。Herta は busybox httpd を動かしておらず（Node.js アプリ、busybox はベース OS のシェルユーティリティのみ）実 exploitable 性は低い。Alpine 3.21 は Prisma／Sharp の native ABI 一致と OpenSSL 3.5系の QUIC 由来 CVE 回避のため意図的に維持しており、ベースイメージ移行では解消しない。修正版が出たら再評価する。追跡は本 Issue で行う。",
+    "issue": "https://github.com/ivRooom/Herta/issues/1328",
+    "expires": "2027-01-31"
   }
 ]
