@@ -2,6 +2,7 @@ import { AttachmentBuilder, ChannelType, PermissionFlagsBits } from 'discord.js'
 import type { Logger } from 'pino';
 import type { ValorantPortalMemberInfo } from './valorant-portal-api.js';
 import type {
+  NewYearAnnouncePostInput,
   NewYearSummaryPostInput,
   NewYearSummaryPostOperations,
   NewYearSummaryPostOutcome,
@@ -80,6 +81,18 @@ interface SummaryPostRecord {
   expiresAt: number;
 }
 
+const SUMMARY_REQUIRED_PERMISSIONS = [
+  PermissionFlagsBits.ViewChannel,
+  PermissionFlagsBits.SendMessages,
+  PermissionFlagsBits.EmbedLinks,
+  PermissionFlagsBits.AttachFiles,
+];
+
+const ANNOUNCE_REQUIRED_PERMISSIONS = [
+  PermissionFlagsBits.ViewChannel,
+  PermissionFlagsBits.SendMessages,
+];
+
 export function createNewYearSummaryPostOperations(
   deps: NewYearSummaryPostDeps,
 ): NewYearSummaryPostOperations {
@@ -101,8 +114,21 @@ export function createNewYearSummaryPostOperations(
     }
   }
 
+  function recordPosted(storeKey: string, messageId: string): void {
+    posted.set(storeKey, {
+      messageId,
+      expiresAt: now() + NEW_YEAR_SUMMARY_POST_IDEMPOTENCY_TTL_MS,
+    });
+    while (posted.size > NEW_YEAR_SUMMARY_POST_IDEMPOTENCY_MAX_ENTRIES) {
+      const oldest = posted.keys().next().value;
+      if (oldest === undefined) break;
+      posted.delete(oldest);
+    }
+  }
+
   async function resolvePostableChannel(
     channelId: string,
+    requiredPermissions: readonly bigint[],
   ): Promise<
     | { status: 'ok'; channel: SummaryPostChannelLike }
     | { status: 'channel_not_found' | 'channel_not_postable' | 'unavailable' }
@@ -127,15 +153,7 @@ export function createNewYearSummaryPostOperations(
     const me = guild.members.me;
     if (!me) return { status: 'unavailable' };
     const permissions = channel.permissionsFor(me);
-    // 画像が本体のため AttachFiles も必須に含める (fail-closed)
-    if (
-      !permissions?.has([
-        PermissionFlagsBits.ViewChannel,
-        PermissionFlagsBits.SendMessages,
-        PermissionFlagsBits.EmbedLinks,
-        PermissionFlagsBits.AttachFiles,
-      ])
-    ) {
+    if (!permissions?.has(requiredPermissions)) {
       return { status: 'channel_not_postable' };
     }
     return { status: 'ok', channel };
@@ -143,43 +161,59 @@ export function createNewYearSummaryPostOperations(
 
   async function executePost(
     storeKey: string,
-    input: NewYearSummaryPostInput,
+    channelId: string,
+    buildSendOptions: () => unknown,
+    requiredPermissions: readonly bigint[],
+    failureMessage: string,
   ): Promise<NewYearSummaryPostOutcome> {
-    const resolved = await resolvePostableChannel(input.channelId);
+    const resolved = await resolvePostableChannel(channelId, requiredPermissions);
     if (resolved.status !== 'ok') return { status: resolved.status };
     let messageId: string;
     try {
-      const message = await resolved.channel.send({
-        content: input.content,
-        files: input.images.map(
-          (image) => new AttachmentBuilder(image.data, { name: image.filename }),
-        ),
-        // 名前表示のみでメンションは飛ばさない (確定判断)
-        allowedMentions: { parse: [] },
-      });
+      const message = await resolved.channel.send(buildSendOptions());
       messageId = message.id;
     } catch (error) {
       // 送信失敗は冪等キーへ記録しない (同じキーで再試行できる)
       deps.logger.warn(
         {
           guildId: deps.guildId,
-          channelId: input.channelId,
+          channelId,
           errorName: error instanceof Error ? error.name : 'UnknownError',
         },
-        '新春ストーリーまとめのDiscord投稿に失敗',
+        failureMessage,
       );
       return { status: 'unavailable' };
     }
-    posted.set(storeKey, {
-      messageId,
-      expiresAt: now() + NEW_YEAR_SUMMARY_POST_IDEMPOTENCY_TTL_MS,
-    });
-    while (posted.size > NEW_YEAR_SUMMARY_POST_IDEMPOTENCY_MAX_ENTRIES) {
-      const oldest = posted.keys().next().value;
-      if (oldest === undefined) break;
-      posted.delete(oldest);
-    }
+    recordPosted(storeKey, messageId);
     return { status: 'ok', messageId };
+  }
+
+  async function runIdempotentPost(
+    actor: ValorantPortalMemberInfo,
+    idempotencyKey: string,
+    execute: (storeKey: string) => Promise<NewYearSummaryPostOutcome>,
+  ): Promise<NewYearSummaryPostOutcome> {
+    sweepExpired();
+    const storeKey = `${actor.userId}:${idempotencyKey}`;
+    const existing = posted.get(storeKey);
+    if (existing) {
+      return { status: 'ok', messageId: existing.messageId, alreadyPosted: true };
+    }
+    // 重なった呼び出しは、先行側が予約した promise を共有して結果を待つ
+    const pending = inFlight.get(storeKey);
+    if (pending) return pending;
+    // 最初の await (execute 内のチャンネル解決) の前に予約を登録する。
+    // ここから inFlight.set まで await を挟まないため、重なった呼び出しが
+    // 予約を見逃すことはない
+    const task = execute(storeKey);
+    inFlight.set(storeKey, task);
+    try {
+      return await task;
+    } finally {
+      // 決着したら予約を外す。成功結果は posted に残り、失敗時は
+      // 予約が外れるだけで posted には書かれない (再試行可能)
+      if (inFlight.get(storeKey) === task) inFlight.delete(storeKey);
+    }
   }
 
   return {
@@ -187,27 +221,42 @@ export function createNewYearSummaryPostOperations(
       actor: ValorantPortalMemberInfo,
       input: NewYearSummaryPostInput,
     ): Promise<NewYearSummaryPostOutcome> {
-      sweepExpired();
-      const storeKey = `${actor.userId}:${input.idempotencyKey}`;
-      const existing = posted.get(storeKey);
-      if (existing) {
-        return { status: 'ok', messageId: existing.messageId, alreadyPosted: true };
-      }
-      // 重なった呼び出しは、先行側が予約した promise を共有して結果を待つ
-      const pending = inFlight.get(storeKey);
-      if (pending) return pending;
-      // 最初の await (executePost 内のチャンネル解決) の前に予約を登録する。
-      // ここから inFlight.set まで await を挟まないため、重なった呼び出しが
-      // 予約を見逃すことはない
-      const task = executePost(storeKey, input);
-      inFlight.set(storeKey, task);
-      try {
-        return await task;
-      } finally {
-        // 決着したら予約を外す。成功結果は posted に残り、失敗時は
-        // 予約が外れるだけで posted には書かれない (再試行可能)
-        if (inFlight.get(storeKey) === task) inFlight.delete(storeKey);
-      }
+      return runIdempotentPost(actor, input.idempotencyKey, (storeKey) =>
+        executePost(
+          storeKey,
+          input.channelId,
+          () => ({
+            content: input.content,
+            files: input.images.map(
+              (image) => new AttachmentBuilder(image.data, { name: image.filename }),
+            ),
+            // 名前表示のみでメンションは飛ばさない (確定判断)
+            allowedMentions: { parse: [] },
+          }),
+          // 画像が本体のため AttachFiles も必須に含める (fail-closed)
+          SUMMARY_REQUIRED_PERMISSIONS,
+          '新春ストーリーまとめのDiscord投稿に失敗',
+        ),
+      );
+    },
+    async postAnnounce(
+      actor: ValorantPortalMemberInfo,
+      input: NewYearAnnouncePostInput,
+    ): Promise<NewYearSummaryPostOutcome> {
+      return runIdempotentPost(actor, input.idempotencyKey, (storeKey) =>
+        executePost(
+          storeKey,
+          input.channelId,
+          () => ({
+            content: input.content,
+            // メンションは飛ばさない (まとめ投稿と同じ扱い)
+            allowedMentions: { parse: [] },
+          }),
+          // 平文告知のため ViewChannel + SendMessages のみ要求する
+          ANNOUNCE_REQUIRED_PERMISSIONS,
+          '新春ストーリー開幕告知のDiscord投稿に失敗',
+        ),
+      );
     },
   };
 }

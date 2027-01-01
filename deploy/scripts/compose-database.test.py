@@ -153,6 +153,12 @@ with tempfile.TemporaryDirectory(prefix='herta-compose-') as temp:
     # and also stays off by default; only an explicit env-file value
     # enables it.
     assert local['services']['bot']['environment'].pop('NEW_YEAR_SUMMARY_TEST_ENABLED') == 'false'
+    # New Year opening announcement settings (S10) are not a database
+    # topology change. The plain-text announcement route rides on the
+    # same listener and also stays off by default; only an explicit
+    # env-file value enables it. It is independent of the 1/9 summary
+    # post flag.
+    assert local['services']['bot']['environment'].pop('NEW_YEAR_ANNOUNCE_POST_ENABLED') == 'false'
     # Release notification settings are not a database topology change.
     # The sender stays off by default; only an explicit env-file value enables it.
     assert local['services']['bot']['environment'].pop('HERTA_RELEASE_NOTIFY_ENABLED') == 'false'

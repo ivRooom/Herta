@@ -259,12 +259,13 @@ Embed で投稿する (ivrm-web #2453)。抽選の実行・記録・本人の
 画像は ivrm-web 側で生成・確定し、Herta 側は検証と投稿だけを
 行う (Admin プレビューとの同一性は sha256 照合で担保する)。
 
-| env                             | 役割                                                             |
-| ------------------------------- | ---------------------------------------------------------------- |
-| `NEW_YEAR_SUMMARY_POST_ENABLED` | 有効化フラグ (既定 OFF)                                          |
-| `NEW_YEAR_SUMMARY_TEST_ENABLED` | テスト送信ルートの有効化フラグ (既定 OFF、本番フラグとは独立)    |
-| `HERTA_NEW_YEAR_POST_SECRET`    | 用途専用の HMAC 秘密。S6 の `HERTA_PORTAL_API_SECRET` とは分ける |
-| `IVRM_INTEGRATION_GUILD_ID`     | 対象 Guild (S6 と同じ env)                                       |
+| env                              | 役割                                                                  |
+| -------------------------------- | --------------------------------------------------------------------- |
+| `NEW_YEAR_SUMMARY_POST_ENABLED`  | 有効化フラグ (既定 OFF)                                               |
+| `NEW_YEAR_SUMMARY_TEST_ENABLED`  | テスト送信ルートの有効化フラグ (既定 OFF、本番フラグとは独立)         |
+| `NEW_YEAR_ANNOUNCE_POST_ENABLED` | 開幕告知ルートの有効化フラグ (既定 OFF、1/9 まとめ投稿フラグとは独立) |
+| `HERTA_NEW_YEAR_POST_SECRET`     | 用途専用の HMAC 秘密。S6 の `HERTA_PORTAL_API_SECRET` とは分ける      |
+| `IVRM_INTEGRATION_GUILD_ID`      | 対象 Guild (S6 と同じ env)                                            |
 
 - フラグ OFF または秘密未設定のときはルート自体を配線せず、
   `/portal/new-year` 配下は一律 404 (fail-closed)。署名は S6 と
@@ -273,10 +274,11 @@ Embed で投稿する (ivrm-web #2453)。抽選の実行・記録・本人の
   nginx 側も `location ^~ /portal/new-year/` で
   `client_max_body_size 9m` を設定する。
 
-| エンドポイント                            | 内容                                                                                                      |
-| ----------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `POST /portal/new-year/summary/post`      | まとめ投稿。body: `actorDiscordUserId`、`channelId`、`year`、`idempotencyKey`、`content`、`images` (下記) |
-| `POST /portal/new-year/summary/test-post` | テスト送信 (S5c、ivrm-web #2799)。サンプルデータの画像をテスト専用チャンネルへ投稿するリハーサル用        |
+| エンドポイント                            | 内容                                                                                                                                                      |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /portal/new-year/summary/post`      | まとめ投稿。body: `actorDiscordUserId`、`channelId`、`year`、`idempotencyKey`、`content`、`images` (下記)                                                 |
+| `POST /portal/new-year/summary/test-post` | テスト送信 (S5c、ivrm-web #2799)。サンプルデータの画像をテスト専用チャンネルへ投稿するリハーサル用                                                        |
+| `POST /portal/new-year/announce`          | 開幕告知 (S10、Herta #1326)。平文のみ (画像なし) を本番チャンネルへ投稿する。body: `actorDiscordUserId`、`channelId`、`year`、`idempotencyKey`、`content` |
 
 テスト送信ルートは検証がテスト分岐になる以外は本番ルートと
 同じ契約で、署名・秘密・画像検証は共用する:
